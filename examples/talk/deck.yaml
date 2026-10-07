@@ -1,0 +1,143 @@
+livedeck: 1
+meta:
+  title: From Reinforcement to Understanding
+  author: Ruidong Chen
+agenda:
+  - {id: cost, text: Multiple cost functions}
+  - {id: agency, text: Internal model of agency}
+  - {id: curiosity, text: Curiosity as a drive to understand}
+slides:
+  - id: title
+    template: title
+    title: From Reinforcement to Understanding
+    subtitle: Neurobiology and the Architecture of General Intelligence
+    hero: figures/monkey_fruit_ninja.png
+    byline: |-
+      Ruidong Chen
+      McGovern Institute for Brain Research, MIT
+    notes: Thank the hosts; the monkey playing fruit ninja is the thread of the talk. 20 s.
+  - id: agenda
+    template: agenda
+    title: Key missing pieces of AGI
+    notes: Three pieces reinforcement learning alone does not give us; one section each.
+  - id: agenda-cost
+    extends: agenda
+    focus: cost
+    asides:
+      - What are the set of cost functions specified by the genome?
+      - How to bootstrap complex cost functions — composition?
+      - How to resolve conflicts?
+    notes: Open with the genome's cost functions; the songbird is the test case.
+  - id: songbird
+    template: figure
+    title: Are there multiple cost functions in a songbird?
+    figure: figures/songbird_setup.png
+    takeaway: 'Reinforcers: noise and strobe. Effectors: singing and moving.'
+    cite: Murdoch, Chen, Goldberg, 2017
+    notes: Walk through the setup; two reinforcers, two effectors, four pairings.
+  - id: rl-models
+    template: figure
+    title: Monolithic vs. pluralistic RL
+    figures:
+      - {id: monolithic, src: figures/monolithic_rl.png, label: Monolithic RL}
+      - {id: pluralistic, src: figures/pluralistic_rl.png, label: Pluralistic RL}
+    takeaway:
+      text: Will noise and strobe reinforce singing and place preference in the same direction?
+      kind: question
+    cite: Murdoch, Chen, Goldberg, 2017
+    notes: One value signal shared by every effector, or one per effector; the question decides between them.
+  - id: agenda-agency
+    extends: agenda
+    focus: agency
+    asides:
+      - What is the format of the internal model of the self–world relationship?
+      - Is the model of other agents a copy of the self model?
+    notes: Second piece; the two-stage task asks whether the self model is reused for others.
+  - id: timeline
+    template: figure
+    title: A two-stage task that requires multi-agent evidence accumulation
+    figure: figures/two_stage_task_timeline.png
+    extras:
+      - id: start
+        type: text
+        text: Start
+        box: [60, 392, 200, 36]
+        style: {size: 22, weight: bold}
+        step: 1
+      - id: choose
+        type: text
+        text: Choose
+        box: [270, 392, 200, 36]
+        style: {size: 22, weight: bold}
+        step: 2
+      - id: collect
+        type: text
+        text: Collect
+        box: [480, 392, 200, 36]
+        style: {size: 22, weight: bold}
+        step: 3
+      - id: outcome
+        type: text
+        text: Outcome
+        box: [690, 392, 200, 36]
+        style: {size: 22, weight: bold}
+        step: 4
+      - id: reward
+        type: text
+        text: Reward!
+        box: [730, 184, 182, 36]
+        style: {size: 22, weight: bold, color: accent}
+        step: 4
+    takeaway:
+      text: Do subjects equally integrate evidence from Actor and Observer conditions?
+      kind: question
+    notes: Build the four moments one by one; the reward only arrives at the outcome.
+  - id: traces
+    template: figure
+    title: Animals achieve one-shot learning in fruit ninja
+    figures:
+      - {id: trial-n, src: figures/trial_n_trace.png, label: Trial N}
+      - {id: trial-n1, src: figures/trial_n_plus_1_trace.png, label: Trial N+1}
+    takeaway: One rewarded object is enough to update the rule
+    cite: Harlow (1949); Wang et al. (2016)
+    notes: Compare the two traces; after one rewarded object the next trial already follows the new rule.
+  - id: agenda-curiosity
+    extends: agenda
+    focus: curiosity
+    asides:
+      - What makes not knowing vexing, and knowing satisfying?
+      - How does the brain construct hypotheses?
+    notes: Third piece; information seeking and hypothesis testing in the same task.
+  - id: info-seeking
+    template: figure
+    title: 'Animals seek information: an internal drive'
+    figure: figures/info_seeking_task.png
+    takeaway: {text: Can animals seek information about hidden rules?, kind: question}
+    cite: Bromberg-Martin, Hikosaka, Bussell, Axel
+    notes: Information about reward is itself rewarding; ask whether that extends to hidden rules.
+  - id: hypothesis
+    template: figure
+    title: Animals exhibit hypothesis-testing-like behavior
+    figure: figures/hypothesis_testing_bars.png
+    takeaway: The animal checks which rule applies rather than updating object values
+    notes: |
+      Reading guide (speaker only):
+      - Blue: observed counts after ANY->FB switches; grey: the independent-lapse null (lapse rate 0.298).
+      - Error bars: 95% simulated interval of the null; *** = the observed count lies outside it.
+      - Left: coherent FF/BB trials; right: same-rule error streaks of two or more. Both exceed the null.
+  - id: yardstick
+    template: text
+    title: Key missing pieces of AGI
+    body:
+      - {text: 'My yardstick for AGI: does the system creatively solve new problems?', step: 1}
+      - {text: 'Scientific process: problem → conjecture → criticism', step: 2}
+      - {text: An intelligent agent contains a society of drives that disagree, step: 3}
+    notes: Reveal one line at a time; end on the society of drives.
+  - id: thanks
+    template: text
+    title: Acknowledgements
+    body:
+      - Goldberg Lab · JazLab
+      - Simons Center for the Social Brain
+      - McGovern Institute for Brain Research
+    notes: Thank the labs and funders; questions.

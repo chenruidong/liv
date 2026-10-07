@@ -1,0 +1,35 @@
+/* The stage: a 960 x 540 pt page, scaled with transform.  Shared by the editor, the projector and the PDF print. */
+@font-face { font-family: "Liberation Serif"; src: url("/web/fonts/LiberationSerif-Regular.ttf"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Serif"; src: url("/web/fonts/LiberationSerif-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Serif"; src: url("/web/fonts/LiberationSerif-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "Liberation Serif"; src: url("/web/fonts/LiberationSerif-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
+@font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-Regular.ttf"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
+@font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Regular.ttf"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
+
+.stage { position: relative; width: 960pt; height: 540pt; transform-origin: 0 0; background: var(--paper, #fff); overflow: hidden; }
+.slide { position: absolute; left: 0; top: 0; width: 960pt; height: 540pt; overflow: hidden; background: var(--paper, #fff); color: var(--ink, #111); }
+.slide * { box-sizing: border-box; }
+.el { position: absolute; display: flex; flex-direction: column; justify-content: flex-start; margin: 0; }
+.el.v-middle { justify-content: center; }
+.el.v-bottom { justify-content: flex-end; }
+.el .txt { width: 100%; white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
+.el.off { visibility: hidden; }
+.el-group { display: flex; flex-direction: column; gap: 0.45em; }
+.el-group.role-aside { justify-content: center; gap: 0.3em; }
+.el-group > .el { position: relative; flex: none; }
+.role-takeaway { align-items: center; }
+.role-takeaway.bar-full .bar { width: 100%; }
+.role-takeaway .bar { background: var(--bar, #5a5a5a); color: var(--bar-ink, #fff); padding: 5pt 20pt; max-width: 100%; display: flex; flex-direction: column; justify-content: center; }
+.role-takeaway .bar .txt { text-align: center; }
+.el-image .clip { position: absolute; overflow: hidden; }
+.el-image .clip img { position: absolute; display: block; max-width: none; }
+.el-image img.contain { width: 100%; height: 100%; object-fit: contain; display: block; }
+.el-rect { border-style: solid; }
+svg.el { overflow: visible; display: block; }
+.el.dim .txt { color: var(--muted, #8a8a8a); }

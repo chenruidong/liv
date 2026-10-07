@@ -1,0 +1,461 @@
+"""The editor server: one deck folder, served to the browser, kept in sync with ``deck.yaml`` in both directions.
+
+    livedeck serve DIR            # http://127.0.0.1:8765/ (editor), /present (projector), /print (what the PDF prints)
+
+Browser -> file: every edit is one op (ops.py) applied to the ruamel document and written atomically; the op is
+journalled and the new resolved deck is pushed to every open page over server-sent events.  File -> browser: a
+watcher polls deck.yaml, theme.yaml and the figure folders every 0.3 s, so an edit by Claude Code or any editor
+shows up within a second (a YAML error becomes a banner while the last good deck stays on screen).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from pathlib import Path
+
+from . import export as export_mod
+from . import ops as ops_mod
+from .httpbase import App, HttpError, Revision, serve
+from .model import Deck, DeckError
+from .watch import Watcher
+
+WEB = Path(__file__).resolve().parent / "web"
+STATE_DIR = ".livedeck"
+
+
+def _now() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _lint(resolved: dict, measured: dict | None) -> list[dict]:
+    try:
+        from . import lint as lint_mod
+    except ImportError:                                 # the lint module is optional while it is being written
+        return []
+    try:
+        return lint_mod.lint(resolved, measured)
+    except Exception as error:                          # noqa: BLE001 - a lint bug must never take the editor down
+        traceback.print_exc()
+        return [{"slide": None, "el": None, "rule": "lint_error", "level": "warning", "value": None,
+                 "message": f"lint failed: {type(error).__name__}: {error}", "fix": None}]
+
+
+class Session:
+    """One deck folder: the document, its file, the undo stacks, the watcher and the revision counter."""
+
+    def __init__(self, deck_dir: Path):
+        self.dir = Path(deck_dir).resolve()
+        self.path = self.dir / "deck.yaml"
+        if not self.path.exists():
+            raise DeckError(f"no deck.yaml in {self.dir}")
+        self.lock = threading.RLock()
+        self.rev = Revision()
+        self.deck: Deck | None = None
+        self.error: str | None = None
+        self.undo: list[dict] = []
+        self.redo: list[dict] = []
+        self.written_sha: str | None = None
+        self.state_dir = self.dir / STATE_DIR
+        self.state_dir.mkdir(exist_ok=True)
+        self.state = self._read_json("state.json") or {}
+        self.measured = None                      # a browser posts the measured layout after its first render
+        self.last_lint: str | None = None
+        self.port: int | None = None
+        self.reload("start")
+        self.watcher = Watcher(self.roots, self.on_files_changed, interval=0.3)
+
+    # ------------------------------------------------------------------------------------------------ files ---
+    def _read_json(self, name: str):
+        try:
+            return json.loads((self.state_dir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def _write_json(self, name: str, data) -> None:
+        from .yamlio import write_atomic
+        write_atomic(self.state_dir / name, json.dumps(data, ensure_ascii=False, indent=1))
+
+    def roots(self) -> list[Path]:
+        paths = [self.path]
+        theme = self.dir / "theme.yaml"
+        if theme.exists():
+            paths.append(theme)
+        dirs = set()
+        if self.deck is not None:
+            for slide in self.deck.plain().get("slides") or []:
+                if not isinstance(slide, dict):
+                    continue
+                srcs = []
+                figs = slide.get("figures") or ([slide["figure"]] if slide.get("figure") else [])
+                for fig in figs:
+                    srcs.append(fig.get("src") if isinstance(fig, dict) else fig)
+                if slide.get("hero"):
+                    srcs.append(slide["hero"])
+                for extra in slide.get("extras") or []:
+                    if isinstance(extra, dict) and extra.get("src"):
+                        srcs.append(extra["src"])
+                for src in srcs:
+                    if src:
+                        dirs.add((self.dir / str(src)).parent)
+        if not dirs and (self.dir / "figures").is_dir():
+            dirs.add(self.dir / "figures")
+        return paths + sorted(dirs)
+
+    def file_text(self) -> str:
+        return self.path.read_text(encoding="utf-8")
+
+    def reload(self, reason: str) -> None:
+        with self.lock:
+            try:
+                text = self.file_text()
+                self.deck = Deck.from_text(text, self.path)
+                self.error = None
+            except DeckError as error:
+                self.error = str(error)
+            except OSError as error:
+                self.error = f"cannot read deck.yaml: {error}"
+            self.rev.bump(None if reason == "start" else reason)
+
+    def on_files_changed(self, changed: list[str]) -> None:
+        names = [Path(p).name for p in changed]
+        with self.lock:
+            if str(self.path) in changed:
+                try:
+                    sha = hashlib.sha1(self.file_text().encode("utf-8")).hexdigest()
+                except OSError:
+                    sha = None
+                if sha is not None and sha == self.written_sha:
+                    changed = [p for p in changed if p != str(self.path)]
+                    if not changed:
+                        return
+                else:
+                    self.reload(f"deck.yaml changed on disk")
+                    return
+            if any(n == "theme.yaml" for n in names) or any(p for p in changed if p != str(self.path)):
+                self.reload(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+
+    # ---------------------------------------------------------------------------------------------- payload ---
+    def git_info(self) -> dict | None:
+        try:
+            top = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
+            if top.returncode != 0:
+                return None
+            branch = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+            head = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+            status = subprocess.run(["git", "-C", str(self.dir), "status", "--porcelain", "--", "."], capture_output=True, text=True, timeout=5).stdout
+            return {"branch": branch, "head": head, "changed": bool(status.strip()), "top": top.stdout.strip()}
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def payload(self) -> dict:
+        with self.lock:
+            resolved = self.deck.resolved() if self.deck is not None else {"slides": [], "theme": {}, "agenda": [], "meta": {}}
+            findings = [f.as_dict() for f in (self.deck.findings if self.deck is not None else [])]
+            return {
+                "rev": self.rev.rev, "deck": resolved, "lint": _lint(resolved, self.measured) if self.deck else [],
+                "findings": findings, "error": self.error, "state": self.state,
+                "can_undo": bool(self.undo), "can_redo": bool(self.redo), "git": self.git_info(),
+                "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
+                "journal": self._journal_tail(8),
+            }
+
+    def _journal_tail(self, n: int) -> list[dict]:
+        try:
+            lines = (self.state_dir / "journal.jsonl").read_text(encoding="utf-8").splitlines()[-n:]
+            return [json.loads(line) for line in lines if line.strip()]
+        except (OSError, ValueError):
+            return []
+
+    # ------------------------------------------------------------------------------------------------- ops ---
+    def apply(self, body) -> dict:
+        ops_list = body if isinstance(body, list) else [body]
+        with self.lock:
+            if self.deck is None:
+                raise HttpError(409, f"the deck does not load: {self.error}")
+            before = self.deck.text
+            try:
+                summaries = ops_mod.apply_all(self.deck, ops_list)
+            except ops_mod.OpError as error:
+                raise HttpError(409, str(error)) from None
+            try:
+                after = self.deck.save()
+            except DeckError as error:
+                self.deck = Deck.from_text(before, self.path)
+                raise HttpError(500, str(error)) from None
+            self.deck.findings = self.deck.check()
+            self.written_sha = hashlib.sha1(after.encode("utf-8")).hexdigest()
+            self.undo.append({"before": before, "after": after, "summary": "; ".join(summaries)})
+            self.undo = self.undo[-200:]
+            self.redo.clear()
+            self._journal(ops_list, summaries)
+            self.watcher.resync()
+            self.error = None
+            summary = "; ".join(summaries)
+            self.rev.bump(summary)
+            return {"rev": self.rev.rev, "summary": summary}
+
+    def _journal(self, ops_list: list[dict], summaries: list[str]) -> None:
+        try:
+            with (self.state_dir / "journal.jsonl").open("a", encoding="utf-8") as fh:
+                for op, summary in zip(ops_list, summaries):
+                    fh.write(json.dumps({"t": _now(), "op": op, "summary": summary}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def step(self, direction: str) -> dict:
+        with self.lock:
+            stack, other = (self.undo, self.redo) if direction == "undo" else (self.redo, self.undo)
+            if not stack:
+                raise HttpError(409, f"nothing to {direction}")
+            entry = stack[-1]
+            current = self.file_text()
+            expected, restore = (entry["after"], entry["before"]) if direction == "undo" else (entry["before"], entry["after"])
+            if current != expected:
+                raise HttpError(409, f"deck.yaml changed outside the editor since that edit, so {direction} would overwrite it")
+            from .yamlio import write_atomic
+            write_atomic(self.path, restore)
+            self.written_sha = hashlib.sha1(restore.encode("utf-8")).hexdigest()
+            other.append(stack.pop())
+            self.deck = Deck.from_text(restore, self.path)
+            self.error = None
+            self.watcher.resync()
+            summary = f"{direction}: {entry['summary']}"
+            self._journal([{"op": direction}], [summary])
+            self.rev.bump(summary)
+            return {"rev": self.rev.rev, "summary": summary}
+
+    def set_state(self, state: dict) -> dict:
+        with self.lock:
+            self.state = {k: state.get(k) for k in ("slide", "step", "selection") if k in state}
+            self.state["rev"] = self.rev.rev
+            self.state["at"] = _now()
+            self._write_json("state.json", self.state)
+            return {}
+
+    def set_layout(self, measured: dict) -> dict:
+        """Store the browser's measured page model; when it changes the lint, push the new findings to every page."""
+        with self.lock:
+            if not (isinstance(measured, dict) and measured.get("slides")):
+                return {}
+            merged = dict(self.measured or {})
+            merged.update({k: v for k, v in measured.items() if k != "slides"})
+            merged["slides"] = {**((self.measured or {}).get("slides") or {}), **measured["slides"]}
+            self.measured = merged
+            self._write_json("layout.json", merged)
+            findings = _lint(self.deck.resolved(), self.measured) if self.deck else []
+            self._write_json("lint.json", findings)
+            key = json.dumps(findings, sort_keys=True)
+            if key != self.last_lint:
+                self.last_lint = key
+                self.rev.bump()
+            return {"lint": findings}
+
+    def save_git(self, message: str) -> dict:
+        info = self.git_info()
+        if info is None:
+            raise HttpError(409, "this deck is not inside a git repository")
+        if not message.strip():
+            message = "\n".join(e.get("summary", "") for e in self._journal_tail(20) if e.get("summary")) or "deck edited"
+            message = "Deck: " + message.splitlines()[0][:60] + ("\n\n" + message if "\n" in message else "")
+        files = [p for p in ("deck.yaml", "theme.yaml", "figures", "recipes") if (self.dir / p).exists()]
+        add = subprocess.run(["git", "-C", str(self.dir), "add", "--", *files], capture_output=True, text=True)
+        if add.returncode != 0:
+            raise HttpError(500, add.stderr.strip() or "git add failed")
+        commit = subprocess.run(["git", "-C", str(self.dir), "commit", "-q", "-m", message, "--", *files], capture_output=True, text=True)
+        if commit.returncode != 0:
+            raise HttpError(409, (commit.stdout + commit.stderr).strip() or "nothing to commit")
+        head = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.rev.bump(f"saved as commit {head}")
+        return {"commit": head, "message": message}
+
+    def export(self, final: bool = False, handout: bool = False, out: str | None = None) -> dict:
+        if self.port is None:
+            raise HttpError(500, "the server port is not known yet")
+        name = out or self._default_pdf_name(handout)
+        target = Path(name) if Path(name).is_absolute() else self.dir / "build" / name
+        result = export_mod.export_pdf(f"http://127.0.0.1:{self.port}", target, steps="final" if final else "all", handout=handout)
+        self.rev.bump(f"exported {target.name} ({result.get('pages', '?')} pages, {result['seconds']} s)")
+        return result
+
+    def list_files(self) -> dict:
+        """Image files under the deck folder (for the figure picker), newest first."""
+        from .model import IMAGE_SUFFIXES
+        out = []
+        for path in self.dir.rglob("*"):
+            rel = path.relative_to(self.dir)
+            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES and not any(part.startswith(".") or part == "build" for part in rel.parts):
+                stat = path.stat()
+                out.append({"path": rel.as_posix(), "bytes": stat.st_size, "mtime": stat.st_mtime})
+        out.sort(key=lambda f: -f["mtime"])
+        return {"files": out[:500]}
+
+    def upload(self, body: dict) -> dict:
+        """Save a dropped image (base64) under figures/; returns its relative path."""
+        import base64
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(body.get("name") or "figure.png")).strip("-") or "figure.png"
+        data = base64.b64decode(str(body.get("data", "")).split(",")[-1])
+        if not data:
+            raise HttpError(400, "no file data")
+        folder = self.dir / "figures"
+        folder.mkdir(exist_ok=True)
+        target = folder / name
+        stem, suffix = target.stem, target.suffix
+        n = 2
+        while target.exists() and target.read_bytes() != data:
+            target = folder / f"{stem}-{n}{suffix}"
+            n += 1
+        if not target.exists():
+            target.write_bytes(data)
+        self.watcher.resync()
+        return {"path": target.relative_to(self.dir).as_posix()}
+
+    def _default_pdf_name(self, handout: bool) -> str:
+        meta = (self.deck.plain().get("meta") or {}) if self.deck else {}
+        title = str(meta.get("title") or self.dir.name)
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower() or "deck"
+        return f"{slug}{'-handout' if handout else ''}.pdf"
+
+
+# ---------------------------------------------------------------------------------------------------------- app ---
+def _inline_page(name: str, data: dict, extra: dict | None = None) -> bytes:
+    html = (WEB / name).read_text(encoding="utf-8")
+    payload = json.dumps({**data, **(extra or {})}, ensure_ascii=False).replace("</", "<\\/")
+    return html.replace("/*LIVEDECK_DATA*/null", payload).encode("utf-8")
+
+
+def build_app(session: Session) -> App:
+    app = App()
+    app.static["/web/"] = WEB
+
+    def page(name: str, inline: bool):
+        def handler(rest: str, query: dict):
+            data = session.payload() if inline else {}
+            return 200, _inline_page(name, data, {"query": query}), "text/html; charset=utf-8", {}
+        return handler
+
+    app.raw["/print"] = page("print.html", inline=True)
+    app.raw["/snapshot"] = page("print.html", inline=True)
+    app.raw["/handout"] = page("handout.html", inline=True)
+    app.raw["/present"] = page("present.html", inline=True)
+
+    def index(rest: str, query: dict):
+        if rest not in ("", "/", "index.html"):
+            return 404, b"not found", "text/plain", {}
+        return 200, _inline_page("index.html", session.payload(), {"query": query}), "text/html; charset=utf-8", {}
+
+    def files(rest: str, query: dict):
+        target = (session.dir / rest).resolve()
+        if session.dir not in target.parents or not target.is_file():
+            return 404, b"no such file", "text/plain", {}
+        import mimetypes
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        stat = target.stat()
+        etag = f'"{stat.st_mtime_ns}-{stat.st_size}"'
+        return 200, target.read_bytes(), ctype, {"Cache-Control": "no-cache", "ETag": etag}
+
+    app.raw["/files/"] = files
+    app.get["/api/deck"] = lambda q: session.payload()
+    app.get["/api/health"] = lambda q: {"ok": True, "rev": session.rev.rev, "dir": str(session.dir)}
+    app.post["/api/op"] = session.apply
+    app.post["/api/ops"] = session.apply
+    app.post["/api/undo"] = lambda b: session.step("undo")
+    app.post["/api/redo"] = lambda b: session.step("redo")
+    app.post["/api/state"] = session.set_state
+    app.post["/api/layout"] = session.set_layout
+    app.post["/api/save"] = lambda b: session.save_git(str(b.get("message", "")))
+    app.post["/api/export"] = lambda b: session.export(bool(b.get("final")), bool(b.get("handout")), b.get("out"))
+    app.post["/api/reload"] = lambda b: (session.reload("reloaded"), {})[1]
+    app.get["/api/files"] = lambda q: session.list_files()
+    app.post["/api/upload"] = session.upload
+
+    def events(handler, query):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Connection", "keep-alive")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        rev = -1
+        try:
+            while True:
+                new = session.rev.wait(rev, timeout=15.0)
+                if new == rev:
+                    handler.wfile.write(b"event: ping\ndata: {}\n\n")
+                else:
+                    rev = new
+                    body = json.dumps(session.payload(), ensure_ascii=False)
+                    handler.wfile.write(b"event: deck\ndata: " + body.encode("utf-8") + b"\n\n")
+                handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    app.stream["/events"] = events
+    # the editor at the root must come last among raw prefixes: "/" matches everything
+    app.raw["/"] = index
+    return app
+
+
+def run(deck_dir: Path, port: int = 8765, open_browser: bool = True, present: bool = False) -> None:
+    session = Session(deck_dir)
+    app = build_app(session)
+    server = serve(app, port)
+    session.port = server.server_port
+    url = f"http://127.0.0.1:{server.server_port}/"
+    threading.Thread(target=session.watcher.run, daemon=True).start()
+    n = len(session.deck.plain().get("slides") or []) if session.deck else 0
+    print(f"livedeck: {url}  ({session.dir.name}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
+    if session.error:
+        print(f"  deck.yaml does not load yet: {session.error}", flush=True)
+    if open_browser:
+        webbrowser.open(url + ("present" if present else ""))
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+class Background:
+    """A server on a free port in a daemon thread, for exports and tests without a running editor."""
+
+    def __init__(self, deck_dir: Path, port: int = 8900):
+        self.session = Session(deck_dir)
+        self.server = serve(build_app(self.session), port)
+        self.session.port = self.server.server_port
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def find_running(deck_dir: Path, ports=range(8765, 8785)) -> str | None:
+    """The base URL of an editor already serving this deck, if any (so the CLI can talk to it)."""
+    import urllib.request
+    target = str(Path(deck_dir).resolve())
+    for port in ports:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.3) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+            if info.get("dir") == target:
+                return f"http://127.0.0.1:{port}"
+        except Exception:                               # noqa: BLE001
+            continue
+    return None

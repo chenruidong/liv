@@ -1,0 +1,858 @@
+"""Edits to the deck, applied to the ruamel document so comments and order survive, each checked against ``expect``.
+
+An address is ``"<slide id>/<element id>"``.  ``apply(deck, op)`` mutates ``deck.doc`` and returns a one-line
+summary; it raises ``OpError`` (nothing changed) when the address is unknown, the expectation is stale or the op is
+malformed.  The server writes the file after a successful apply (model.Deck.save verifies the round trip).
+"""
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any
+
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+from .model import Deck, _figures as _plain_figures
+
+TEXT_KEYS = ("title", "subtitle", "byline", "cite")
+DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
+
+
+class OpError(Exception):
+    pass
+
+
+def _cm(mapping: dict) -> CommentedMap:
+    out = CommentedMap()
+    for k, v in mapping.items():
+        out[k] = _node(v)
+    return out
+
+
+def _node(value):
+    if isinstance(value, dict):
+        node = _cm(value)
+        if value and len(value) <= 3 and all(not isinstance(v, (dict, list, tuple)) for v in value.values()) \
+                and set(value) <= {"id", "text", "step", "kind", "until", "src", "label"}:
+            node.fa.set_flow_style()                 # {id: a, text: ...} on one line
+        return node
+    if isinstance(value, (list, tuple)):
+        seq = CommentedSeq()
+        for v in value:
+            seq.append(_node(v))
+        if value and len(value) <= 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            seq.fa.set_flow_style()                  # [x, y, w, h] on one line
+        return seq
+    return value
+
+
+def _flow(seq: CommentedSeq) -> CommentedSeq:
+    """A short list written on one line: ``[48, 116, 500, 312]``."""
+    seq.fa.set_flow_style()
+    return seq
+
+
+def _box(value) -> CommentedSeq:
+    if not (isinstance(value, (list, tuple)) and len(value) == 4):
+        raise OpError("box must be [x, y, w, h]")
+    try:
+        nums = [round(float(v), 2) for v in value]
+    except (TypeError, ValueError):
+        raise OpError("box must be [x, y, w, h] numbers") from None
+    out = CommentedSeq([int(n) if n == int(n) else n for n in nums])
+    return _flow(out)
+
+
+def _plain(value):
+    from .yamlio import plain
+    return plain(value)
+
+
+class Target:
+    """Where an element lives in the document."""
+
+    def __init__(self, deck: Deck, address: str):
+        if "/" not in address:
+            raise OpError(f"address {address!r} must be slide/element")
+        sid, eid = address.split("/", 1)
+        self.deck, self.sid, self.eid = deck, sid, eid
+        self.slide = slide_node(deck, sid)
+        self.index = slide_index(deck, sid)
+
+    # the kinds of element
+    @property
+    def is_template_key(self) -> bool:
+        return self.eid in TEXT_KEYS + ("takeaway", "hero", "body")
+
+    def figure(self) -> tuple[CommentedSeq, int] | None:
+        """(figures list, index) for a figure id, converting ``figure:`` shorthand to ``figures:``."""
+        figs = _figures_list(self.slide, create=False)
+        if figs is None:
+            return None
+        for k, fig in enumerate(figs):
+            fid = fig.get("id") if isinstance(fig, dict) else None
+            default = "figure" if len(figs) == 1 else f"figure{k + 1}"
+            if str(fid or default) == self.eid:
+                return figs, k
+        return None
+
+    def extra(self) -> tuple[CommentedSeq, int] | None:
+        extras = self.slide.get("extras")
+        if not isinstance(extras, list):
+            return None
+        for k, ex in enumerate(extras):
+            if isinstance(ex, dict) and str(ex.get("id") or f"extra{k + 1}") == self.eid:
+                return extras, k
+        return None
+
+    def indexed(self, key: str) -> int | None:
+        m = re.fullmatch(rf"{key}\.(\d+)", self.eid)
+        return int(m.group(1)) if m else None
+
+    def agenda_item(self) -> tuple[CommentedSeq, int] | None:
+        m = re.fullmatch(r"items\.(.+)", self.eid)
+        if not m:
+            return None
+        agenda = self.deck.doc.get("agenda")
+        if not isinstance(agenda, list):
+            raise OpError("the deck has no agenda")
+        for k, item in enumerate(agenda):
+            if isinstance(item, dict) and str(item.get("id")) == m.group(1):
+                return agenda, k
+        raise OpError(f"no agenda item {m.group(1)!r}")
+
+    def label(self) -> tuple[CommentedSeq, int] | None:
+        m = re.fullmatch(r"label\.(.+)", self.eid)
+        if not m:
+            return None
+        sub = Target(self.deck, f"{self.sid}/{m.group(1)}").figure()
+        if sub is None:
+            raise OpError(f"no figure {m.group(1)!r} on slide {self.sid}")
+        return sub
+
+    # text access ----------------------------------------------------------------------------------------------
+    def get_text(self) -> str:
+        eid, slide = self.eid, self.slide
+        if eid in TEXT_KEYS:
+            return _text(slide.get(eid))
+        if eid == "takeaway":
+            return _text(slide.get("takeaway"))
+        if (hit := self.agenda_item()) is not None:
+            return _text(hit[0][hit[1]].get("text"))
+        if (hit := self.label()) is not None:
+            return _text(hit[0][hit[1]].get("label") if isinstance(hit[0][hit[1]], dict) else "")
+        if (k := self.indexed("body")) is not None:
+            return _text(_lines_list(slide, "body")[k])
+        if (k := self.indexed("asides")) is not None:
+            return _text(_lines_list(slide, "asides")[k])
+        if (hit := self.extra()) is not None:
+            return _text(hit[0][hit[1]].get("text"))
+        raise OpError(f"{self.sid}/{eid} has no text")
+
+    def set_text(self, text: str) -> None:
+        eid, slide = self.eid, self.slide
+        text = _clean(text)
+        if eid in TEXT_KEYS:
+            _set_ordered(slide, eid, text)
+            return
+        if eid == "takeaway":
+            current = slide.get("takeaway")
+            if isinstance(current, dict):
+                current["text"] = text
+            else:
+                _set_ordered(slide, "takeaway", text)
+            return
+        if (hit := self.agenda_item()) is not None:
+            hit[0][hit[1]]["text"] = text
+            return
+        if (hit := self.label()) is not None:
+            figs, k = hit
+            fig = _ensure_map(figs, k)
+            fig["label"] = text
+            return
+        for key in ("body", "asides"):
+            if (k := self.indexed(key)) is not None:
+                lines = _lines_list(slide, key)
+                if isinstance(lines[k], dict):
+                    lines[k]["text"] = text
+                else:
+                    lines[k] = text
+                return
+        if (hit := self.extra()) is not None:
+            hit[0][hit[1]]["text"] = text
+            return
+        raise OpError(f"{self.sid}/{eid} has no text")
+
+    # geometry / steps / style -----------------------------------------------------------------------------------
+    def get_box(self):
+        if (hit := self.extra()) is not None:
+            return _plain(hit[0][hit[1]].get("box"))
+        boxes = self.slide.get("boxes")
+        return _plain(boxes.get(self.eid)) if isinstance(boxes, dict) else None
+
+    def set_box(self, box) -> None:
+        if (hit := self.extra()) is not None:
+            hit[0][hit[1]]["box"] = _box(box)
+            return
+        if self.eid == "number":
+            raise OpError("the page number cannot be moved")
+        boxes = self.slide.get("boxes")
+        if not isinstance(boxes, dict):
+            boxes = CommentedMap()
+            _set_ordered(self.slide, "boxes", boxes)
+        boxes[self.eid] = _box(box)
+
+    def reset_box(self) -> None:
+        boxes = self.slide.get("boxes")
+        if isinstance(boxes, dict) and self.eid in boxes:
+            del boxes[self.eid]
+            if not boxes:
+                del self.slide["boxes"]
+
+    def set_style(self, style: dict) -> None:
+        if not isinstance(style, dict):
+            raise OpError("style must be a mapping")
+        if (hit := self.extra()) is not None:
+            holder = hit[0][hit[1]]
+            key = "style"
+        else:
+            holder = self.slide
+            if not isinstance(holder.get("styles"), dict):
+                _set_ordered(holder, "styles", CommentedMap())
+            holder = holder["styles"]
+            key = self.eid
+        current = holder.get(key)
+        if not isinstance(current, dict):
+            current = CommentedMap()
+            holder[key] = current
+        for k, v in style.items():
+            if v is None:
+                current.pop(k, None)
+            else:
+                current[k] = v
+        if not current:
+            del holder[key]
+            if key != "style" and not holder:
+                del self.slide["styles"]
+
+    def step_holder(self):
+        """The mapping that carries ``step``/``until`` for this element, converting scalars to mappings."""
+        eid, slide = self.eid, self.slide
+        if (hit := self.figure()) is not None:
+            return _ensure_map(hit[0], hit[1])
+        if (hit := self.extra()) is not None:
+            return hit[0][hit[1]]
+        if eid == "takeaway":
+            if not isinstance(slide.get("takeaway"), dict):
+                slide["takeaway"] = _cm({"text": _text(slide.get("takeaway")), "kind": "claim"})
+            return slide["takeaway"]
+        for key in ("body", "asides"):
+            if (k := self.indexed(key)) is not None:
+                lines = _lines_list(slide, key)
+                if not isinstance(lines[k], dict):
+                    lines.fa.set_block_style()
+                    lines[k] = _cm({"text": _text(lines[k])})
+                    lines[k].fa.set_flow_style()
+                return lines[k]
+        raise OpError(f"{self.sid}/{eid} cannot have a step")
+
+    def remove(self) -> str:
+        eid, slide = self.eid, self.slide
+        if (hit := self.extra()) is not None:
+            del hit[0][hit[1]]
+            if not hit[0]:
+                del slide["extras"]
+            return "extra removed"
+        if (hit := self.figure()) is not None:
+            figs, k = hit
+            del figs[k]
+            if not figs:
+                slide.pop("figures", None)
+                slide.pop("figure", None)
+            return "figure removed"
+        if eid == "title":
+            slide["title"] = ""
+            return "title cleared"
+        if eid in ("subtitle", "byline", "cite", "hero", "takeaway"):
+            slide.pop(eid, None)
+            return f"{eid} removed"
+        if (hit := self.label()) is not None:
+            fig = hit[0][hit[1]]
+            if isinstance(fig, dict):
+                fig.pop("label", None)
+            return "label removed"
+        for key in ("body", "asides"):
+            if (k := self.indexed(key)) is not None:
+                lines = _lines_list(slide, key)
+                del lines[k]
+                if not lines:
+                    del slide[key]
+                return f"{key} line removed"
+        if eid == "body":
+            slide.pop("body", None)
+            return "body removed"
+        if self.agenda_item() is not None:
+            raise OpError("agenda items are removed with set_agenda")
+        raise OpError(f"{self.sid}/{eid} cannot be removed")
+
+
+# ---------------------------------------------------------------------------------------------- document helpers ---
+def slides_list(deck: Deck) -> CommentedSeq:
+    slides = deck.doc.get("slides")
+    if slides is None:
+        slides = CommentedSeq()
+        deck.doc["slides"] = slides
+    return slides
+
+
+def slide_index(deck: Deck, sid: str) -> int:
+    for k, slide in enumerate(slides_list(deck)):
+        if isinstance(slide, dict) and str(slide.get("id")) == sid:
+            return k
+    raise OpError(f"no slide {sid!r}")
+
+
+def slide_node(deck: Deck, sid: str) -> CommentedMap:
+    return slides_list(deck)[slide_index(deck, sid)]
+
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return str(value.get("text", ""))
+    return str(value)
+
+
+def _clean(text) -> str:
+    text = str(text if text is not None else "")
+    return re.sub(r"[\r  ]", "", text).replace("\t", " ").strip()
+
+
+def _ensure_map(seq: CommentedSeq, k: int) -> CommentedMap:
+    if not isinstance(seq[k], dict):
+        seq[k] = _cm({"src": str(seq[k])})
+    return seq[k]
+
+
+def _figures_list(slide: CommentedMap, create: bool) -> CommentedSeq | None:
+    if isinstance(slide.get("figures"), list):
+        return slide["figures"]
+    if "figure" in slide:
+        fig = slide["figure"]
+        seq = CommentedSeq([fig if isinstance(fig, dict) else _cm({"id": "figure", "src": str(fig)})])
+        if isinstance(fig, dict) and "id" not in fig:
+            fig.insert(0, "id", "figure")
+        _replace_key(slide, "figure", "figures", seq)
+        return seq
+    if create:
+        seq = CommentedSeq()
+        _set_ordered(slide, "figures", seq)
+        return seq
+    return None
+
+
+def _lines_list(slide: CommentedMap, key: str) -> CommentedSeq:
+    value = slide.get(key)
+    if isinstance(value, list):
+        return value
+    if value is None:
+        raise OpError(f"the slide has no {key}")
+    seq = CommentedSeq([line for line in str(value).split("\n") if line.strip()])
+    slide[key] = seq
+    return seq
+
+
+KEY_ORDER = ["id", "template", "extends", "section", "hidden", "title", "subtitle", "hero", "byline", "figure", "figures",
+             "takeaway", "cite", "focus", "asides", "body", "boxes", "styles", "extras", "notes"]
+
+
+def _set_ordered(mapping: CommentedMap, key: str, value) -> None:
+    """Set ``key``, inserting new keys where KEY_ORDER puts them (so a slide reads top to bottom as the schema does)."""
+    if key in mapping:
+        mapping[key] = value
+        return
+    rank = {k: r for r, k in enumerate(KEY_ORDER)}
+    mine = rank.get(key, len(KEY_ORDER))
+    position = len(mapping)
+    for pos, existing in enumerate(mapping.keys()):
+        if rank.get(existing, len(KEY_ORDER)) > mine:
+            position = pos
+            break
+    mapping.insert(position, key, value)
+
+
+def _replace_key(mapping: CommentedMap, old: str, new: str, value) -> None:
+    keys = list(mapping.keys())
+    pos = keys.index(old)
+    del mapping[old]
+    mapping.insert(pos, new, value)
+
+
+def unique_id(existing: set[str], wanted: str) -> str:
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", wanted or "item").strip("-") or "item"
+    if base not in existing:
+        return base
+    n = 2
+    while f"{base}-{n}" in existing:
+        n += 1
+    return f"{base}-{n}"
+
+
+def _expect(actual, expected, what: str) -> None:
+    if expected is None:
+        return
+    a = _plain(actual)
+    if isinstance(a, str) and isinstance(expected, str):
+        if a.strip() == expected.strip():
+            return
+    elif isinstance(a, list) and isinstance(expected, list) and len(a) == len(expected):
+        if all(abs(float(x) - float(y)) < 0.51 for x, y in zip(a, expected)):
+            return
+    elif a == expected:
+        return
+    raise OpError(f"{what} changed since you saw it (now {a!r}); reload and try again")
+
+
+def _short(text: str, n: int = 60) -> str:
+    text = str(text)
+    return repr(text if len(text) <= n else text[: n - 1] + "…")
+
+
+# -------------------------------------------------------------------------------------------------------- apply ---
+def apply(deck: Deck, op: dict) -> str:
+    """Apply one op to ``deck.doc``; returns a summary line.  Raises OpError without changing anything on failure."""
+    if not isinstance(op, dict) or "op" not in op:
+        raise OpError("an op is a mapping with an `op` key")
+    name = str(op["op"])
+    fn = OPS.get(name)
+    if fn is None:
+        raise OpError(f"unknown op {name!r}")
+    snapshot = copy.deepcopy(deck.doc)
+    try:
+        return fn(deck, op)
+    except OpError:
+        deck.doc = snapshot
+        raise
+    except Exception as error:                     # noqa: BLE001 - any failure leaves the document as it was
+        deck.doc = snapshot
+        raise OpError(f"{name}: {type(error).__name__}: {error}") from None
+
+
+def apply_all(deck: Deck, ops: list[dict]) -> list[str]:
+    snapshot = copy.deepcopy(deck.doc)
+    out = []
+    try:
+        for op in ops:
+            out.append(apply(deck, op))
+    except OpError:
+        deck.doc = snapshot
+        raise
+    return out
+
+
+def _page(deck: Deck, sid: str) -> str:
+    try:
+        return f"p{slide_index(deck, sid) + 1} {sid}"
+    except OpError:
+        return sid
+
+
+def op_set_text(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
+    text = _clean(op.get("text", ""))
+    if not text and t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.agenda_item() is None:
+        summary = t.remove()
+        return f"{_page(deck, t.sid)}: {t.eid} {summary} (empty text)"
+    t.set_text(text)
+    return f"{_page(deck, t.sid)}: {t.eid} -> {_short(text)}"
+
+
+def op_set_box(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    _expect(t.get_box(), op.get("expect"), f"{t.sid}/{t.eid} box")
+    t.set_box(op.get("box"))
+    return f"{_page(deck, t.sid)}: {t.eid} box -> {[int(round(float(v))) for v in op['box']]}"
+
+
+def op_reset_box(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    t.reset_box()
+    return f"{_page(deck, t.sid)}: {t.eid} box reset"
+
+
+def op_set_style(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    t.set_style(op.get("style") or {})
+    return f"{_page(deck, t.sid)}: {t.eid} style {_plain(op.get('style'))}"
+
+
+def op_set_step(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    holder = t.step_holder()
+    step = op.get("step")
+    if step is not None:
+        step = int(step)
+        if step < 1:
+            raise OpError("step must be >= 1")
+        if step == 1:
+            holder.pop("step", None)
+        else:
+            holder["step"] = step
+    if "until" in op:
+        until = op.get("until")
+        if until is None:
+            holder.pop("until", None)
+        else:
+            holder["until"] = int(until)
+    return f"{_page(deck, t.sid)}: {t.eid} step {holder.get('step', 1)}" + (f" until {holder['until']}" if holder.get("until") else "")
+
+
+def op_set_notes(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    _expect(_text(slide.get("notes")), op.get("expect"), "notes")
+    text = str(op.get("text") or "").replace("\r", "").rstrip()
+    if text:
+        from ruamel.yaml.scalarstring import LiteralScalarString
+        _set_ordered(slide, "notes", LiteralScalarString(text + "\n") if "\n" in text else text)
+    else:
+        slide.pop("notes", None)
+    return f"{_page(deck, sid)}: notes edited"
+
+
+def op_set_takeaway(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    _expect(_text(slide.get("takeaway")), op.get("expect"), "takeaway")
+    text = _clean(op.get("text", ""))
+    if not text:
+        slide.pop("takeaway", None)
+        return f"{_page(deck, sid)}: takeaway removed"
+    kind, step = op.get("kind"), op.get("step")
+    if kind or step:
+        value = _cm({"text": text, **({"kind": kind} if kind else {}), **({"step": int(step)} if step and int(step) > 1 else {})})
+    else:
+        current = slide.get("takeaway")
+        if isinstance(current, dict):
+            current["text"] = text
+            return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
+        value = text
+    _set_ordered(slide, "takeaway", value)
+    return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
+
+
+def op_set_cite(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    text = _clean(op.get("text", ""))
+    if text:
+        _set_ordered(slide, "cite", text)
+    else:
+        slide.pop("cite", None)
+    return f"{_page(deck, sid)}: cite -> {_short(text)}"
+
+
+def op_set_figure(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    hit = t.figure()
+    if hit is None:
+        raise OpError(f"no figure {t.eid!r} on slide {t.sid}")
+    fig = _ensure_map(hit[0], hit[1])
+    for key in ("src", "label", "source", "crop"):
+        if key in op:
+            if op[key] is None:
+                fig.pop(key, None)
+            else:
+                fig[key] = _box(op[key]) if key == "crop" and op[key] else op[key]
+    if "sha" in fig and "src" in op:
+        del fig["sha"]
+    return f"{_page(deck, t.sid)}: figure {t.eid} -> {fig.get('src')}"
+
+
+def op_add_figure(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    figs = _figures_list(slide, create=True)
+    ids = {str(f.get("id") or f"figure{k + 1}") for k, f in enumerate(figs) if isinstance(f, dict)}
+    if len(figs) == 1 and isinstance(figs[0], dict) and "id" not in figs[0]:
+        figs[0].insert(0, "id", "figure")
+        ids = {"figure"}
+    fid = unique_id(ids, str(op.get("id") or "figure"))
+    fig = _cm({"id": fid, "src": str(op.get("src", ""))})
+    for key in ("label", "source", "step"):
+        if op.get(key) is not None:
+            fig[key] = op[key]
+    figs.append(fig)
+    if slide.get("template") not in ("figure", "free"):
+        _set_ordered(slide, "template", "figure")
+    return f"{_page(deck, sid)}: figure {fid} added ({fig['src']})"
+
+
+def op_add_element(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    element = op.get("element") or {}
+    et = element.get("type", "text")
+    if et not in ("text", "image", "rect", "line", "arrow"):
+        raise OpError(f"unknown element type {et!r}")
+    extras = slide.get("extras")
+    if not isinstance(extras, list):
+        extras = CommentedSeq()
+        _set_ordered(slide, "extras", extras)
+    ids = {str(e.get("id") or f"extra{k + 1}") for k, e in enumerate(extras) if isinstance(e, dict)}
+    eid = unique_id(ids, str(element.get("id") or et))
+    item = CommentedMap()
+    item["id"] = eid
+    item["type"] = et
+    if et == "text":
+        item["text"] = _clean(element.get("text", "Text"))
+    if et == "image":
+        item["src"] = str(element.get("src", ""))
+    if et in ("line", "arrow"):
+        item["from"] = _flow(CommentedSeq([float(v) for v in element.get("from", [100, 100])]))
+        item["to"] = _flow(CommentedSeq([float(v) for v in element.get("to", [300, 200])]))
+    else:
+        item["box"] = _box(element.get("box") or [360, 240, 240, 60])
+    for key in ("style", "step", "until", "fill", "stroke", "width"):
+        if element.get(key) is not None:
+            item[key] = _node(element[key])
+    extras.append(item)
+    return f"{_page(deck, sid)}: {et} {eid} added"
+
+
+def op_remove_element(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    if op.get("expect") is not None:
+        _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
+    summary = t.remove()
+    return f"{_page(deck, t.sid)}: {t.eid} {summary}"
+
+
+def op_set_template(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    template = str(op.get("template", ""))
+    from .model import TEMPLATES
+    if template not in TEMPLATES:
+        raise OpError(f"unknown template {template!r}")
+    _set_ordered(slide, "template", template)
+    return f"{_page(deck, sid)}: template -> {template}"
+
+
+def op_set_focus(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    focus = op.get("focus")
+    agenda = deck.doc.get("agenda") or []
+    if focus is not None and str(focus) not in {str(a.get("id")) for a in agenda if isinstance(a, dict)}:
+        raise OpError(f"{focus!r} is not an agenda id")
+    if focus is None:
+        slide.pop("focus", None)
+    else:
+        _set_ordered(slide, "focus", str(focus))
+    return f"{_page(deck, sid)}: focus -> {focus}"
+
+
+def op_set_agenda(deck, op):
+    agenda = op.get("agenda")
+    if not isinstance(agenda, list) or not all(isinstance(a, dict) and a.get("id") and "text" in a for a in agenda):
+        raise OpError("agenda must be a list of {id, text}")
+    seq = CommentedSeq()
+    for a in agenda:
+        item = _cm({"id": str(a["id"]), "text": _clean(a["text"])})
+        item.fa.set_flow_style()
+        seq.append(item)
+    if "agenda" in deck.doc:
+        deck.doc["agenda"] = seq
+    else:
+        keys = list(deck.doc.keys())
+        pos = keys.index("slides") if "slides" in keys else len(keys)
+        deck.doc.insert(pos, "agenda", seq)
+    return f"agenda -> {len(seq)} items"
+
+
+def op_set_meta(deck, op):
+    meta = op.get("meta") or {}
+    if not isinstance(meta, dict):
+        raise OpError("meta must be a mapping")
+    current = deck.doc.get("meta")
+    if not isinstance(current, dict):
+        current = CommentedMap()
+        deck.doc.insert(1 if "livedeck" in deck.doc else 0, "meta", current)
+    for k, v in meta.items():
+        if v is None:
+            current.pop(k, None)
+        else:
+            current[k] = v
+    return f"meta {list(meta)}"
+
+
+def op_set_hidden(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    if op.get("hidden"):
+        _set_ordered(slide, "hidden", True)
+    else:
+        slide.pop("hidden", None)
+    return f"{_page(deck, sid)}: {'hidden' if op.get('hidden') else 'shown'}"
+
+
+def _new_slide(deck: Deck, spec: dict | None, wanted_id: str | None) -> CommentedMap:
+    spec = dict(DEFAULT_SLIDE if spec is None else spec)
+    ids = {str(s.get("id")) for s in slides_list(deck) if isinstance(s, dict)}
+    sid = unique_id(ids, wanted_id or spec.get("id") or spec.get("template") or "slide")
+    spec.pop("id", None)
+    node = CommentedMap()
+    node["id"] = sid
+    for key in KEY_ORDER:
+        if key in spec and key != "id":
+            node[key] = _node(spec[key])
+    for key, value in spec.items():
+        if key not in node:
+            node[key] = _node(value)
+    return node
+
+
+def _insert_after(deck: Deck, node: CommentedMap, after: str | None) -> int:
+    slides = slides_list(deck)
+    pos = len(slides) if after in (None, "") else slide_index(deck, str(after)) + 1
+    slides.insert(pos, node)
+    return pos
+
+
+def op_add_slide(deck, op):
+    node = _new_slide(deck, op.get("slide"), op.get("id"))
+    pos = _insert_after(deck, node, op.get("after"))
+    return f"p{pos + 1} {node['id']}: slide added"
+
+
+def op_duplicate_slide(deck, op):
+    sid = str(op.get("slide", ""))
+    source = slide_node(deck, sid)
+    spec = _plain(source)
+    node = _new_slide(deck, spec, op.get("id") or f"{sid}-copy")
+    pos = _insert_after(deck, node, sid)
+    return f"p{pos + 1} {node['id']}: duplicated from {sid}"
+
+
+def op_remove_slide(deck, op):
+    sid = str(op.get("slide", ""))
+    slides = slides_list(deck)
+    if len(slides) < 2:
+        raise OpError("the deck needs at least one slide")
+    k = slide_index(deck, sid)
+    del slides[k]
+    return f"p{k + 1} {sid}: slide removed"
+
+
+def op_move_slide(deck, op):
+    sid = str(op.get("slide", ""))
+    slides = slides_list(deck)
+    k = slide_index(deck, sid)
+    to = int(op.get("to", k))
+    if not 0 <= to < len(slides):
+        raise OpError(f"cannot move to position {to + 1}: the deck has {len(slides)} slides")
+    node = slides.pop(k)
+    slides.insert(to, node)
+    return f"{sid}: moved from p{k + 1} to p{to + 1}"
+
+
+def op_insert_section_slide(deck, op):
+    focus = op.get("focus")
+    agenda = deck.doc.get("agenda") or []
+    ids = [str(a.get("id")) for a in agenda if isinstance(a, dict)]
+    if not ids:
+        raise OpError("the deck has no agenda; add one with set_agenda first")
+    if focus is None or str(focus) not in ids:
+        raise OpError(f"focus must be one of {ids}")
+    node = _new_slide(deck, {"template": "agenda", "focus": str(focus)}, f"agenda-{focus}")
+    pos = _insert_after(deck, node, op.get("after"))
+    return f"p{pos + 1} {node['id']}: section slide added (focus {focus})"
+
+
+def op_demote_to_notes(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    text = t.get_text()
+    _expect(text, op.get("expect"), f"{t.sid}/{t.eid}")
+    if not text.strip():
+        raise OpError("nothing to demote: the element is empty")
+    slide = t.slide
+    notes = _text(slide.get("notes")).rstrip()
+    from ruamel.yaml.scalarstring import LiteralScalarString
+    new = (notes + "\n" if notes else "") + f"- {text.strip()}"
+    _set_ordered(slide, "notes", LiteralScalarString(new + "\n"))
+    t.remove()
+    return f"{_page(deck, t.sid)}: {t.eid} {_short(text, 40)} moved to notes"
+
+
+def op_promote_to_takeaway(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    text = t.get_text()
+    _expect(text, op.get("expect"), f"{t.sid}/{t.eid}")
+    if not text.strip():
+        raise OpError("nothing to promote: the element is empty")
+    slide = t.slide
+    current = slide.get("takeaway")
+    if isinstance(current, dict):
+        current["text"] = _clean(text)
+    else:
+        _set_ordered(slide, "takeaway", _clean(text))
+    if t.eid != "takeaway":
+        t.remove()
+    return f"{_page(deck, t.sid)}: takeaway <- {_short(text, 40)}"
+
+
+def op_spill_to_appendix(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    lines: list[str] = []
+    what = "notes"
+    if op.get("at"):
+        t = Target(deck, str(op["at"]))
+        text = t.get_text()
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        t.remove()
+        what = t.eid
+    else:
+        notes = _text(slide.get("notes"))
+        lines = [re.sub(r"^[-*]\s*", "", line).strip() for line in notes.split("\n") if line.strip()]
+    if not lines:
+        raise OpError("nothing to spill")
+    title = _text(slide.get("title")) or sid
+    node = _new_slide(deck, {"template": "appendix", "title": f"Appendix: {title}", "body": lines, "section": None}, f"appendix-{sid}")
+    node.pop("section", None)
+    pos = _insert_after(deck, node, None)
+    return f"p{pos + 1} {node['id']}: {len(lines)} line(s) of {what} spilled to an appendix slide"
+
+
+def op_split_steps(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    key = t.eid if t.eid in ("body", "asides") else None
+    if key is None:
+        raise OpError("split_steps works on slide/body or slide/asides")
+    lines = _lines_list(t.slide, key)
+    lines.fa.set_block_style()
+    for k in range(len(lines)):
+        if k == 0:
+            if isinstance(lines[k], dict):
+                lines[k].pop("step", None)
+            continue
+        if not isinstance(lines[k], dict):
+            lines[k] = _cm({"text": _text(lines[k])})
+            lines[k].fa.set_flow_style()
+        lines[k]["step"] = k + 1
+    return f"{_page(deck, t.sid)}: {key} split into {len(lines)} steps"
+
+
+OPS = {
+    "set_text": op_set_text, "set_box": op_set_box, "reset_box": op_reset_box, "set_style": op_set_style,
+    "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
+    "set_figure": op_set_figure, "add_figure": op_add_figure, "add_element": op_add_element,
+    "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,
+    "set_agenda": op_set_agenda, "set_meta": op_set_meta, "set_hidden": op_set_hidden, "add_slide": op_add_slide,
+    "duplicate_slide": op_duplicate_slide, "remove_slide": op_remove_slide, "move_slide": op_move_slide,
+    "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
+    "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
+}

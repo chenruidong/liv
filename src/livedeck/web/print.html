@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>livedeck print</title>
+<link rel="stylesheet" href="/web/css/stage.css">
+<style>
+@page { size: 960pt 540pt; margin: 0; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.page { position: relative; width: 960pt; height: 540pt; overflow: hidden; break-after: page; page-break-after: always; }
+.page:last-of-type { break-after: auto; page-break-after: auto; }
+.page .stage { transform: none; }
+#layout { display: none; }
+body.fit { width: 960pt; height: 540pt; overflow: hidden; }
+body.fit .page { break-after: auto; }
+</style>
+</head>
+<body>
+<script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
+<pre id="layout" data-ready="0"></pre>
+<script type="module">
+import { renderSlide, measureSlide } from "/web/js/render.js";
+const data = JSON.parse(document.getElementById("livedeck-data").textContent);
+const q = data.query || {};
+const deck = data.deck || { slides: [], theme: {} };
+const measure = location.pathname.endsWith("/snapshot");
+const only = q.slides ? new Set(q.slides.split(",")) : null;
+const appendix = q.appendix !== "0";
+const stepsMode = q.steps || "all";                     // all | final | one (with step=N)
+const scale = q.scale ? parseFloat(q.scale) : 1;
+if (q.fit === "1") document.body.classList.add("fit");
+if (scale !== 1) { document.documentElement.style.zoom = String(scale); }
+const pages = [];
+for (const slide of deck.slides) {
+  if (slide.hidden) continue;
+  if (only && !only.has(slide.id)) continue;
+  if (!appendix && slide.template === "appendix") continue;
+  const n = slide.steps || 1;
+  const steps = stepsMode === "final" ? [n] : stepsMode === "one" ? [Math.min(n, Math.max(1, parseInt(q.step || "1", 10)))] : Array.from({ length: n }, (_, i) => i + 1);
+  for (const step of steps) pages.push({ slide, step });
+}
+const frag = document.createDocumentFragment();
+const rendered = [];
+for (const { slide, step } of pages) {
+  const page = document.createElement("div"); page.className = "page";
+  const stage = document.createElement("div"); stage.className = "stage";
+  const section = renderSlide(slide, deck.theme, step, { print: true });
+  stage.appendChild(section); page.appendChild(stage); frag.appendChild(page);
+  rendered.push({ slide, step, section });
+}
+document.body.insertBefore(frag, document.getElementById("layout"));
+const images = [...document.images];
+await Promise.all([document.fonts.ready, ...images.map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; }))]);
+if (measure) {
+  const slides = {};
+  for (const { slide, step, section } of rendered) {
+    const rec = slides[slide.id] || (slides[slide.id] = { steps: slide.steps || 1, elements: {} });
+    if (step === 1 || !Object.keys(rec.elements).length) rec.elements = measureSlide(section, slide);
+  }
+  const pre = document.getElementById("layout");
+  pre.textContent = JSON.stringify({ rev: data.rev, ua: navigator.userAgent, scale: 1, pages: pages.length, slides });
+  pre.dataset.ready = "1";
+}
+document.documentElement.dataset.ready = "1";
+</script>
+</body>
+</html>

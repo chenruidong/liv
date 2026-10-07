@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "livedeck"
+version = "0.1.0"
+description = "A fast browser editor that turns figures into presentations: plain-text decks, live two-way editing, PDF export."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "ruamel.yaml>=0.18",
+  "pillow>=10",
+]
+
+[project.optional-dependencies]
+pdf = ["pypdf>=4"]
+pptx = ["python-pptx>=1.0"]
+test = ["pytest>=8", "playwright>=1.45", "pypdf>=4"]
+
+[project.scripts]
+livedeck = "livedeck.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+livedeck = ["web/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

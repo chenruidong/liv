@@ -1,0 +1,640 @@
+// The editor: one slide on a scaled stage, a filmstrip, speaker notes, lint, and every edit as one op to the server.
+import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, PAGE_W, PAGE_H, esc, fileUrl } from "/web/js/render.js";
+
+const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
+const $ = (id) => document.getElementById(id);
+const TEMPLATES = ["title", "figure", "agenda", "text", "appendix", "free"];
+const PT = 0.75;                                         // px -> pt
+
+let S = {                                                 // editor state
+  payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
+  slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
+  sel: null, editing: null, scale: 1, measured: {}, lintLocal: [], seenMessages: initial.rev || 0, thumbCache: {},
+  drag: null, pendingNotes: null,
+};
+const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
+
+// ------------------------------------------------------------------------------------------------- server ---
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Livedeck": "1" }, body: JSON.stringify(body || {}) });
+  let j; try { j = await r.json(); } catch { j = { ok: false, error: `HTTP ${r.status}` }; }
+  return j;
+}
+async function op(o, { toastText = null, undoable = true } = {}) {
+  const res = await post("/api/op", o);
+  if (!res.ok) { toast(res.error || "that did not work", "error"); return res; }
+  if (toastText !== false) toast(toastText || res.summary, "info", undoable ? { label: "Undo", run: undo } : null);
+  return res;
+}
+async function undo() { const r = await post("/api/undo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
+async function redo() { const r = await post("/api/redo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
+
+function connect() {
+  const es = new EventSource("/events");
+  es.addEventListener("deck", (ev) => { $("conn").className = ""; receive(JSON.parse(ev.data)); });
+  es.onerror = () => { $("conn").className = "off"; es.close(); setTimeout(connect, 1500); };
+}
+
+function receive(payload) {
+  const prevSlide = current();
+  S.payload = payload; S.deck = payload.deck; S.rev = payload.rev;
+  for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text, "info"); }
+  S.seenMessages = Math.max(S.seenMessages, payload.rev);
+  if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; }
+  renderAll();
+}
+
+// ------------------------------------------------------------------------------------------------- helpers ---
+const current = () => S.deck.slides.find(s => s.id === S.slideId) || null;
+const theme = () => S.deck.theme || {};
+const budgets = () => theme().budgets || {};
+const floorFor = (slide) => slide && slide.template === "appendix" ? (theme().appendix_floor || 14) : (theme().floor || 18);
+const lintFor = (sid) => (S.payload.lint || []).concat(S.lintLocal).filter(l => l.slide === sid);
+const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
+const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
+
+function toast(text, kind = "info", action = null, html = false) {
+  if (!text) return;
+  const el = document.createElement("div");
+  el.className = "toast" + (kind === "error" ? " error" : "");
+  el.innerHTML = html ? text : `<span>${esc(text)}</span>`;
+  if (action) { const b = document.createElement("button"); b.textContent = action.label; b.onclick = () => { el.remove(); action.run(); }; el.appendChild(b); }
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), kind === "error" ? 9000 : 4500);
+  while ($("toasts").children.length > 4) $("toasts").firstElementChild.remove();
+}
+
+// -------------------------------------------------------------------------------------------------- render ---
+function renderAll() {
+  renderBar(); renderFilm(); renderSlideView(); renderSide();
+}
+
+function renderBar() {
+  const p = S.payload, meta = S.deck.meta || {};
+  $("deck-title").textContent = meta.title || (p.dir || "").split("/").pop() || "";
+  const git = p.git;
+  const status = $("status");
+  if (p.error) { status.textContent = "deck.yaml has an error"; status.className = "pill bad"; }
+  else if (git) { status.textContent = git.changed ? `unsaved · ${git.branch}` : `saved · ${git.branch} @ ${git.head}`; status.className = "pill " + (git.changed ? "warn" : "ok"); }
+  else { status.textContent = "not in git"; status.className = "pill quiet"; }
+  status.title = p.file || "";
+  const lint = (p.lint || []).concat(S.lintLocal);
+  const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
+  const ls = $("lint-sum");
+  ls.textContent = e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
+  ls.className = "pill " + (e ? "bad" : w ? "warn" : "ok");
+  $("undo").disabled = !p.can_undo; $("redo").disabled = !p.can_redo;
+  $("save").disabled = !git;
+  const banner = $("banner");
+  banner.hidden = !p.error && !(p.findings || []).length;
+  banner.textContent = p.error ? `deck.yaml does not load: ${p.error}\nThe slides below are the last version that did; fix the file (or undo) and they follow.`
+    : (p.findings || []).map(f => `${f.level}: ${f.slide ? f.slide + ": " : ""}${f.message}${f.line ? ` (line ${f.line})` : ""}`).join("\n");
+}
+
+function thumbKey(slide) { return JSON.stringify(slide) + "|" + JSON.stringify(lintFor(slide.id).map(l => l.level)); }
+
+function renderFilm() {
+  const box = $("thumbs"), slides = S.deck.slides;
+  while (box.children.length > slides.length) box.lastElementChild.remove();
+  slides.forEach((slide, k) => {
+    let el = box.children[k];
+    if (!el) {
+      el = document.createElement("div"); el.className = "thumb"; el.draggable = true;
+      el.innerHTML = `<div class="mini"><div class="stage"></div></div><div class="cap"></div>`;
+      box.appendChild(el);
+    }
+    el.dataset.id = slide.id; el.dataset.index = k;
+    el.classList.toggle("active", slide.id === S.slideId);
+    el.classList.toggle("hidden-slide", !!slide.hidden);
+    const key = thumbKey(slide);
+    if (S.thumbCache[k] !== key) {
+      const stage = el.querySelector(".stage");
+      stage.innerHTML = ""; stage.appendChild(renderSlide(slide, theme(), slide.steps || 1, { thumb: true }));
+      const lint = lintFor(slide.id), lvl = lint.some(l => l.level === "error") ? "error" : lint.some(l => l.level === "warning") ? "warning" : "";
+      el.querySelector(".cap").innerHTML = `<b>${slide.number ?? "–"}</b><span>${esc(slide.id)}</span>${(slide.steps || 1) > 1 ? `<span>·${slide.steps} steps</span>` : ""}${lvl ? `<span class="dot ${lvl}" title="${lint.length} lint finding(s)"></span>` : ""}`;
+      S.thumbCache[k] = key;
+    }
+    fitThumb(el);
+  });
+}
+function fitThumb(el) {
+  const mini = el.querySelector(".mini"), stage = mini.querySelector(".stage");
+  const k = mini.clientWidth / 1280;
+  stage.style.transform = `scale(${k})`;
+}
+
+function fitStage() {
+  const wrap = $("stage-wrap"), box = $("stage-box");
+  const availW = wrap.clientWidth - 8, availH = wrap.clientHeight - 8;
+  const k = Math.max(0.1, Math.min(availW / 1280, availH / 720));
+  S.scale = k;
+  box.style.width = `${1280 * k}px`; box.style.height = `${720 * k}px`;
+  $("stage").style.transform = `scale(${k})`;
+  $("zoom").textContent = `${Math.round(k * 100)}%`;
+}
+
+function renderSlideView() {
+  const slide = current();
+  const stage = $("stage");
+  if (S.editing) { S.deferred = true; return; }
+  fitStage();
+  if (!slide) { stage.innerHTML = ""; $("overlay").innerHTML = ""; $("slide-head").style.visibility = "hidden"; return; }
+  $("slide-head").style.visibility = "";
+  S.step = Math.max(1, Math.min(S.step, slide.steps || 1));
+  stage.innerHTML = "";
+  stage.appendChild(renderSlide(slide, theme(), S.step, { editor: true }));
+  $("slide-no").textContent = slide.number != null ? `${slide.number}` : "hidden";
+  $("slide-id").textContent = `${slide.id} · ${slide.template}${slide.extends ? ` ← ${slide.extends}` : ""}`;
+  const tsel = $("template");
+  tsel.innerHTML = TEMPLATES.map(t => `<option value="${t}"${t === slide.template ? " selected" : ""}>${t}</option>`).join("");
+  document.querySelector('[data-act="hide"]').textContent = slide.hidden ? "Show" : "Hide";
+  renderSteps(slide);
+  measureCurrent(slide);
+  renderOverlay(slide);
+  if (chan) chan.postMessage({ type: "goto", slide: slide.id, step: S.step });
+  scheduleState();
+  if (!$("back-row").hidden) renderBackRow();
+}
+
+function renderSteps(slide) {
+  const n = slide.steps || 1;
+  $("step-dots").innerHTML = Array.from({ length: n }, (_, i) => `<span class="sd${i + 1 === S.step ? " on" : ""}" data-step="${i + 1}" title="step ${i + 1}"></span>`).join("");
+  $("step-label").textContent = n > 1 ? `step ${S.step} of ${n}` : "one step (select an element and press 2–9 to make a build)";
+}
+
+function measureCurrent(slide) {
+  const section = $("stage").querySelector(".slide");
+  if (!section) return;
+  const m = measureSlide(section, slide);
+  S.measured[slide.id] = { steps: slide.steps || 1, elements: m };
+  // local overflow findings so badges are instant; the server lint adds the rest
+  S.lintLocal = [];
+  for (const [eid, rec] of Object.entries(m)) {
+    if (rec.overflow) S.lintLocal.push({ slide: slide.id, el: eid, rule: "overflow", level: "error", value: rec.content_h, message: `${eid}: the text does not fit its box (${Math.round(rec.content_h)} pt tall)`, fix: { op: "demote_to_notes", at: `${slide.id}/${eid}` }, local: true });
+  }
+  scheduleLayoutPost();
+}
+
+let layoutTimer = null;
+function scheduleLayoutPost() {
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(async () => {
+    const res = await post("/api/layout", { rev: S.rev, ua: navigator.userAgent, scale: 1, slides: S.measured });
+    if (res && res.ok) renderBar();
+  }, 500);
+}
+let stateTimer = null;
+function scheduleState() {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(() => post("/api/state", { slide: S.slideId, step: S.step, selection: S.sel }), 400);
+}
+
+function pxBox(box) { const k = S.scale / PT; return { left: box[0] * k, top: box[1] * k, width: box[2] * k, height: box[3] * k }; }
+function elBox(el, slide) {
+  if (el.box) return el.box;
+  if (el.kind === "line" || el.kind === "arrow") { const [x1, y1] = el.start, [x2, y2] = el.end; return [Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1]; }
+  const node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`);
+  if (node) { const r = node.getBoundingClientRect(), sr = $("stage").getBoundingClientRect(); const k = PT / S.scale; return [(r.left - sr.left) * k, (r.top - sr.top) * k, r.width * k, r.height * k]; }
+  return null;
+}
+
+function renderOverlay(slide) {
+  const ov = $("overlay"); ov.innerHTML = "";
+  const map = elementMap(slide);
+  // placeholders: a missing title or takeaway on figure slides
+  if ((slide.template === "figure" || slide.template === "free") && !map.takeaway && !slide.hidden) {
+    const b = theme().bands || {}, m = theme().margin || 48;
+    const box = pxBox([m, b.bar_top || 440, PAGE_W - 2 * m, (b.bar_bottom || 512) - (b.bar_top || 440)]);
+    const ph = document.createElement("div"); ph.className = "placeholder"; ph.textContent = "So what? Click to write the takeaway";
+    Object.assign(ph.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, fontSize: `${Math.max(11, 20 * S.scale)}px` });
+    ph.onclick = async () => { const r = await op({ op: "set_takeaway", slide: slide.id, text: "So what…" }, { toastText: false }); if (r.ok) { S.sel = "takeaway"; S.pendingEdit = "takeaway"; } };
+    ov.appendChild(ph);
+  }
+  if (map.title && !map.title.text.trim()) {
+    const box = pxBox(map.title.box);
+    const ph = document.createElement("div"); ph.className = "placeholder"; ph.textContent = slide.template === "title" ? "Title" : "Claim: what should they remember? Double-click";
+    Object.assign(ph.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, fontSize: `${Math.max(11, 22 * S.scale)}px` });
+    ph.ondblclick = () => startEdit("title");
+    ph.onclick = () => select("title");
+    ov.appendChild(ph);
+  }
+  // lint dots
+  for (const f of lintFor(slide.id)) {
+    const el = f.el && map[f.el]; if (!el) continue;
+    const box = elBox(el, slide); if (!box) continue;
+    const p = pxBox(box);
+    const dot = document.createElement("div"); dot.className = `lint-dot dot ${f.level}`; dot.title = f.message;
+    Object.assign(dot.style, { left: `${p.left + p.width}px`, top: `${p.top}px` });
+    dot.onclick = () => { select(f.el); document.getElementById("panel-lint").scrollIntoView(); };
+    ov.appendChild(dot);
+  }
+  // selection
+  const el = selected();
+  if (el) {
+    const box = elBox(el, slide); if (!box) return;
+    const p = pxBox(box);
+    const sel = document.createElement("div"); sel.className = "sel" + (el.kind === "image" ? " image" : "");
+    Object.assign(sel.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
+    ov.appendChild(sel);
+    if (el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number") {
+      for (const h of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+        const hd = document.createElement("div"); hd.className = "handle"; hd.dataset.h = h;
+        const cx = h.includes("w") ? 0 : h.includes("e") ? 1 : 0.5, cy = h.includes("n") ? 0 : h.includes("s") ? 1 : 0.5;
+        Object.assign(hd.style, { left: `${p.left + cx * p.width}px`, top: `${p.top + cy * p.height}px`, cursor: `${h}-resize` });
+        hd.onpointerdown = (e) => startDrag(e, el, h);
+        ov.appendChild(hd);
+      }
+    }
+  }
+}
+
+function select(eid) {
+  S.sel = eid;
+  const slide = current(); if (!slide) return;
+  $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
+  if (eid) { const n = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (n) n.classList.add("selected"); }
+  renderOverlay(slide); renderInspector(); scheduleState();
+}
+
+// --------------------------------------------------------------------------------------------- side panel ---
+function renderSide() {
+  const slide = current();
+  renderInspector();
+  const list = $("lint-list");
+  if (!slide) { list.innerHTML = ""; $("notes").value = ""; $("sources").innerHTML = ""; return; }
+  const lint = lintFor(slide.id);
+  $("lint-count").textContent = lint.length ? `${lint.length} on this slide` : "";
+  list.innerHTML = lint.length ? lint.map((l, i) => `<div class="item ${l.level}" data-i="${i}"><span class="rule" title="${esc(l.rule)}">${esc(l.rule.replace(/_/g, " "))}</span><span>${esc(l.message)}</span>${l.fix ? `<button class="btn small fix" data-i="${i}">Fix</button>` : ""}</div>`).join("")
+    : `<div class="ok">Nothing to fix on this slide.</div>`;
+  list.querySelectorAll(".fix").forEach(b => b.onclick = async () => { const f = lint[+b.dataset.i]; await op(f.fix); });
+  list.querySelectorAll(".item").forEach(it => it.onclick = (e) => { if (e.target.closest(".fix")) return; const f = lint[+it.dataset.i]; if (f.el) select(f.el); });
+  if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
+  $("notes").dataset.expect = slide.notes || "";
+  const src = slide.sources || [];
+  $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc(s.source || (s.recipe ? "recipe " + JSON.stringify(s.recipe) : "no source recorded"))}</div>`).join("") : "";
+  const badges = $("slide-badges");
+  const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
+  const aud = slide.elements.filter(x => x.kind === "text" && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
+  badges.innerHTML = `<span class="badge${aud > (budgets().words_error || 50) ? " error" : aud > (budgets().words_warn || 30) ? " warning" : ""}" title="words on the audience layer (warn above ${budgets().words_warn || 30}, error above ${budgets().words_error || 50})">${aud} words</span>`
+    + (e ? `<span class="badge error">${e} error${e > 1 ? "s" : ""}</span>` : "") + (w ? `<span class="badge warning">${w} warning${w > 1 ? "s" : ""}</span>` : "");
+}
+
+function renderInspector() {
+  const slide = current(), el = selected(), box = $("inspector");
+  $("sel-id").textContent = el ? el.id : "";
+  if (!slide || !el) { box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
+  const b = elBox(el, slide) || [0, 0, 0, 0];
+  const st = el.style || {};
+  const geo = (el.kind === "line" || el.kind === "arrow") ? `<div class="row"><label>from</label>${el.start.map(v => Math.round(v)).join(", ")} <label>to</label>${el.end.map(v => Math.round(v)).join(", ")}</div>`
+    : `<div class="row"><label>x</label><input type="number" data-k="0" value="${Math.round(b[0])}"><label>y</label><input type="number" data-k="1" value="${Math.round(b[1])}"><label>w</label><input type="number" data-k="2" value="${Math.round(b[2])}"><label>h</label><input type="number" data-k="3" value="${Math.round(b[3])}"></div>`;
+  const font = el.kind === "text" ? `<div class="row"><label>size</label><input type="number" id="ins-size" value="${st.size}" min="${floorFor(slide)}" step="2"><span class="muted">pt (floor ${floorFor(slide)})</span>
+      <select id="ins-align" class="btn small"><option value="left"${st.align === "left" ? " selected" : ""}>left</option><option value="center"${st.align === "center" ? " selected" : ""}>center</option><option value="right"${st.align === "right" ? " selected" : ""}>right</option></select>
+      <button class="btn small" id="ins-bold" title="bold">${st.weight === "bold" ? "Regular" : "Bold"}</button><button class="btn small" id="ins-italic">${st.italic ? "Upright" : "Italic"}</button></div>` : "";
+  const stepRow = (el.id !== "number" && el.id !== "title" && el.role !== "agenda") ? `<div class="row"><label>step</label><input type="number" id="ins-step" value="${el.step || 1}" min="1" max="9"><label>until</label><input type="number" id="ins-until" value="${el.until || ""}" min="2" max="10" placeholder="–"><span class="muted">shows from step; hidden from until</span></div>` : "";
+  const img = el.kind === "image" ? `<div class="row"><span class="muted mono">${esc(el.src || "")}${el.natural ? ` · ${el.natural[0]}×${el.natural[1]} px` : ""}</span></div>
+      <div class="row"><input type="text" class="wide" id="ins-source" placeholder="source (where this figure comes from; speaker layer)" value="${esc(el.source || "")}"></div>` : "";
+  const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}</span></div>` : "";
+  box.innerHTML = geo + font + stepRow + img + text + `<div class="actions">
+      ${el.pinned ? `<button class="btn small" id="ins-reset">Reset box (0)</button>` : `<span class="muted">template box</span>`}
+      ${el.kind === "text" && el.role !== "takeaway" ? `<button class="btn small" id="ins-demote" title="N">To notes</button><button class="btn small" id="ins-promote" title="T">To takeaway</button>` : ""}
+      ${el.id !== "number" ? `<button class="btn small danger" id="ins-remove" title="⌫">Remove</button>` : ""}</div>`;
+  box.querySelectorAll("input[data-k]").forEach(inp => inp.onchange = () => { const nb = b.slice(); nb[+inp.dataset.k] = parseFloat(inp.value) || 0; setBox(el, nb); });
+  const size = $("ins-size"); if (size) size.onchange = () => setSize(el, parseFloat(size.value));
+  const align = $("ins-align"); if (align) align.onchange = () => op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { align: align.value } }, { toastText: false });
+  const bold = $("ins-bold"); if (bold) bold.onclick = () => op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { weight: st.weight === "bold" ? "normal" : "bold" } }, { toastText: false });
+  const ital = $("ins-italic"); if (ital) ital.onclick = () => op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { italic: !st.italic } }, { toastText: false });
+  const stp = $("ins-step"); if (stp) stp.onchange = () => op({ op: "set_step", at: `${slide.id}/${el.id}`, step: parseInt(stp.value, 10) || 1 }, { toastText: false });
+  const unt = $("ins-until"); if (unt) unt.onchange = () => op({ op: "set_step", at: `${slide.id}/${el.id}`, until: unt.value ? parseInt(unt.value, 10) : null }, { toastText: false });
+  const src = $("ins-source"); if (src) src.onchange = () => op({ op: "set_figure", at: `${slide.id}/${el.id}`, source: src.value || null }, { toastText: false });
+  const reset = $("ins-reset"); if (reset) reset.onclick = () => op({ op: "reset_box", at: `${slide.id}/${el.id}` });
+  const dem = $("ins-demote"); if (dem) dem.onclick = () => demote();
+  const pro = $("ins-promote"); if (pro) pro.onclick = () => promote();
+  const rem = $("ins-remove"); if (rem) rem.onclick = () => removeSelected();
+}
+
+// ------------------------------------------------------------------------------------------------- editing ---
+function startEdit(eid) {
+  const slide = current(); if (!slide) return;
+  const el = elementMap(slide)[eid]; if (!el || el.kind !== "text" || el.id === "number") return;
+  const node = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (!node) return;
+  const txt = node.querySelector(".txt"); if (!txt) return;
+  if (S.editing) finishEdit(true);
+  select(eid);
+  txt.contentEditable = "plaintext-only";
+  if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
+  txt.spellcheck = true;
+  node.classList.add("editing"); $("stage").classList.add("editing");
+  S.editing = { eid, node, txt, original: el.text, slide: slide.id };
+  txt.focus();
+  const range = document.createRange(); range.selectNodeContents(txt); range.collapse(false);
+  const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  txt.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finishEdit(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finishEdit(false); }
+    else if (e.key === "Tab") { e.preventDefault(); finishEdit(true).then(() => cycle(e.shiftKey ? -1 : 1)); }
+    e.stopPropagation();
+  };
+  txt.onpaste = (e) => { e.preventDefault(); document.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/\r/g, "")); };
+  txt.oninput = () => { const slideNow = current(); if (slideNow) { measureLive(node, el, slide); } };
+  txt.onblur = () => setTimeout(() => { if (S.editing && S.editing.txt === txt) finishEdit(true); }, 0);
+}
+function measureLive(node, el, slide) {
+  const txt = node.querySelector(".txt");
+  const h = (node.classList.contains("role-takeaway") ? node.querySelector(".bar") : txt).scrollHeight * PT;
+  const over = el.box ? h > el.box[3] + 0.75 : false;
+  node.classList.toggle("overflow", over);
+  const n = words(txt.innerText);
+  $("slide-badges").querySelector(".badge").textContent = `${n} words in this box`;
+}
+async function finishEdit(keep) {
+  const ed = S.editing; if (!ed) return;
+  S.editing = null;
+  const text = ed.txt.innerText.replace(/ /g, " ").replace(/\n+$/, "");
+  ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
+  ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
+  if (keep && text !== ed.original) {
+    const res = await op({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
+    if (!res.ok) renderSlideView();
+  } else {
+    renderSlideView();
+  }
+  if (S.deferred) { S.deferred = false; renderAll(); }
+}
+function cycle(dir) {
+  const slide = current(); if (!slide) return;
+  const ids = slide.elements.filter(e => e.kind === "text" && e.id !== "number").map(e => e.id);
+  if (!ids.length) return;
+  const k = Math.max(0, ids.indexOf(S.sel)); const next = ids[(k + dir + ids.length) % ids.length];
+  startEdit(next);
+}
+
+async function setBox(el, box) {
+  const slide = current(); if (!slide || !el) return;
+  const r = [Math.round(box[0] * 2) / 2, Math.round(box[1] * 2) / 2, Math.max(8, Math.round(box[2] * 2) / 2), Math.max(8, Math.round(box[3] * 2) / 2)];
+  await op({ op: "set_box", at: `${slide.id}/${el.id}`, box: r, expect: el.pinned ? el.box : null }, { toastText: false });
+}
+async function setSize(el, size) {
+  const slide = current(); if (!slide || !el) return;
+  const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide);
+  const v = Math.max(floor, Math.min(96, size));
+  if (v !== size) toast(`The floor is ${floor} pt: smaller text is the thing we are fixing. Use N to move text to the notes instead.`, "info", null);
+  await op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { size: v } }, { toastText: false });
+}
+async function demote() {
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (N moves it to the notes).");
+  await op({ op: "demote_to_notes", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = null;
+}
+async function promote() {
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (T makes it the takeaway).");
+  await op({ op: "promote_to_takeaway", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = "takeaway";
+}
+async function spill() {
+  const slide = current(), el = selected(); if (!slide) return;
+  await op(el && el.kind === "text" ? { op: "spill_to_appendix", slide: slide.id, at: `${slide.id}/${el.id}` } : { op: "spill_to_appendix", slide: slide.id });
+}
+async function removeSelected() {
+  const slide = current(), el = selected(); if (!slide || !el || el.id === "number") return;
+  await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" ? el.text : undefined }); S.sel = null;
+}
+
+// ------------------------------------------------------------------------------------------- drag and resize ---
+function startDrag(e, el, handle) {
+  if (e.button !== 0) return;
+  const slide = current(); if (!slide) return;
+  const box = elBox(el, slide); if (!box) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = PT / S.scale;                                 // px -> pt at the current zoom
+  const node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`);
+  const others = slide.elements.filter(o => o.id !== el.id && !o.parent && o.kind !== "line" && o.kind !== "arrow" && o.box).map(o => o.box);
+  S.drag = { el, handle, startX: e.clientX, startY: e.clientY, box: box.slice(), node, others, moved: false, aspect: box[2] / box[3] };
+  const move = (ev) => {
+    const d = S.drag; if (!d) return;
+    const dx = (ev.clientX - d.startX) * k, dy = (ev.clientY - d.startY) * k;
+    if (Math.abs(dx) + Math.abs(dy) > 0.5) d.moved = true;
+    let [x, y, w, h] = d.box;
+    if (!handle) { x += dx; y += dy; }
+    else {
+      if (handle.includes("e")) w += dx; if (handle.includes("s")) h += dy;
+      if (handle.includes("w")) { x += dx; w -= dx; } if (handle.includes("n")) { y += dy; h -= dy; }
+      if (el.kind === "image" || ev.shiftKey) {            // keep aspect
+        if (handle.length === 2) { h = w / d.aspect; if (handle.includes("n")) y = d.box[1] + d.box[3] - h; }
+        else if (handle === "e" || handle === "w") { h = w / d.aspect; } else { w = h * d.aspect; }
+      }
+      w = Math.max(8, w); h = Math.max(8, h);
+    }
+    const snapped = snap([x, y, w, h], d.others, !handle);
+    d.current = snapped.box;
+    const p = pxBox(snapped.box);
+    Object.assign(d.node.style, { left: `${snapped.box[0]}pt`, top: `${snapped.box[1]}pt`, width: `${snapped.box[2]}pt`, height: `${snapped.box[3]}pt` });
+    const sel = $("overlay").querySelector(".sel"); if (sel) Object.assign(sel.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
+    $("overlay").querySelectorAll(".handle, .guide").forEach(n => n.remove());
+    for (const g of snapped.guides) { const gl = document.createElement("div"); gl.className = `guide ${g.axis}`; gl.style[g.axis === "v" ? "left" : "top"] = `${g.pos * S.scale / PT}px`; $("overlay").appendChild(gl); }
+  };
+  const up = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    const d = S.drag; S.drag = null;
+    if (!d) return;
+    if (d.moved && d.current) await setBox(d.el, d.current); else renderOverlay(slide);
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+function snap(box, others, moving) {
+  const th = theme(), m = th.margin || 48, tol = 5 / Math.max(S.scale, 0.3);
+  let [x, y, w, h] = box;
+  const xs = [m, PAGE_W - m, PAGE_W / 2], ys = [m, PAGE_H - m, PAGE_H / 2, (th.bands || {}).content_top || 116, (th.bands || {}).bar_top || 440];
+  for (const o of others) { xs.push(o[0], o[0] + o[2], o[0] + o[2] / 2); ys.push(o[1], o[1] + o[3], o[1] + o[3] / 2); }
+  const guides = [];
+  const cand = (edges, targets) => { let best = null; for (const [e, offset] of edges) for (const t of targets) { const d = t - e; if (Math.abs(d) < tol && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, t, offset }; } return best; };
+  if (moving) {
+    const sx = cand([[x, 0], [x + w, w], [x + w / 2, w / 2]], xs); if (sx) { x += sx.d; guides.push({ axis: "v", pos: sx.t }); }
+    const sy = cand([[y, 0], [y + h, h], [y + h / 2, h / 2]], ys); if (sy) { y += sy.d; guides.push({ axis: "h", pos: sy.t }); }
+  } else {
+    const sx = cand([[x + w, w]], xs); if (sx) { w += sx.d; guides.push({ axis: "v", pos: sx.t }); }
+    const sy = cand([[y + h, h]], ys); if (sy) { h += sy.d; guides.push({ axis: "h", pos: sy.t }); }
+  }
+  return { box: [x, y, w, h], guides };
+}
+
+// --------------------------------------------------------------------------------------------------- stage ---
+$("stage").addEventListener("pointerdown", (e) => {
+  if (S.editing) return;
+  const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
+  if (!node) { select(null); return; }
+  let eid = node.dataset.el;
+  const group = node.closest(".el-group"); if (group && node !== group && e.detail < 2 && !node.matches(".el-text")) eid = group.dataset.el;
+  const el = elementMap(slide)[eid];
+  select(eid);
+  if (el && el.id !== "number" && !el.parent && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
+});
+$("stage").addEventListener("dblclick", (e) => { const node = e.target.closest(".el-text"); if (node) startEdit(node.dataset.el); });
+$("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) { S.step = +d.dataset.step; renderSlideView(); } });
+$("template").onchange = async (e) => { const slide = current(); if (slide) await op({ op: "set_template", slide: slide.id, template: e.target.value }); };
+document.querySelectorAll("#slide-head [data-act], #steps [data-act]").forEach(b => b.onclick = () => action(b.dataset.act));
+
+async function action(act) {
+  const slide = current();
+  if (act === "prev-step") { if (S.step > 1) { S.step--; renderSlideView(); } else gotoSlide(-1, true); }
+  else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
+  else if (!slide) return;
+  else if (act === "insert-text") { const r = await op({ op: "add_element", slide: slide.id, element: { type: "text", text: "Text", box: [360, 240, 240, 48], style: { size: 22 } } }); if (r.ok) { S.pendingEdit = r.summary.match(/text (\S+) added/)?.[1]; } }
+  else if (act === "insert-arrow") await op({ op: "add_element", slide: slide.id, element: { type: "arrow", from: [300, 300], to: [500, 220] } });
+  else if (act === "insert-figure") pickFigure(slide);
+  else if (act === "duplicate") await op({ op: "duplicate_slide", slide: slide.id });
+  else if (act === "hide") await op({ op: "set_hidden", slide: slide.id, hidden: !slide.hidden });
+  else if (act === "delete-slide") { if (confirm(`Delete slide ${slide.number ?? ""} (${slide.id})? Undo brings it back.`)) await op({ op: "remove_slide", slide: slide.id }); }
+}
+function gotoSlide(dir, lastStep = false) {
+  const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
+  const n = Math.max(0, Math.min(slides.length - 1, k + dir));
+  if (n === k) return;
+  S.slideId = slides[n].id; S.step = lastStep ? (slides[n].steps || 1) : 1; S.sel = null; renderAll();
+  const th = $("thumbs").children[n]; if (th) th.scrollIntoView({ block: "nearest" });
+}
+async function pickFigure(slide) {
+  const r = await fetch("/api/files").then(r => r.json()).catch(() => null);
+  const files = (r && r.files) || [];
+  const choice = prompt(`Figure file, relative to the deck folder (recent: ${files.slice(0, 6).map(f => f.path).join(", ")}).\nOr drop an image file onto the slide.`, files[0] ? files[0].path : "figures/");
+  if (!choice) return;
+  await op({ op: "add_figure", slide: slide.id, src: choice.trim() });
+}
+
+// drag-and-drop images from the Finder onto the slide (copied into figures/) or onto the filmstrip (new slide each)
+for (const target of [$("stage-wrap"), $("film")]) {
+  target.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); document.body.classList.add("drop-target"); } });
+  target.addEventListener("dragleave", () => document.body.classList.remove("drop-target"));
+  target.addEventListener("drop", async (e) => {
+    if (![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault(); document.body.classList.remove("drop-target");
+    const files = [...e.dataTransfer.files].filter(f => /^image\//.test(f.type));
+    for (const file of files) {
+      const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+      const up = await post("/api/upload", { name: file.name, data });
+      if (!up.ok) { toast(up.error, "error"); continue; }
+      const slide = current();
+      if (target === $("film") || !slide) await op({ op: "add_slide", after: slide ? slide.id : null, slide: { template: "figure", title: "Claim…", figure: up.path } });
+      else await op({ op: "add_figure", slide: slide.id, src: up.path });
+    }
+  });
+}
+
+// --------------------------------------------------------------------------------------------- filmstrip ---
+let dragFrom = null;
+$("thumbs").addEventListener("click", (e) => { const t = e.target.closest(".thumb"); if (!t) return; S.slideId = t.dataset.id; S.step = 1; S.sel = null; renderAll(); });
+$("thumbs").addEventListener("dragstart", (e) => { const t = e.target.closest(".thumb"); if (!t) return; dragFrom = +t.dataset.index; t.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", t.dataset.id); });
+function dropIndex(y) { const th = [...$("thumbs").children]; const k = th.findIndex(t => { const r = t.getBoundingClientRect(); return y < r.top + r.height / 2; }); return k === -1 ? th.length : k; }
+$("thumbs").addEventListener("dragover", (e) => {
+  if (dragFrom == null) return; e.preventDefault(); e.dataTransfer.dropEffect = "move";
+  const th = [...$("thumbs").children], k = dropIndex(e.clientY), box = $("thumbs").getBoundingClientRect();
+  let line = $("drop-line"); if (!line) { line = document.createElement("div"); line.id = "drop-line"; $("thumbs").appendChild(line); }
+  const y = k < th.length ? th[k].getBoundingClientRect().top - 6 : th[th.length - 1].getBoundingClientRect().bottom + 4;
+  line.style.top = `${y - box.top}px`;
+});
+$("thumbs").addEventListener("dragend", () => { dragFrom = null; document.querySelectorAll(".thumb.dragging").forEach(t => t.classList.remove("dragging")); $("drop-line")?.remove(); });
+$("thumbs").addEventListener("drop", async (e) => {
+  if (dragFrom == null) return; e.preventDefault(); $("drop-line")?.remove();
+  const from = dragFrom; dragFrom = null;
+  const k = dropIndex(e.clientY), to = k > from ? k - 1 : k;
+  if (to === from) return;
+  const slide = S.deck.slides[from]; if (!slide) return;
+  await op({ op: "move_slide", slide: slide.id, to });
+});
+$("add-slide").onclick = async () => { const slide = current(); const r = await op({ op: "add_slide", after: slide ? slide.id : null }); if (r.ok) { const m = r.summary.match(/^p\d+ (\S+):/); if (m) { S.slideId = m[1]; S.step = 1; } } };
+
+// ----------------------------------------------------------------------------------------------- notes ---
+let notesTimer = null;
+$("notes").addEventListener("input", () => {
+  clearTimeout(notesTimer);
+  notesTimer = setTimeout(async () => {
+    const slide = current(); if (!slide) return;
+    const text = $("notes").value;
+    if (text === ($("notes").dataset.expect || "")) return;
+    const r = await op({ op: "set_notes", slide: slide.id, text, expect: $("notes").dataset.expect || "" }, { toastText: false });
+    if (r.ok) $("notes").dataset.expect = text;
+  }, 600);
+});
+$("notes").addEventListener("blur", () => { clearTimeout(notesTimer); notesTimer = null; const slide = current(); if (!slide) return; const text = $("notes").value; if (text !== ($("notes").dataset.expect || "")) op({ op: "set_notes", slide: slide.id, text, expect: $("notes").dataset.expect || "" }, { toastText: false }).then(r => { if (r.ok) $("notes").dataset.expect = text; }); });
+
+// ------------------------------------------------------------------------------------------------- toolbar ---
+$("undo").onclick = undo; $("redo").onclick = redo;
+$("present").onclick = () => window.open("/present", "livedeck-present", "width=1280,height=720");
+$("export").onclick = exportPdf;
+$("save").onclick = save;
+$("view").onclick = toggleView;
+$("help").onclick = () => { $("help-box").hidden = !$("help-box").hidden; };
+$("help-close").onclick = () => { $("help-box").hidden = true; };
+$("lint-sum").onclick = () => $("panel-lint").scrollIntoView();
+async function exportPdf() {
+  toast("Exporting the PDF with headless Chrome…", "info", null);
+  const r = await post("/api/export", {});
+  if (!r.ok) return toast(r.error, "error");
+  const rel = r.pdf.startsWith(S.payload.dir) ? r.pdf.slice(S.payload.dir.length + 1) : null;
+  toast(`<span>PDF: ${esc(r.pdf.split("/").slice(-2).join("/"))} · ${r.pages ?? "?"} pages · ${r.seconds} s</span>${rel ? ` <a href="${fileUrl(rel)}" target="_blank" rel="noopener">Open</a>` : ""}`, "info", null, true);
+}
+async function save() {
+  const msg = prompt("Commit message (empty: the edits since the last commit)", "");
+  if (msg === null) return;
+  const r = await post("/api/save", { message: msg });
+  toast(r.ok ? `Saved as commit ${r.commit}` : r.error, r.ok ? "info" : "error");
+}
+function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(renderSlideView, 50); }
+function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) st.appendChild(renderSlide(slide, theme(), S.step)); }
+
+// -------------------------------------------------------------------------------------------------- keys ---
+document.addEventListener("keydown", async (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  const inField = e.target.closest("input, textarea, select, [contenteditable]");
+  if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); return save(); }
+  if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); return exportPdf(); }
+  if (inField || S.editing) { if (e.key === "Escape" && inField) e.target.blur(); return; }
+  if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
+  if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); return action("duplicate"); }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); return $("add-slide").onclick(); }
+  const slide = current(), el = selected();
+  if (e.altKey && /^[1-6]$/.test(e.key) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: TEMPLATES[+e.key - 1] }); }
+  switch (e.key) {
+    case "Tab": e.preventDefault(); return toggleView();
+    case "Escape": $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
+    case "Enter": if (el && el.kind === "text") { e.preventDefault(); startEdit(el.id); } return;
+    case ",": case "PageUp": e.preventDefault(); return action("prev-step");
+    case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");
+    case "ArrowUp": case "ArrowDown": case "ArrowLeft": case "ArrowRight": {
+      if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") gotoSlide(e.key === "ArrowUp" ? -1 : 1); return; }
+      e.preventDefault();
+      const d = e.shiftKey ? 10 : 1, b = el.box.slice();
+      if (mod) { if (e.key === "ArrowRight") b[2] += d; if (e.key === "ArrowLeft") b[2] -= d; if (e.key === "ArrowDown") b[3] += d; if (e.key === "ArrowUp") b[3] -= d; }
+      else { if (e.key === "ArrowRight") b[0] += d; if (e.key === "ArrowLeft") b[0] -= d; if (e.key === "ArrowDown") b[1] += d; if (e.key === "ArrowUp") b[1] -= d; }
+      return setBox(el, b);
+    }
+    case "[": case "]": if (el && el.kind === "text") { e.preventDefault(); return setSize(el, (el.style.size || 22) + (e.key === "]" ? 2 : -2)); } return;
+    case "0": if (el && el.pinned && slide) { e.preventDefault(); return op({ op: "reset_box", at: `${slide.id}/${el.id}` }); } return;
+    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } return;
+    case "n": case "N": if (!mod) { e.preventDefault(); return demote(); } return;
+    case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
+    case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
+    case "p": case "P": if (!mod) { e.preventDefault(); return $("present").onclick(); } return;
+    case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
+    case "?": $("help-box").hidden = !$("help-box").hidden; return;
+    default:
+      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }, { toastText: `${el.id} shows from step ${e.key}` }); }
+      if (e.key === "s" && e.shiftKey && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
+  }
+});
+addEventListener("resize", () => { fitStage(); renderOverlay(current() || { elements: [] }); document.querySelectorAll(".thumb").forEach(fitThumb); });
+
+// agenda items: click sets focus on agenda slides
+$("stage").addEventListener("click", async (e) => {
+  const slide = current(); if (!slide || slide.template !== "agenda") return;
+  const node = e.target.closest(".el.role-agenda"); if (!node || S.drag) return;
+  const id = node.dataset.el.replace(/^items\./, "");
+  if (slide.focus !== id && e.altKey) await op({ op: "set_focus", slide: slide.id, focus: id }, { toastText: `focus → ${id} (⌥-click an item to focus it)` });
+});
+
+// after a render, open an edit box on a freshly added element
+const observer = new MutationObserver(() => { if (S.pendingEdit && !S.editing) { const id = S.pendingEdit; S.pendingEdit = null; const slide = current(); if (slide && elementMap(slide)[id]) startEdit(id); } });
+observer.observe($("stage"), { childList: true });
+
+// ---------------------------------------------------------------------------------------------------- go ---
+if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
+renderAll();
+document.fonts.ready.then(() => renderSlideView());
+connect();

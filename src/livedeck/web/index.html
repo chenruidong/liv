@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>livedeck</title>
+<link rel="stylesheet" href="/web/css/stage.css">
+<link rel="stylesheet" href="/web/css/editor.css">
+</head>
+<body class="work">
+<header id="bar">
+  <div class="group">
+    <span class="brand">livedeck</span>
+    <span id="deck-title" class="title"></span>
+    <span id="status" class="pill quiet">connecting…</span>
+    <span id="lint-sum" class="pill quiet" title="Lint: click to open the panel">—</span>
+  </div>
+  <div class="group">
+    <button id="undo" class="btn" title="Undo (⌘Z)" disabled>Undo</button>
+    <button id="redo" class="btn" title="Redo (⇧⌘Z)" disabled>Redo</button>
+    <span class="sep"></span>
+    <button id="present" class="btn" title="Open the projector window (P)">Present</button>
+    <button id="export" class="btn" title="Export the PDF (⌘E)">Export PDF</button>
+    <button id="save" class="btn primary" title="Commit deck.yaml to git (⌘S)">Save</button>
+    <span class="sep"></span>
+    <button id="view" class="btn ghost" title="Toggle work / talk view (Tab)">Talk view</button>
+    <button id="help" class="btn ghost" title="Keys">?</button>
+    <span id="conn" title="connected"></span>
+  </div>
+</header>
+<div id="layout">
+  <nav id="film" aria-label="Slides">
+    <div class="film-head"><b>Slides</b><button id="add-slide" class="btn small" title="Add a figure slide after this one (⌘⇧N)">+ slide</button></div>
+    <div id="thumbs"></div>
+  </nav>
+  <main id="main">
+    <div id="banner" hidden></div>
+    <div id="slide-head">
+      <span id="slide-no" class="no"></span>
+      <span id="slide-id" class="mono"></span>
+      <select id="template" class="btn small" title="Template (⌥1…6)"></select>
+      <span id="slide-badges"></span>
+      <span class="grow"></span>
+      <button class="btn small" data-act="insert-text" title="Add a text box">+ text</button>
+      <button class="btn small" data-act="insert-arrow" title="Add an arrow">+ arrow</button>
+      <button class="btn small" data-act="insert-figure" title="Add a figure from the deck folder, or drop an image on the slide">+ figure</button>
+      <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D)">Duplicate</button>
+      <button class="btn small" data-act="hide" title="Hide / show in present and export">Hide</button>
+      <button class="btn small danger" data-act="delete-slide" title="Delete this slide">Delete</button>
+    </div>
+    <div id="stage-wrap">
+      <div id="stage-box">
+        <div class="stage" id="stage"></div>
+        <div id="overlay"></div>
+      </div>
+    </div>
+    <div id="steps">
+      <button class="btn small" data-act="prev-step" title="Previous step (,)">◀</button>
+      <span id="step-dots"></span>
+      <button class="btn small" data-act="next-step" title="Next step (.)">▶</button>
+      <span id="step-label" class="muted"></span>
+      <span class="grow"></span>
+      <span id="zoom" class="muted"></span>
+    </div>
+  </main>
+  <aside id="side">
+    <section class="panel" id="panel-inspector">
+      <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
+      <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
+    </section>
+    <section class="panel" id="panel-lint">
+      <h3>Lint <span id="lint-count" class="muted"></span></h3>
+      <div id="lint-list"></div>
+    </section>
+    <section class="panel grow" id="panel-notes">
+      <h3>Speaker notes <span class="muted">never projected</span></h3>
+      <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
+      <div id="sources"></div>
+    </section>
+  </aside>
+</div>
+<div id="toasts"></div>
+<div id="back-row" hidden><div class="stage" id="back-stage"></div><div class="cap">Back-row preview (Z to close)</div></div>
+<div id="help-box" hidden>
+  <h3>Keys</h3>
+  <table>
+    <tr><td>Double-click text</td><td>edit · Enter commits, ⇧Enter newline, Esc cancels</td></tr>
+    <tr><td>Arrows / ⇧</td><td>nudge 1 pt / 10 pt · ⌘arrows resize</td></tr>
+    <tr><td>[ ]</td><td>font size −2 / +2 (floor 18)</td></tr>
+    <tr><td>0</td><td>reset the box to the template</td></tr>
+    <tr><td>1–9</td><td>show the element from this step</td></tr>
+    <tr><td>N · T · A</td><td>demote to notes · promote to takeaway · spill slide notes to an appendix</td></tr>
+    <tr><td>, .</td><td>previous / next step · ↑ ↓ or PgUp PgDn: slides</td></tr>
+    <tr><td>⌥1–6</td><td>template: title figure agenda text appendix free</td></tr>
+    <tr><td>⌘Z ⇧⌘Z</td><td>undo redo</td></tr>
+    <tr><td>⌘S ⌘E ⌘D</td><td>save (git) · export PDF · duplicate slide</td></tr>
+    <tr><td>P · Tab · Z</td><td>projector window · talk view · back-row preview</td></tr>
+    <tr><td>⌫</td><td>remove the selected element</td></tr>
+  </table>
+  <button class="btn" id="help-close">Close</button>
+</div>
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+<script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
+<script type="module" src="/web/js/editor.js"></script>
+</body>
+</html>

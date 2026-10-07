@@ -1,0 +1,406 @@
+"""Lint: badges on the audience layer, never blockers (``livedeck lint`` exits 1 on errors).
+
+``lint(resolved_deck, measured=None)`` reads the resolved deck JSON (CONTRACT §1) and, when given, the browser's
+measured layout (CONTRACT §4), and returns one finding per problem (CONTRACT §5)::
+
+    {"slide": id, "el": id | None, "rule": name, "level": "error" | "warning" | "info",
+     "value": any, "message": str, "fix": {"op": ..., ...} | None}
+
+Thresholds come from the resolved theme: ``budgets`` (word budgets, figure text minimum, figure area, counts),
+``floor`` / ``appendix_floor`` / ``floor_exempt`` (smallest audience text).  Hidden slides are never linted.  Every
+rule works from the resolved deck alone except ``overflow`` (measured only) and ``title_lines`` (word count without a
+measurement, line count with one).  The rule table with its rationale is in docs/DESIGN.md.
+
+A ``fix`` is an op the GUI or ``livedeck op`` can post as is (CONTRACT §2).  Fixes that remove or replace text
+(``demote_to_notes``, ``set_takeaway``) carry ``expect``, the text the finding was computed from, so a finding that
+went stale is refused instead of clobbering an edit (DESIGN decision 6).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from . import layout, theme as theme_mod
+from .model import words
+
+Finding = dict[str, Any]
+
+RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "missing_takeaway", "figure_text",
+         "figure_area", "too_many", "missing_source", "stale_figure")
+LEVELS = ("error", "warning", "info")
+
+#: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
+AUDIENCE_EXEMPT_ROLES = ("cite", "number")
+#: Templates whose words are not counted (they have their own line limit instead).
+WORDS_EXEMPT_TEMPLATES = ("text", "appendix")
+#: Templates whose title must be a claim, backed by a takeaway.
+CLAIM_TEMPLATES = ("figure", "free")
+TAKEAWAY_PLACEHOLDER = "So what…"
+#: Assumed resolution of a raster figure without dpi metadata, and of SVG user units.
+RASTER_DEFAULT_DPI = 100.0
+SVG_DPI = 72.0
+POINTS_PER_INCH = 72.0
+
+
+# ======================================================================================================= public ===
+def lint(resolved_deck: dict, measured: dict | None = None) -> list[Finding]:
+    """Every finding on the deck, in slide order and rule order within a slide.
+
+    ``measured`` is the layout the browser posted (``{"slides": {sid: {"elements": {eid: {...}}}}}``); without it the
+    measured rules are skipped or fall back to a heuristic (see ``title_lines``).
+    """
+    theme = theme_mod.merge(theme_mod.DEFAULTS, resolved_deck.get("theme") or {})
+    measured_slides = (measured or {}).get("slides") or {}
+    findings: list[Finding] = []
+    for slide in resolved_deck.get("slides") or []:
+        if not isinstance(slide, dict) or slide.get("hidden"):
+            continue
+        measured_elements = (measured_slides.get(str(slide.get("id"))) or {}).get("elements") or {}
+        ctx = _Slide(slide, theme, theme["budgets"], measured_elements)
+        for rule in _RULES:
+            findings.extend(rule(ctx))
+    return findings
+
+
+def summary(findings: list[Finding]) -> dict[str, int]:
+    """``{"errors": n, "warnings": n, "info": n}``."""
+    counts = {"errors": 0, "warnings": 0, "info": 0}
+    for finding in findings:
+        level = finding.get("level")
+        if level == "error":
+            counts["errors"] += 1
+        elif level == "warning":
+            counts["warnings"] += 1
+        elif level == "info":
+            counts["info"] += 1
+    return counts
+
+
+def exit_code(findings: list[Finding]) -> int:
+    """1 when any finding is an error, else 0 (the CLI's exit status)."""
+    return 1 if summary(findings)["errors"] else 0
+
+
+def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
+    """The size, in printed points, of the text inside an image element once it is scaled into its box.
+
+    ``figure_width_in = w_px / dpi`` (dpi from the file, else 100 for a raster and 72 for an SVG, whose ``natural`` is
+    in user units); a ``crop`` narrows the drawn part of the image accordingly.  The text size inside the file is
+    ``recipe.min_font`` when the figure carries a recipe that states it, else ``default_pt`` (the theme's
+    ``png_default_pt``).  ``printed_pt = text_pt * box_w / (figure_width_in * 72)``.  None when the image's natural
+    size is unknown (missing or unreadable file) or the element has no box.
+    """
+    natural = element.get("natural")
+    box = element.get("box")
+    if not natural or not box or len(natural) < 2 or len(box) < 3:
+        return None
+    width_px = _number(natural[0])
+    if width_px is None or width_px <= 0:
+        return None
+    svg = str(element.get("src") or "").lower().endswith(".svg")
+    dpi = _number(natural[2]) if len(natural) > 2 else None
+    if not dpi or dpi <= 0:
+        dpi = SVG_DPI if svg else RASTER_DEFAULT_DPI
+    width_px *= _crop_fraction(element.get("crop"))
+    text_pt = default_pt
+    recipe = element.get("recipe")
+    if isinstance(recipe, dict):
+        min_font = _number(recipe.get("min_font"))
+        if min_font and min_font > 0:
+            text_pt = min_font
+    width_in = width_px / dpi
+    return text_pt * float(box[2]) / (width_in * POINTS_PER_INCH)
+
+
+# ====================================================================================================== context ===
+@dataclass
+class _Slide:
+    """One slide with everything a rule needs: the resolved slide, theme, budgets and its measured elements."""
+    data: dict
+    theme: dict
+    budgets: dict
+    measured: dict
+
+    @property
+    def id(self) -> str:
+        return str(self.data.get("id"))
+
+    @property
+    def template(self) -> str:
+        return str(self.data.get("template") or "free")
+
+    @property
+    def elements(self) -> list[dict]:
+        return [e for e in (self.data.get("elements") or []) if isinstance(e, dict)]
+
+    @property
+    def title_text(self) -> str:
+        return str(self.data.get("title") or "")
+
+    def by_id(self, eid: str) -> dict | None:
+        return next((e for e in self.elements if e.get("id") == eid), None)
+
+    def texts(self) -> list[dict]:
+        return [e for e in self.elements if e.get("kind") == "text"]
+
+    def figures(self) -> list[dict]:
+        return [e for e in self.elements if e.get("kind") == "image" and e.get("role") == "figure"]
+
+    def takeaway(self) -> dict | None:
+        return self.by_id("takeaway")
+
+    def at(self, eid: str) -> str:
+        return f"{self.id}/{eid}"
+
+    def finding(self, rule: str, level: str, value: Any, message: str, el: str | None = None,
+                fix: dict | None = None) -> Finding:
+        return {"slide": self.id, "el": el, "rule": rule, "level": level, "value": value, "message": message, "fix": fix}
+
+    def takeaway_fix(self) -> dict:
+        """Insert the placeholder takeaway; ``expect: ""`` refuses the op if a takeaway has appeared meanwhile."""
+        return {"op": "set_takeaway", "slide": self.id, "text": TAKEAWAY_PLACEHOLDER, "expect": ""}
+
+    def demote_fix(self, element: dict) -> dict:
+        """``demote_to_notes`` for ``element``, expecting the text the finding was computed from."""
+        return {"op": "demote_to_notes", "at": self.at(str(element.get("id"))), "expect": str(element.get("text") or "")}
+
+
+# ======================================================================================================== rules ===
+def _rule_words(s: _Slide) -> list[Finding]:
+    """Words on the audience layer: every text element but cite and page number; text/appendix slides exempt."""
+    if s.template in WORDS_EXEMPT_TEMPLATES:
+        return []
+    count = sum(words(str(e.get("text") or "")) for e in s.texts() if e.get("role") not in AUDIENCE_EXEMPT_ROLES)
+    warn, error = s.budgets["words_warn"], s.budgets["words_error"]
+    if count <= warn:
+        return []
+    level = "error" if count > error else "warning"
+    target = _largest_demotable(s)
+    fix = s.demote_fix(target) if target else None
+    message = (f"{count} words on the audience layer (warn above {warn}, error above {error}); "
+               "demote the detail to notes or spill it to an appendix slide")
+    return [s.finding("words", level, count, message, fix=fix)]
+
+
+def _rule_overflow(s: _Slide) -> list[Finding]:
+    """Measured text taller than its box (the browser's ``overflow`` flag)."""
+    out: list[Finding] = []
+    for e in s.elements:
+        m = s.measured.get(str(e.get("id"))) or {}
+        if not m.get("overflow"):
+            continue
+        content_h = _number(m.get("content_h"))
+        box = m.get("box") or e.get("box")
+        box_h = _number(box[3]) if box and len(box) == 4 else None
+        if content_h is not None and box_h is not None:
+            message = f"text is {content_h:.0f} pt tall in a {box_h:.0f} pt box"
+        else:
+            message = "text overflows its box"
+        message += "; fewer words, demote to notes, spill to an appendix or split into steps"
+        value = round(content_h, 1) if content_h is not None else True
+        out.append(s.finding("overflow", "error", value, message, el=str(e.get("id")), fix=_demote_fix(s, e)))
+    return out
+
+
+def _rule_min_pt(s: _Slide) -> list[Finding]:
+    """Audience text below the floor (14 on appendix slides, 18 elsewhere); cite and number are exempt."""
+    floor = s.theme["appendix_floor"] if s.template == "appendix" else s.theme["floor"]
+    exempt = set(s.theme.get("floor_exempt") or [])
+    out: list[Finding] = []
+    for e in s.elements:
+        if e.get("kind") not in ("text", "group") or e.get("role") in exempt:
+            continue
+        size = _number((e.get("style") or {}).get("size"))
+        if size is None or size >= floor:
+            continue
+        eid = str(e.get("id"))
+        fix = {"op": "set_style", "at": s.at(eid), "style": {"size": None}}
+        message = f"{size:g} pt is below the {floor:g} pt floor; reset the style (the type never shrinks to fit)"
+        out.append(s.finding("min_pt", "error", size, message, el=eid, fix=fix))
+    return out
+
+
+def _rule_title_lines(s: _Slide) -> list[Finding]:
+    """A title on three lines is an error (measured); unmeasured, more than ``title_words_warn`` words is a warning."""
+    title = s.by_id("title")
+    if title is None or not str(title.get("text") or "").strip():
+        return []
+    lines = _number((s.measured.get("title") or {}).get("lines"))
+    if lines is not None:
+        if lines >= 3:
+            message = f"title runs to {lines:g} lines; shorten it to two"
+            return [s.finding("title_lines", "error", int(lines), message, el="title")]
+        return []
+    count = words(str(title.get("text")))
+    limit = s.budgets["title_words_warn"]
+    if count > limit:
+        message = f"title has {count} words (more than {limit}) and will likely wrap to three lines; shorten it"
+        return [s.finding("title_lines", "warning", count, message, el="title")]
+    return []
+
+
+def _rule_label_not_claim(s: _Slide) -> list[Finding]:
+    """A figure or free slide whose title is under four words and has no takeaway states no claim."""
+    if s.template not in CLAIM_TEMPLATES or s.takeaway() is not None:
+        return []
+    count = words(s.title_text)
+    if count >= 4:
+        return []
+    if count:
+        message = f"title has {count} word{'s' if count != 1 else ''}: a label, not a claim; add a takeaway"
+    else:
+        message = "no title and no takeaway: the slide states no claim; add a takeaway"
+    return [s.finding("label_not_claim", "warning", count, message, el="title" if s.by_id("title") else None,
+                      fix=s.takeaway_fix())]
+
+
+def _rule_missing_takeaway(s: _Slide) -> list[Finding]:
+    """A figure slide with figures and no takeaway."""
+    if s.template != "figure" or not s.figures() or s.takeaway() is not None:
+        return []
+    message = f"figure slide without a takeaway; insert one ({TAKEAWAY_PLACEHOLDER})"
+    return [s.finding("missing_takeaway", "warning", None, message, fix=s.takeaway_fix())]
+
+
+def _rule_figure_text(s: _Slide) -> list[Finding]:
+    """Text inside a figure that prints under ``figure_text_min`` pt once the image is scaled into its box."""
+    minimum = float(s.budgets["figure_text_min"])
+    default_pt = float(s.budgets["png_default_pt"])
+    out: list[Finding] = []
+    for e in s.elements:
+        if e.get("kind") != "image" or e.get("role") == "hero":
+            continue
+        printed = figure_printed_pt(e, default_pt)
+        if printed is None or printed >= minimum:
+            continue
+        parts = max(2, math.ceil(minimum / printed)) if printed > 0 else 2
+        message = (f"figure text prints at about {printed:.1f} pt (minimum {minimum:g}); "
+                   f"crop one panel or split into {parts} slides")
+        if isinstance(e.get("recipe"), dict) and not (e["recipe"] or {}).get("min_font"):
+            message += ", or state min_font in the recipe"
+        out.append(s.finding("figure_text", "error", round(printed, 1), message, el=str(e.get("id"))))
+    return out
+
+
+def _rule_figure_area(s: _Slide) -> list[Finding]:
+    """Figures on a figure slide covering less than ``figure_area_min`` of the content band."""
+    if s.template != "figure":
+        return []
+    figures = s.figures()
+    if not figures:
+        return []
+    has_title = bool(s.title_text.strip())
+    top, bottom = layout.content_band(s.theme, has_title, s.takeaway() is not None)
+    page_w = (s.theme.get("page") or theme_mod.PAGE)[0]
+    band_area = (page_w - 2 * s.theme["margin"]) * (bottom - top)
+    if band_area <= 0:
+        return []
+    area = sum(float(f["box"][2]) * float(f["box"][3]) for f in figures if f.get("box") and len(f["box"]) == 4)
+    ratio = area / band_area
+    minimum = float(s.budgets["figure_area_min"])
+    if ratio >= minimum:
+        return []
+    pinned = next((f for f in figures if f.get("pinned")), None)
+    fix = {"op": "reset_box", "at": s.at(str(pinned["id"]))} if pinned else None
+    message = f"figures cover {ratio:.0%} of the content band (under {minimum:.0%}); reset the boxes"
+    return [s.finding("figure_area", "warning", round(ratio, 2), message, fix=fix)]
+
+
+def _rule_too_many(s: _Slide) -> list[Finding]:
+    """More than ``max_figures`` figures, more than ``max_agenda`` agenda items on an agenda slide, or more than
+    ``max_body_lines`` body lines on a text slide (DESIGN: ``text`` holds at most 6 lines; the appendix is the
+    overflow's destination and is bounded by the measured ``overflow`` rule instead)."""
+    out: list[Finding] = []
+    n_figures = len(s.figures())
+    max_figures = s.budgets["max_figures"]
+    if n_figures > max_figures:
+        parts = math.ceil(n_figures / max(1, max_figures))
+        message = f"{n_figures} figures on one slide (at most {max_figures}); split into {parts} slides"
+        out.append(s.finding("too_many", "warning", n_figures, message))
+    n_items = sum(1 for e in s.elements if e.get("role") == "agenda")
+    max_agenda = s.budgets["max_agenda"]
+    if n_items > max_agenda:
+        message = f"{n_items} agenda items (at most {max_agenda}); merge or split the agenda"
+        out.append(s.finding("too_many", "warning", n_items, message))
+    if s.template == "text":
+        lines = [e for e in s.texts() if e.get("parent") == "body"]
+        max_lines = s.budgets.get("max_body_lines")
+        if max_lines is not None and len(lines) > max_lines:
+            parts = math.ceil(len(lines) / max(1, int(max_lines)))
+            message = (f"{len(lines)} body lines (at most {max_lines:g}); split into {parts} slides "
+                       "or demote lines to notes")
+            fix = _demote_fix(s, s.by_id("body") or {"kind": "group", "id": "body"})
+            out.append(s.finding("too_many", "warning", len(lines), message, el="body", fix=fix))
+    return out
+
+
+def _rule_missing_source(s: _Slide) -> list[Finding]:
+    """A figure with neither ``source`` nor ``recipe``: nobody will know where it came from."""
+    out: list[Finding] = []
+    for f in s.figures():
+        if f.get("source") or f.get("recipe"):
+            continue
+        message = "figure has neither source nor recipe; fill in where it came from"
+        out.append(s.finding("missing_source", "info", None, message, el=str(f.get("id"))))
+    return out
+
+
+def _rule_stale_figure(s: _Slide) -> list[Finding]:
+    """A figure whose recipe or inputs are newer than its ``sha``.
+
+    TODO(stale_figure): hash the recipe script and its inputs (``recipe.inputs`` or the files the recipe names) and
+    compare with ``sha``; until then a figure that carries both is only reported as not checked.
+    """
+    out: list[Finding] = []
+    for f in s.figures():
+        if not (f.get("recipe") and f.get("sha")):
+            continue
+        message = "staleness not checked: recipe inputs are not hashed yet (redraw to be sure)"
+        out.append(s.finding("stale_figure", "info", f.get("sha"), message, el=str(f.get("id"))))
+    return out
+
+
+_RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim, _rule_missing_takeaway,
+          _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure)
+
+
+# ====================================================================================================== helpers ===
+def _largest_demotable(s: _Slide) -> dict | None:
+    """The element whose demotion to notes removes the most words: the largest text extra, else the largest aside,
+    else the takeaway."""
+    for roles in (("extra",), ("aside",), ("takeaway",)):
+        candidates = [e for e in s.texts() if e.get("role") in roles and str(e.get("text") or "").strip()]
+        if candidates:
+            return max(candidates, key=lambda e: words(str(e.get("text"))))
+    return None
+
+
+def _demote_fix(s: _Slide, element: dict) -> dict | None:
+    """``demote_to_notes`` for what ops can remove (an extra, a body line, an aside); for a group (``body``,
+    ``asides``), its last non-empty line; None for everything else (title, takeaway, labels)."""
+    role, kind = element.get("role"), element.get("kind")
+    if kind == "text" and (role in ("extra", "aside") or element.get("parent") is not None):
+        return s.demote_fix(element)
+    if kind == "group":
+        lines = [e for e in s.elements if e.get("parent") == element.get("id") and str(e.get("text") or "").strip()]
+        if lines:
+            return s.demote_fix(lines[-1])
+    return None
+
+
+def _crop_fraction(crop) -> float:
+    """The horizontal fraction of the image a ``crop: [x0, y0, x1, y1]`` keeps (1.0 without a valid crop)."""
+    if not isinstance(crop, (list, tuple)) or len(crop) != 4:
+        return 1.0
+    x0, x1 = _number(crop[0]), _number(crop[2])
+    if x0 is None or x1 is None or not 0 <= x0 < x1 <= 1:
+        return 1.0
+    return x1 - x0
+
+
+def _number(value) -> float | None:
+    """``value`` as a float when it is a real number (bools excluded), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)

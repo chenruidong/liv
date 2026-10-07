@@ -1,0 +1,257 @@
+livedeck: 1
+meta:
+  title: Initial neural analysis
+  imported_from: /Volumes/Drive1T/MIT Dropbox/Ruidong 
+    Chen/projects/analysis_imitation/data/output/presentation/initial_neural_analysis/live/slides.py
+  imported: '2026-10-06'
+slides:
+  - id: title
+    template: title
+    title: Initial neural analysis
+    subtitle: Ravel · ACC and PMd · five sessions, 2026-08-26 to 2026-09-15
+    notes: |
+      analysis_imitation · assembled session NWBs · every figure names its source; electro_gui slides name the config that regenerates them
+  - id: design
+    template: figure
+    title: The world changes in blocks; what the animal does follows it only in part
+    figures:
+      - id: session_design_palette
+        src: figures/session_design_palette.png
+        source: output/presentation/.../figures/session_design_palette.png · from 
+          output/session_inventory/tables/session_inventory_trial_list.csv (imitation_phys session-inventory)
+    notes: |
+      **How to read it**
+      - Top strip: the task world of each trial. PP (blue) = every object a prey, PM (grey) = two of each, MM (orange) = every object a predator.
+      - Bottom strip: the intention read off what the animal did on the whole trial (touch every prey, avoid every predator, ...). NA = the classifier's undecided label.
+      - Intention equals the world on 60% of complete trials; 31% are NA.
+      - 1,643 complete trials and 6,216 resolved objects in five sessions; 17 to 34 blocks a session, PM 45 to 64% of trials.
+  - id: units_depth
+    template: figure
+    title: '2,784 SUA and MUA in five sessions, 1,876 stable for at least 150 trials: PMd in the first 5 mm below
+      the surface, ACC 5 to 10 mm down'
+    figures:
+      - id: session_units_depth
+        src: figures/session_units_depth.png
+        source: output/presentation/.../figures/session_units_depth.png · session_inventory tables + each 
+          session NWB's electrodes table (rel_y, dv_brain_mm)
+    notes: |
+      **What it shows**
+      - Left: sorted units per session by area and sorter quality; noise clusters excluded. 08-26 and 09-01 are PMd only; from 09-02 the probe carries ACC at its tip and PMd above it. Stable = a block of at least 150 completed trials in the NWB's stability table.
+      - Right: each dot is one unit at its peak channel on the brain's depth axis, 0 = the surface (the electrode table's dv_brain_mm). PMd units lie 0.0 to 5.0 mm below the surface, ACC units 4.9 to 10.0 mm; between the bands the probe carries no units.
+      - The surface is the insertion record's estimate, not histological: on 08-26 (46), 09-01 (32), 09-15 (7) the shallowest units map up to 0.4 mm above it. Area is each unit's own recorded location (peak channel).
+  - id: census
+    template: figure
+    title: 'Selectivity: 53% of stable units carry an intention term, 56% a direction term; intention leads in 4
+      of 8 session × area groups, direction in 4'
+    figures:
+      - id: selectivity_classes_by_session
+        src: figures/selectivity_classes_by_session.png
+        source: output/presentation/.../figures/selectivity_classes_by_session.png · classify-selectivity 
+          (outcome) and --lock-to-movement-onset (peri) tables · tables/selectivity_classes_by_session.csv
+    notes: |
+      **How to read it**
+      - One rate per object; rate ~ direction + intention. Direction = the sign of the largest joystick excursion, intention = touched versus passed. A term counts when its unique variance is significant at BH q < 0.05.
+      - Intention is read in the second before the object's outcome. Direction is read in whichever of two windows is better aligned for that unit, the same outcome window or [0, 0.4] s after the joystick onset nearest the object: a window misaligned with the movement misses direction selectivity.
+      - 1,876 stable SUA and MUA: 1003 (53%) carry an intention term, 1053 (56%) a direction term, 660 (35%) both. Direction leads in 08-26 PMd (212 vs 199), 09-04 PMd (20 vs 18), 09-15 ACC (252 vs 166), 09-15 PMd (66 vs 51); intention in 09-01 PMd, 09-02 ACC, 09-02 PMd, 09-04 ACC.
+  - id: unit410
+    template: figure
+    title: 'Example intention neuron: ACC unit 410 is quiet before every touch, active before every pass'
+    figures:
+      - id: intention_unit0410_acc_09-15
+        src: figures/intention_unit0410_acc_09-15.png
+        source: 'regenerate: electro_gui Views > Config files > "Intention unit: 410 …" · electro_gui_configs/intention_unit0410_acc_09-15.json'
+    notes: |
+      **How to read it**
+      - Unit 410, ACC single unit, 09-15. Blue = touched, orange = passed; solid = prey, dashed = predator.
+      - The two touch curves overlap and so do the two pass curves: the unit follows the animal's action, not the object's identity.
+      - Intention explains 63% of its variance in the shaded window; direction 0.1% there and 0.7% in its movement-locked window (q = 0.007), so the census counts it as mixed.
+  - id: variance_scatter
+    template: figure
+    title: Per unit, how much of the firing is intention and how much is direction
+    figures:
+      - id: selectivity_unique_variance
+        src: figures/selectivity_unique_variance.png
+        source: output/presentation/.../figures/selectivity_unique_variance.png
+    notes: |
+      **How to read it**
+      - Each dot is one unit: intention variance in the outcome window against direction variance in the unit's better-aligned window. Above the diagonal: more intention than direction.
+      - Three 09-15 examples are labelled: 410 (mixed, intention 63% with a 0.7% direction term at the movement clock, q = 0.007), 315 (mixed, 48% and 2.1%), 462 (direction, direction 19%, intention under 0.01%).
+      - Intention-only units form a cloud on the vertical axis; direction-only units sit along the horizontal one and are weaker; the mixed cloud fills the middle.
+  - id: unit462
+    template: figure
+    title: 'A direction unit: PMd unit 462 follows the joystick, not the touch'
+    figures:
+      - id: selectivity_unit0462_09-15
+        src: figures/selectivity_unit0462_09-15.png
+        source: 
+          output/deck_initial_neural/sessions/…09_15/figures/selectivity_classes/unit_0462_sua_Ravel_20260915_pmd.png
+    notes: |
+      **How to read it**
+      - Left: raster and rate split by joystick direction. Middle: the same objects split by touch versus pass. Right: the four cells and the variance partition.
+      - Direction explains 19% of the variance; intention under 0.01%.
+      - Joystick direction is not an electro_gui field, so this one has no electro_gui config.
+  - id: unit315_pp_pm
+    template: figure
+    title: Unit 315, an ACC single unit, fires more before touching a prey in PM than in PP
+    figures:
+      - id: world_unit0315_touched_prey_PP_vs_PM_09-15
+        src: figures/world_unit0315_touched_prey_PP_vs_PM_09-15.png
+        source: 'regenerate: electro_gui Views > Config files > "World, role and action fixed: unit 315 · touched
+          preys …" · electro_gui_configs/world_unit0315_touched_prey_PP_vs_PM_09-15.json'
+    notes: |
+      **How to read it**
+      - Unit 315, ACC SUA, 09-15: 39,210 spikes over 350 stable trials, mean rate 11.6 Hz in the outcome window. Shown: touched preys only, so approach and role are the same in both worlds (225 PP and 305 PM touches, 18 blocks).
+      - About 21 Hz in PM against 17 Hz in PP in the shaded last second before the touch (21.8 vs 16.9 Hz; held-out AUC 0.63 at the event, 0.68 per trial).
+      - In the census it is a mixed unit: intention explains 48% of its outcome-window variance (more before touches than passes), direction 2% (more on rightward approaches). The next slide adds the joystick control.
+  - id: unit315_joystick
+    template: figure
+    title: 'Unit 315: PM > PP holds within leftward and within rightward approaches'
+    figures:
+      - id: unit315_world_vs_joystick_compact
+        src: figures/unit315_world_vs_joystick_compact.png
+        source: 'output/presentation/.../figures/unit315_world_vs_joystick_compact.png · from output/unit315_prey_approach_confound/tables
+          (README joystick-only rows); six-panel original: unit_0315_world_vs_joystick.png'
+    notes: |
+      **What it shows**
+      - Left: the same touched preys by world and approach direction. The joystick is the stronger correlate of the rate, but it is balanced across worlds (48% left in PP, 49% in PM), and PM > PP holds within left approaches (AUC 0.66) and within right (0.61).
+      - Middle: held-out AUC in 250 ms windows. PM vs PP (black, all approaches and within direction strata) opens in the sustained approach, where left vs right within each world (colour) has reversed sign: the world difference is not a movement transient.
+      - Right: held-out deviance explained by each correlate. With every joystick term in the model, world still adds 3.9%, p = 0.005, rate ratio 1.25. Not controlled, on purpose: the previous object, which the world sets (a PP prey always follows a prey).
+  - id: touch_avoid_explainer
+    template: figure
+    title: "How one cell is tested: fit a touch → avoid axis, then ask where PM's touched and avoided trials fall
+      on it"
+    figures:
+      - id: touch_avoid_axis_explainer
+        src: figures/touch_avoid_axis_explainer.png
+        source: 'output/presentation/.../figures/touch_avoid_axis_explainer.png · cartoon (synthetic points); procedure:
+          imitation_phys/touch_avoid_axis.py (draft subcommand touch-avoid-axis)'
+    notes: |
+      **The procedure**
+      - 1. One cell = one session × area roster (its shared-stable single units) × one 0.6 s window, one event per trial (its first or last valid object), fully correct trials only, in four groups: PP-touched, PM-touched, PM-avoided, MM-avoided. The axis runs from the touched to the avoided trials, ½ (PM-a + MM-a) − ½ (PP-t + PM-t), each group weighted equally. No world mean enters the fit.
+      - 2. Every trial is projected on an axis fitted without it (5-fold cross-fit, 20 fold assignments averaged). The idea predicts PP-t < PM-t < PM-a < MM-a. Touch side: PM-t lies between PP-t and PM-a (PM-t > PP-t and PM-a > PM-t). Avoid side: PM-a lies between PM-t and MM-a (MM-a > PM-a and PM-a > PM-t). Each side's p is the larger of its two one-sided p's; Holm over the roster's eight windows.
+      - 3. PP vs MM differ by approach / avoid, which the single-unit slides already show: that span is the ruler here, not the test. A pure action code puts PM's groups at their action's end and neither side passes. Nothing is regressed out; a version with the window's joystick features regressed out (inside each training fold) is computed beside it.
+  - id: touch_avoid_heatmaps
+    template: figure
+    title: "PM 'between' on the touch → avoid axis: the avoid side passes in 1 of 64 cells, the touch side in 0,
+      both together in 0"
+    figures:
+      - id: touch_avoid_axis_compact
+        src: figures/touch_avoid_axis_compact.png
+        source: output/presentation/.../figures/touch_avoid_axis_compact.png · from 
+          output/archive/touch_avoid_axis_already_appended/summary/touch_avoid_axis_summary.csv · 
+          imitation_phys touch-avoid-axis (chain step since 2026-10-01; archived draft run)
+    notes: |
+      **What it shows**
+      - Eight a-priori windows (four from the first object's onset, four around the last object's outcome) × 8 session-area single-unit rosters = 64 cells. Left: PM-touched between PP-touched and PM-avoided; right: PM-avoided between PM-touched and MM-avoided. Outline = Holm ≤ 0.05 over a roster's eight windows.
+      - Avoid side passes: PMd 08-26 (33 u), last object [0, 0.6] s (outcome). Touch side: none.
+      - With the joystick regressed out it still passes. Sensitivity, cells passing (joystick regressed out: avoid side 1, touch side 0; within-PM axis: avoid side 0, touch side 0; PP→MM axis: avoid side 0, touch side 0). The axis separates PM's own touched and avoided trials (Holm) in 29 of 64 cells.
+  - id: touch_avoid_positions
+    template: figure
+    title: Before the outcome PM's groups sit at their action's end; PM-touched even lies beyond PP-touched in
+      5 of 28 cells
+    figures:
+      - id: touch_avoid_axis_positions
+        src: figures/touch_avoid_axis_positions.png
+        source: output/presentation/.../figures/touch_avoid_axis_positions.png · from 
+          output/archive/touch_avoid_axis_already_appended/summary/touch_avoid_axis_summary.csv (balanced 
+          axis, no control)
+    notes: |
+      **What it shows**
+      - Positions on each roster's own span: 0 = PP-touched, 1 = MM-avoided, held out, with 95% intervals (rosters of 11 or more units). 'Between' means PM-touched (●) above 0 and PM-avoided (□) below 1. Hatched windows have no resolved MM − PP span, so no position (8 of the 8 initiation windows).
+      - From the first object's appearance to the last object's approach (28 cells with a span), both intervals reach their action's end in 26: PM's touched trials look like PP's and its avoided trials like MM's. PM-touched lies beyond PP-touched in 5 cells and PM-avoided beyond MM-avoided in 4: the opposite of 'between'.
+      - After the outcome (6 cells with a span) PM-avoided's interval lies wholly inside 1 in 4, PM-touched's wholly above 0 in 0: only PM-avoided moves toward the middle, once the action is over; that is where the avoid-side pass is.
+  - id: touch_avoid_0826
+    template: figure
+    title: "08-26 PMd at the last object's outcome: PM-avoided sits 0.58 of the way to MM-avoided, PM-touched stays
+      near PP-touched"
+    figures:
+      - id: touch_avoid_axis_08_26_PMd_last
+        src: figures/touch_avoid_axis_08_26_PMd_last.png
+        source: 
+          output/archive/touch_avoid_axis_already_appended/sub-Ravel_ses-2026_08_26/figures/touch_avoid_axis_PMd_sua_object_offset_wp0_00s_to_p0_60s_last.png
+          · touch-avoid-axis window 5 (archived draft run)
+    notes: |
+      **What it shows**
+      - 33 PMd single units, [0, 0.6] s after the last valid object's offset, each trial scored on that object, held out. Groups 67 / 31 / 31 / 61 trials; every trial is a dot.
+      - MM-avoided − PM-avoided +5.7 Hz (one-sided < 0.001), PM-avoided − PM-touched +6.1 Hz (= 0.001): the avoid side passes (Holm 0.010), and with the joystick regressed out too (Holm 0.019). PM-touched − PP-touched +1.9 Hz (= 0.17): the touch side does not.
+      - Positions on the 13.7 Hz span: PM-touched 0.14 [-0.22, 0.37], PM-avoided 0.58 [0.33, 0.84]. Caveat: the window holds reward-fill onset (+0.48 s); reward size does not differ by world among fully correct trials (4.8 to 5.0 tokens).
+  - id: geometry_explainer
+    template: figure
+    title: "What the geometry tests measure: PM's displacement off the PP–MM line, and where the within-PM touch–avoid
+      vector points"
+    figures:
+      - id: world_geometry_explainer
+        src: figures/world_geometry_explainer.png
+        source: 'output/presentation/.../figures/world_geometry_explainer.png · cartoon (synthetic points); procedure:
+          imitation_phys/world_geometry.py (docstring, calibration in tests/test_world_geometry.py)'
+    notes: |
+      **The procedure**
+      - 1. Same trial vectors as the sweep. With d = MM − PP, PM's mean splits into its position t along the line and its residual r off it. Cross-fitted test: r̂ and t are fitted on four of five folds, the held-out trials of all three worlds are projected on r̂, and PM's held-out mean is compared with (1 − t) PP + t MM, the line at PM's position. Bootstrap replicates of the whole cross-fit give SE, z and p.
+      - 2. If the three worlds are one line, PM's held-out projection equals the interpolation on any direction: curvature 0, and the test fires 3% of the time at α 0.05 (300 simulations). If PM lies off the line, held-out PM trials fall on the side the other folds found: curvature > 0 in Hz. Holm over eight windows per roster.
+      - 3. a = PM-avoided − PM-touched over fully correct PM trials; the world plane is span(PM − PP, MM − PP). a's in-plane and orthogonal powers come from independent halves of the PM trials, each half projected with a plane fitted to its own half, so plane noise cannot leak into the orthogonal part; a one-sided bootstrap z tests each power (0% false positives on three nulls; power 0.85 in-plane, 0.10 orthogonal at 1 Hz).
+  - id: geometry_heatmaps
+    template: figure
+    title: Is PP–PM–MM a line or a plane? PM bends off the line weakly but generally; the within-PM 
+      touch–avoid vector mostly lies in the world plane
+    figures:
+      - id: world_geometry_compact
+        src: figures/world_geometry_compact.png
+        source: output/presentation/.../figures/world_geometry_compact.png · from 
+          output/archive/world_geometry_already_appended/summary/geometry_sweep.csv · imitation_phys 
+          world-geometry (chain step since 2026-10-01)
+    notes: |
+      **What it shows**
+      - Left: PM's held-out displacement off the PP–MM line. Holm-significant in 2 of 64 cells, both 08-26 PMd after the last object (+5.7 Hz outcome, +4.5 Hz reward). Weak: +0.0 to +2.6 Hz per roster against world separations of 10 to 20 Hz, 0.15 SD per trial. General: positive in 54 of 64 cells (54% expected under a line); more than half the PM trials sit off-line in 51 cells, touched and avoided PM alike in 36.
+      - Middle: a = PM-avoided − PM-touched (fully correct PM) has an in-plane component in 18 cells: ACC 09-15 and PMd 08-26, 09-01, 09-02, 09-15 in the approach windows (first object [0, 1.8] s, last object's approach; PMd 09-02 also at the outcome; one 5-unit cell); in-plane share 0.2 to 1.0, and 0.4 to 0.9 of the vector lies along the world axis itself.
+      - Right: an orthogonal component in 6 cells (PMd 09-01 at the outcome; PMd 09-02 ×4; PMd 09-15 at the pre-outcome; at PMd 09-01's outcome the vector is almost entirely orthogonal). Past 0.6 s after the outcome the vector is not reliably non-zero anywhere. The orthogonal test has less power than the in-plane one, so its nulls are weaker.
+  - id: geometry_0826
+    template: figure
+    title: "08-26 PMd at the last object's outcome: PM sits 5.7 Hz off the PP–MM line; the touch–avoid vector there
+      is small, neither component reliable"
+    figures:
+      - id: world_geometry_08_26_PMd_last
+        src: figures/world_geometry_08_26_PMd_last.png
+        source: 'world_geometry_PMd_sua_object_offset_wp0_00s_to_p0_60s_last.png · world-geometry window 5 (archive
+          run 2026-10-01; redrawn locally on the identical session file for the palette: figures/stage_reruns/)'
+    notes: |
+      **What it shows**
+      - Left: the fit trials in the world plane (e1 along PP→MM, e2 along PM's residual). PM lies 0.43 of the way from PP to MM and off the line; angle PP→PM / PM→MM 89° raw, 84° noise-corrected; the second dimension carries 24% of the means' spread.
+      - Middle: the held-out residual projection by world. PM sits 5.7 Hz above its interpolation of PP and MM, p < 0.001 (Holm 0.001): the only roster where the three worlds leave the line, here and in the reward window that follows (+4.5 Hz, Holm 0.006).
+      - Right: the PM avoided − touched vector (31 / 31 trials): in-plane share 0.17 [-0.03, 0.49], p(in-plane) = 0.20, p(orthogonal) = 0.04 (Holm 0.32): neither component passes, so this cell is in neither count on the previous slide. In the approach windows of this roster the same vector was 0.9 in-plane.
+  - id: closing
+    template: appendix
+    title: What the five sessions say so far, and what they cannot yet
+    body:
+      - 53% of stable units carry an intention term and 56% a direction term, direction read in its 
+        better-aligned window (27% on the outcome window alone).
+      - 'Unit 315 (ACC, 09-15) keeps its PM > PP difference before prey touches with every joystick term in the
+        model (rate ratio 1.25, p = 0.005): one unit, uncorrected.'
+      - On a touch → avoid axis PM-avoided lies between PM-touched and MM-avoided in 1 of 64 cells, PM-touched
+        between PP-touched and PM-avoided in 0; before the outcome PM's groups sit at their action's end (26 
+        of 28).
+      - PM sits off the PP–MM line weakly and generally (positive in 54 of 64 cells, Holm-significant only in 
+        08-26 PMd after the last object); the within-PM touch–avoid vector is in-plane in 18 cells, orthogonal
+        in 6.
+      - The 'between' evidence is PMd 08-26 (33 u), last object [0, 0.6] s (outcome), a window that holds 
+        reward-fill onset; the final SE's two-seed calibration was still running when this deck was built 
+        (prototype 3.3-6.0% at alpha 0.05).
+      - Inside correct PM trials every touched object is a prey, so PP vs PM-touched holds action and role 
+        fixed but cannot separate them; the last-object window straddles reward-fill onset (reward size does 
+        not differ by world there).
+      - Choosing direction's better-aligned window is a selection; the 336 units with a direction term in both
+        windows are the conservative count.
+      - 'Gaze is not controlled here. World tests control for the joystick only, by selecting events: the object
+        sequence, order, side and reward history are what the world predicts, never regressed out.'
+      - Decide whether touch-avoid-axis joins the pipeline (a draft under the SOP), and whether the world-mean
+        world-axis-sweep stage stays in the chain.
+      - A unit-by-unit world test with the joystick as the only control, starting with 08-26 PMd in the 
+        last-object window.
+      - electro_gui views of the 08-26 PMd windows (Views > Config files), and the world-geometry primer in 
+        output/presentation/world_geometry for how to read the geometry.
+      - Decide whether session-inventory joins the pipeline (also a draft).
+    notes: |
+      - What we can say
+      - What we cannot say
+      - Next
+
+      Source: output/presentation/initial_neural_analysis/ · numbers from the selectivity tables, the touch → avoid and geometry summaries

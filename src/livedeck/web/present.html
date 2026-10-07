@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>livedeck · present</title>
+<link rel="stylesheet" href="/web/css/stage.css">
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+#wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+#frame { position: relative; overflow: hidden; background: #fff; }
+#frame .stage { position: absolute; left: 0; top: 0; }
+#black { position: fixed; inset: 0; background: #000; display: none; }
+#black.on { display: block; }
+#hud { position: fixed; right: 10px; bottom: 8px; color: #999; font: 12px -apple-system, Helvetica, sans-serif; opacity: 0; transition: opacity .3s; }
+body:hover #hud { opacity: .8; }
+#off { position: fixed; left: 10px; bottom: 8px; color: #e66; font: 12px -apple-system, Helvetica, sans-serif; display: none; }
+#off.on { display: block; }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="frame"><div class="stage" id="stage"></div></div></div>
+<div id="black"></div>
+<div id="hud"></div>
+<div id="off">server not reachable: showing the last deck received</div>
+<script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
+<script type="module">
+import { renderSlide, applyStep } from "/web/js/render.js";
+const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
+let deck = initial.deck || { slides: [], theme: {} };
+let slides = [];
+let at = { slide: 0, step: 1 };
+let followEditor = (initial.query || {}).follow !== "0";
+const stage = document.getElementById("stage");
+function visible() { return deck.slides.filter(s => !s.hidden); }
+function fit() {
+  const k = Math.min(innerWidth / 1280, innerHeight / 720);
+  stage.style.transform = `scale(${k})`;
+  const frame = document.getElementById("frame");
+  frame.style.width = `${Math.floor(1280 * k)}px`; frame.style.height = `${Math.floor(720 * k)}px`;
+}
+function show() {
+  slides = visible();
+  if (!slides.length) { stage.innerHTML = ""; return; }
+  at.slide = Math.max(0, Math.min(at.slide, slides.length - 1));
+  const slide = slides[at.slide];
+  at.step = Math.max(1, Math.min(at.step, slide.steps || 1));
+  stage.innerHTML = "";
+  stage.appendChild(renderSlide(slide, deck.theme, at.step, { present: true }));
+  document.getElementById("hud").textContent = `${at.slide + 1} / ${slides.length}${(slide.steps || 1) > 1 ? ` · step ${at.step}/${slide.steps}` : ""} · ${slide.id}`;
+  try { localStorage.setItem("livedeck.present.at", JSON.stringify({ id: slide.id, step: at.step })); } catch {}
+}
+function next() { const s = slides[at.slide]; if (s && at.step < (s.steps || 1)) at.step++; else if (at.slide < slides.length - 1) { at.slide++; at.step = 1; } show(); }
+function prev() { const s = slides[at.slide]; if (s && at.step > 1) at.step--; else if (at.slide > 0) { at.slide--; at.step = slides[at.slide].steps || 1; } show(); }
+function goto(id, step) { const k = slides.findIndex(s => s.id === id); if (k >= 0) { at.slide = k; at.step = step || 1; show(); } }
+addEventListener("resize", fit);
+addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown" || e.key === "ArrowDown") { e.preventDefault(); next(); }
+  else if (e.key === "ArrowLeft" || e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Backspace") { e.preventDefault(); prev(); }
+  else if (e.key === "Home") { at.slide = 0; at.step = 1; show(); }
+  else if (e.key === "End") { at.slide = slides.length - 1; at.step = 1; show(); }
+  else if (e.key.toLowerCase() === "b" || e.key === ".") document.getElementById("black").classList.toggle("on");
+  else if (e.key.toLowerCase() === "f") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+  else if (e.key.toLowerCase() === "l") { followEditor = !followEditor; document.getElementById("hud").textContent += followEditor ? " · following editor" : " · free"; }
+  else if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen();
+});
+addEventListener("click", (e) => { if (e.clientX > innerWidth / 2) next(); else prev(); });
+// follow the editor's current slide/step through BroadcastChannel (same browser) and the server's state over SSE
+const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
+if (chan) chan.onmessage = (m) => { if (!followEditor) return; const d = m.data || {}; if (d.type === "goto") goto(d.slide, d.step); };
+function connect() {
+  const es = new EventSource("/events");
+  es.addEventListener("deck", (ev) => {
+    const payload = JSON.parse(ev.data);
+    const current = slides[at.slide];
+    deck = payload.deck;
+    document.getElementById("off").classList.remove("on");
+    show();
+    if (current) goto(current.id, at.step);
+    if (followEditor && payload.state && payload.state.slide && !chan) goto(payload.state.slide, payload.state.step || 1);
+  });
+  es.onerror = () => { document.getElementById("off").classList.add("on"); es.close(); setTimeout(connect, 2000); };
+}
+fit();
+try { const saved = JSON.parse(localStorage.getItem("livedeck.present.at") || "null"); slides = visible(); if (saved) goto(saved.id, saved.step); else show(); } catch { show(); }
+if (initial.state && initial.state.slide && followEditor) goto(initial.state.slide, initial.state.step || 1);
+connect();
+</script>
+</body>
+</html>
