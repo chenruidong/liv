@@ -15,5 +15,6 @@ build/
 # thread store link (also in .git/info/exclude)
 .threads
 
-# unpublished example figures live in Dropbox (projects/presentation/figures/); the folder here is a local link
+# example figures live in Dropbox (projects/presentation/figures/<example>/); the folders here are local links
 examples/initial_neural_analysis/figures
+examples/talk/figures

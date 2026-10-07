@@ -591,7 +591,8 @@ def test_too_many_body_lines_on_a_text_slide(tmp_path: Path):
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
-@pytest.mark.skipif(not (EXAMPLES / "talk" / "deck.yaml").exists(), reason="examples/talk is not checked out")
+@pytest.mark.skipif(not (EXAMPLES / "talk" / "figures" / "songbird_setup.png").exists(),
+                    reason="the talk figures are not linked in (they live in Dropbox, see examples/talk/README.md)")
 def test_example_talk_passes_the_communication_rules():
     """DESIGN decision 9's calibration: the talk passes the word budget and every claim rule.  Its PNGs are 72 dpi
     exports, so by decision 10 their text prints at 4-9 pt: ``figure_text`` is the only rule allowed to fail."""

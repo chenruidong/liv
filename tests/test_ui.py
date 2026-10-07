@@ -150,7 +150,14 @@ def fx(tmp_path: Path):
     deck_dir = tmp_path / "deck"
     (deck_dir / "figures").mkdir(parents=True)
     for name in IMAGES:
-        shutil.copy(FIGURES / name, deck_dir / "figures" / name)
+        source = FIGURES / name
+        if source.exists():
+            shutil.copy(source, deck_dir / "figures" / name)
+        else:                                               # the talk's figures live in Dropbox; draw a stand-in
+            from PIL import Image, ImageDraw
+            im = Image.new("RGB", (1200, 800), "white")
+            ImageDraw.Draw(im).rectangle([100, 100, 1100, 700], outline="black", width=6)
+            im.save(deck_dir / "figures" / name, dpi=(150, 150))
     (deck_dir / "deck.yaml").write_text(DECK_YAML, encoding="utf-8")
     fixture = Fixture(deck_dir)
     yield fixture
