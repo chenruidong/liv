@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -354,7 +355,7 @@ def build_app(session: Session) -> App:
         return 200, _inline_page("index.html", session.payload(), {"query": query}), "text/html; charset=utf-8", {}
 
     def files(rest: str, query: dict):
-        target = (session.dir / rest).resolve()
+        target = Path(os.path.abspath(session.dir / rest))     # collapses ".." but keeps links: figures/ may be one
         if session.dir not in target.parents or not target.is_file():
             return 404, b"no such file", "text/plain", {}
         import mimetypes

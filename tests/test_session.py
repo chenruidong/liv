@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from livedeck.httpbase import HttpError
-from livedeck.server import Session
+from livedeck.server import Session, build_app
 
 
 @pytest.fixture
@@ -69,3 +69,17 @@ def test_state_and_layout_files(deck_dir: Path):
     assert any(f["rule"] == "overflow" for f in result["lint"])
     assert s.rev.rev > rev                                   # the new lint was pushed
     assert (deck_dir / ".livedeck" / "layout.json").exists() and (deck_dir / ".livedeck" / "lint.json").exists()
+
+
+def test_files_route_serves_a_linked_figures_folder_but_not_escapes(deck_dir: Path, tmp_path_factory):
+    """The examples keep their figures in Dropbox and link them in: `figures` is a symlink out of the deck folder."""
+    outside = tmp_path_factory.mktemp("dropbox")
+    (outside / "b.png").write_bytes((deck_dir / "figures" / "a.png").read_bytes())
+    (outside / "secret.txt").write_text("not a deck file")
+    (deck_dir / "linked").symlink_to(outside, target_is_directory=True)
+    files = build_app(Session(deck_dir)).raw["/files/"]
+    assert files("figures/a.png", {})[0] == 200
+    status, body, ctype, _ = files("linked/b.png", {})
+    assert status == 200 and ctype == "image/png" and body.startswith(b"\x89PNG")
+    for rest in ("../secret.txt", "linked/../../secret.txt", "/etc/hosts", "linked/missing.png", "linked"):
+        assert files(rest, {})[0] == 404, rest
