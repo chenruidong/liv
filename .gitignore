@@ -1,0 +1,16 @@
+# python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+# built outputs
+build/
+*.pdf
+!tests/golden/*.pdf
+# editor state
+.livedeck/
+# os
+.DS_Store
+# thread store link (also in .git/info/exclude)
+.threads
