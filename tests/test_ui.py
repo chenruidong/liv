@@ -140,7 +140,10 @@ def chromium():
         try:
             browser = p.chromium.launch()
         except PlaywrightError as error:
-            pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
+            try:                                          # no Playwright download: drive the Google Chrome already installed
+                browser = p.chromium.launch(channel="chrome")
+            except PlaywrightError:
+                pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
         yield browser
         browser.close()
 
@@ -474,3 +477,48 @@ def test_first_layout_post_does_not_bump_the_revision(page, fx):
     poll(lambda: (fx.dir / ".livedeck" / "layout.json").exists(), what="the editor to post its measured layout")
     time.sleep(0.3)
     assert fx.bg.session.rev.rev == rev, "the lint did not change, so the page should not be told to redraw"
+
+
+def _remove_takeaway(fx) -> None:
+    status, body = http(fx, "/api/op", {"op": "set_takeaway", "slide": "fig", "text": "", "expect": "Does the monkey weigh the other's evidence?"})
+    assert status == 200 and body["ok"], (status, body)
+
+
+def test_no_lint_panel_and_no_takeaway_placeholder(page, fx):
+    """The right column holds the inspector and the notes only, and a figure slide without a takeaway shows no empty
+    "So what?" box: the takeaway is optional and the slide menu adds it."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    _remove_takeaway(fx)
+    poll(lambda: "takeaway" not in fx.slide("fig"), what="the takeaway to leave deck.yaml")
+    expect(el(page, "takeaway")).to_have_count(0)
+    expect(page.locator("#side h3")).to_have_count(2)
+    expect(page.locator("#side h3").first).to_contain_text("Selection")
+    expect(page.locator("#side h3").last).to_contain_text("Speaker notes")
+    expect(page.locator("#panel-lint, #lint-list")).to_have_count(0)
+    expect(page.locator("#overlay .placeholder")).to_have_count(0)
+    expect(page.locator("#lint-sum")).to_be_visible()         # the deck-wide count stays in the top bar
+
+
+def test_add_takeaway_from_the_slide_menu(page, fx):
+    open_editor(page, fx)
+    order = page.locator("#slide-head [data-act]").evaluate_all("els => els.map(e => e.dataset.act)")
+    assert order[:2] == ["insert-text", "insert-takeaway"], order            # next to + text
+    button = page.locator('#slide-head [data-act="insert-takeaway"]')
+    expect(button).to_have_text("+ takeaway")
+    expect(button).to_be_disabled()                                           # the title slide has no takeaway bar
+    goto_slide(page, "summary")
+    expect(button).to_be_disabled()                                           # nor does a text slide
+    goto_slide(page, "fig")
+    expect(button).to_be_disabled()                                           # this one already has its takeaway
+    assert "already has" in button.get_attribute("title")
+    _remove_takeaway(fx)
+    expect(button).to_be_enabled()
+    button.click()
+    poll(lambda: fx.slide("fig").get("takeaway") == "So what…", what="the takeaway to be added to deck.yaml")
+    page.wait_for_selector('#stage .el.editing[data-el="takeaway"]')          # opened for typing, like + text
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.type("Evidence is weighed, not counted")
+    page.keyboard.press("Enter")
+    poll(lambda: fx.slide("fig").get("takeaway") == "Evidence is weighed, not counted", what="the typed takeaway on disk")
+    expect(button).to_be_disabled()

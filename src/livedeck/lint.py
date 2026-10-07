@@ -26,7 +26,7 @@ from .model import words
 
 Finding = dict[str, Any]
 
-RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "missing_takeaway", "figure_text",
+RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "figure_text",
          "figure_area", "too_many", "missing_source", "stale_figure")
 LEVELS = ("error", "warning", "info")
 
@@ -261,14 +261,6 @@ def _rule_label_not_claim(s: _Slide) -> list[Finding]:
                       fix=s.takeaway_fix())]
 
 
-def _rule_missing_takeaway(s: _Slide) -> list[Finding]:
-    """A figure slide with figures and no takeaway."""
-    if s.template != "figure" or not s.figures() or s.takeaway() is not None:
-        return []
-    message = f"figure slide without a takeaway; insert one ({TAKEAWAY_PLACEHOLDER})"
-    return [s.finding("missing_takeaway", "warning", None, message, fix=s.takeaway_fix())]
-
-
 def _rule_figure_text(s: _Slide) -> list[Finding]:
     """Text inside a figure that prints under ``figure_text_min`` pt once the image is scaled into its box."""
     minimum = float(s.budgets["figure_text_min"])
@@ -367,7 +359,7 @@ def _rule_stale_figure(s: _Slide) -> list[Finding]:
     return out
 
 
-_RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim, _rule_missing_takeaway,
+_RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim,
           _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure)
 
 

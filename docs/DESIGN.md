@@ -120,7 +120,6 @@ bar `#5a5a5a`, bar_ink `#fff`. Fonts: serif Liberation Serif, sans Liberation Sa
 | min_pt | any audience text under 18 (appendix 14) | reset style |
 | title_lines | 3 lines error; > 14 words warn | shorten |
 | label_not_claim | title under 4 words and no takeaway | add a takeaway |
-| missing_takeaway | figure slide with no takeaway | insert "So what…" |
 | figure_text | printed text under 14 pt | crop, split, min_font |
 | figure_area | figures cover under 50% of the content band | reset boxes |
 | too_many | > 3 figures or > 5 agenda items | split |
