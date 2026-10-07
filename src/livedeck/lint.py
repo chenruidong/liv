@@ -32,8 +32,8 @@ LEVELS = ("error", "warning", "info")
 
 #: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
 AUDIENCE_EXEMPT_ROLES = ("cite", "number")
-#: Templates whose words are not counted (they have their own line limit instead).
-WORDS_EXEMPT_TEMPLATES = ("text", "appendix")
+#: Templates whose words are not counted: text/appendix have their own line limit; an agenda is a list of big items.
+WORDS_EXEMPT_TEMPLATES = ("text", "appendix", "agenda")
 #: Templates whose title must be a claim, backed by a takeaway.
 CLAIM_TEMPLATES = ("figure", "free")
 TAKEAWAY_PLACEHOLDER = "So what…"
@@ -100,15 +100,21 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
         return None
     svg = str(element.get("src") or "").lower().endswith(".svg")
     dpi = _number(natural[2]) if len(natural) > 2 else None
-    if not dpi or dpi <= 0:
-        dpi = SVG_DPI if svg else RASTER_DEFAULT_DPI
-    width_px *= _crop_fraction(element.get("crop"))
     text_pt = default_pt
     recipe = element.get("recipe")
+    stated = None
     if isinstance(recipe, dict):
         min_font = _number(recipe.get("min_font"))
         if min_font and min_font > 0:
-            text_pt = min_font
+            stated = text_pt = min_font
+    # Without a recipe, the file's dpi is the only clue to its text size.  matplotlib writes the dpi it drew at
+    # (100 by default); an image pulled out of a PDF, a screenshot or a photo carries 72 dpi or nothing, and its text
+    # size is unknown, so the rule stays silent rather than guess (calibrated 2026-10-06 on the talk's figures).
+    if stated is None and (svg or not dpi or dpi <= 72.5):
+        return None
+    if not dpi or dpi <= 0:
+        dpi = SVG_DPI if svg else RASTER_DEFAULT_DPI
+    width_px *= _crop_fraction(element.get("crop"))
     width_in = width_px / dpi
     return text_pt * float(box[2]) / (width_in * POINTS_PER_INCH)
 

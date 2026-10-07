@@ -85,8 +85,8 @@ def shot(base: str, out: Path, slide: str, step: int = 1, scale: float = 2.0, ti
     exe = chrome.find_browser()
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    w, h = int(round(1280 * scale / 2)), int(round(720 * scale / 2))
-    url = f"{base}/print?{urlencode({'slides': slide, 'steps': 'one', 'step': step, 'fit': '1'})}"
+    w, h = int(round(1280 * scale)), int(round(720 * scale))
+    url = f"{base}/print?{urlencode({'slides': slide, 'steps': 'one', 'step': step, 'fit': '1', 'scale': scale})}"
     command = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--virtual-time-budget=10000",
                f"--window-size={w},{h}", f"--screenshot={out}", url]
     run = subprocess.run(command, capture_output=True, text=True, timeout=timeout)

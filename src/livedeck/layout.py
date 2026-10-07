@@ -60,10 +60,11 @@ def agenda_rows(theme: dict, n: int, top: float, bottom: float, with_asides: boo
 
 
 def aside_box(theme: dict, anchor: Box, top: float, bottom: float) -> Box:
-    """The block of asides: right of the agenda items, as tall as the focused item's row, so its lines centre on it."""
+    """The block of asides: right of the agenda items, spanning the content band.  The browser measures the block
+    and slides it so that it centres on the focused item (``anchor``), clamped inside the band (render.js settle)."""
     m = theme["margin"]
     x = anchor[0] + anchor[2] + 24
-    return [x, anchor[1], W - m - x, anchor[3]]
+    return [x, top, W - m - x, bottom - top]
 
 
 def title_slide_boxes(theme: dict, has_hero: bool) -> dict[str, Box]:

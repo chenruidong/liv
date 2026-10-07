@@ -24,6 +24,7 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
      {"id": "items.acc", "role": "agenda", "dim": false, "deck_level": true, "path": ["agenda", 1, "text"], ...},
      {"id": "asides.0", "role": "aside", "path": ["asides", 0], ...},
      {"id": "body", "role": "body", "kind": "group", "box": [...]}, {"id": "body.0", "role": "body", "parent": "body", "box": null, ...},
+     {"id": "asides", "role": "aside", "kind": "group", "box": [...], "anchor": [y_centre_of_focused_item]}, {"id": "asides.0", "parent": "asides", ...},
      {"id": "note", "role": "extra", "kind": "text", "extra": true, "path": ["extras", 0], ...},
      {"id": "arr", "kind": "arrow", "start": [x, y], "end": [x, y], "stroke": null, "width": 3, ...},
      {"id": "box1", "kind": "rect", "fill": "#...", "stroke": null, ...}
@@ -87,6 +88,10 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
 - `POST /api/op`, `/api/undo`, `/api/redo`, `/api/state {slide, step, selection}` (→ `.livedeck/state.json`),
   `/api/layout {measured}` (→ `.livedeck/layout.json`), `/api/save {message}` (git commit), `/api/export {final, out?}`.
 - `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
+- `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
+  image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`.
+- A group with `anchor` (the agenda asides) is placed by `render.js settle()`: after fonts and images load, the block
+  is padded so that it centres on the anchor and stays inside its box.
 - Requests must come from localhost; POSTs carry the header `X-Livedeck: 1`.
 
 ## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)

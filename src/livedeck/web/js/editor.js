@@ -1,5 +1,5 @@
 // The editor: one slide on a scaled stage, a filmstrip, speaker notes, lint, and every edit as one op to the server.
-import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, PAGE_W, PAGE_H, esc, fileUrl } from "/web/js/render.js";
+import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PAGE_W, PAGE_H, esc, fileUrl } from "/web/js/render.js";
 
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
@@ -109,7 +109,7 @@ function renderFilm() {
     const key = thumbKey(slide);
     if (S.thumbCache[k] !== key) {
       const stage = el.querySelector(".stage");
-      stage.innerHTML = ""; stage.appendChild(renderSlide(slide, theme(), slide.steps || 1, { thumb: true }));
+      stage.innerHTML = ""; const sec = renderSlide(slide, theme(), slide.steps || 1, { thumb: true }); stage.appendChild(sec); settle(sec, slide);
       const lint = lintFor(slide.id), lvl = lint.some(l => l.level === "error") ? "error" : lint.some(l => l.level === "warning") ? "warning" : "";
       el.querySelector(".cap").innerHTML = `<b>${slide.number ?? "–"}</b><span>${esc(slide.id)}</span>${(slide.steps || 1) > 1 ? `<span>·${slide.steps} steps</span>` : ""}${lvl ? `<span class="dot ${lvl}" title="${lint.length} lint finding(s)"></span>` : ""}`;
       S.thumbCache[k] = key;
@@ -142,7 +142,9 @@ function renderSlideView() {
   $("slide-head").style.visibility = "";
   S.step = Math.max(1, Math.min(S.step, slide.steps || 1));
   stage.innerHTML = "";
-  stage.appendChild(renderSlide(slide, theme(), S.step, { editor: true }));
+  const section = renderSlide(slide, theme(), S.step, { editor: true });
+  stage.appendChild(section);
+  settle(section, slide);
   $("slide-no").textContent = slide.number != null ? `${slide.number}` : "hidden";
   $("slide-id").textContent = `${slide.id} · ${slide.template}${slide.extends ? ` ← ${slide.extends}` : ""}`;
   const tsel = $("template");
@@ -577,7 +579,7 @@ async function save() {
   toast(r.ok ? `Saved as commit ${r.commit}` : r.error, r.ok ? "info" : "error");
 }
 function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(renderSlideView, 50); }
-function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) st.appendChild(renderSlide(slide, theme(), S.step)); }
+function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step); st.appendChild(sec); settle(sec, slide); } }
 
 // -------------------------------------------------------------------------------------------------- keys ---
 document.addEventListener("keydown", async (e) => {

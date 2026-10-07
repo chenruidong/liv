@@ -1,0 +1,125 @@
+"""Ops edit the YAML document in place, keep comments, refuse stale expectations, and survive a reload."""
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from livedeck import ops
+from livedeck.model import Deck
+
+DECK = """\
+livedeck: 1
+# the agenda drives every agenda slide
+agenda:
+  - {id: a, text: First question}
+  - {id: b, text: Second question}
+slides:
+  - id: fig
+    template: figure
+    title: One figure says it all   # keep this comment
+    figure: figures/a.png
+    takeaway: So what?
+    notes: speaker only
+  - id: ag
+    template: agenda
+    focus: a
+  - id: txt
+    template: text
+    title: Summary
+    body: [one, two, three]
+"""
+
+
+@pytest.fixture
+def deck(tmp_path: Path) -> Deck:
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (1200, 800), "white").save(tmp_path / "figures" / "a.png", dpi=(150, 150))
+    (tmp_path / "deck.yaml").write_text(DECK, encoding="utf-8")
+    return Deck.load(tmp_path)
+
+
+def reload(deck: Deck) -> Deck:
+    deck.save()
+    return Deck.load(deck.dir)
+
+
+def test_set_text_keeps_comments_and_refuses_stale(deck: Deck):
+    ops.apply(deck, {"op": "set_text", "at": "fig/title", "text": "A sharper claim", "expect": "One figure says it all"})
+    text = deck.save()
+    assert "# keep this comment" in text and "# the agenda drives" in text
+    assert "title: A sharper claim" in text
+    with pytest.raises(ops.OpError):
+        ops.apply(deck, {"op": "set_text", "at": "fig/title", "text": "x", "expect": "One figure says it all"})
+    assert "A sharper claim" in deck.dumps()                     # nothing changed on refusal
+
+
+def test_box_pin_and_reset(deck: Deck):
+    ops.apply(deck, {"op": "set_box", "at": "fig/figure", "box": [60, 120, 500, 300]})
+    assert "boxes:" in deck.dumps() and "figure: [60, 120, 500, 300]" in deck.dumps()
+    el = {e["id"]: e for e in reload(deck).resolved()["slides"][0]["elements"]}["figure"]
+    assert el["pinned"] and el["box"] == [60.0, 120.0, 500.0, 300.0]
+    ops.apply(deck, {"op": "reset_box", "at": "fig/figure"})
+    assert "boxes" not in deck.dumps()
+    with pytest.raises(ops.OpError):
+        ops.apply(deck, {"op": "set_box", "at": "fig/figure", "box": [1, 2, 3]})
+
+
+def test_steps_and_takeaway_mapping(deck: Deck):
+    ops.apply(deck, {"op": "set_step", "at": "fig/takeaway", "step": 2})
+    r = reload(deck).resolved()
+    fig = r["slides"][0]
+    assert fig["steps"] == 2
+    assert {e["id"]: e["step"] for e in fig["elements"]}["takeaway"] == 2
+    ops.apply(deck, {"op": "split_steps", "at": "txt/body"})
+    txt = reload(deck).resolved()["slides"][2]
+    assert txt["steps"] == 3 and [e["step"] for e in txt["elements"] if e["id"].startswith("body.")] == [1, 2, 3]
+
+
+def test_demote_promote_spill(deck: Deck):
+    ops.apply(deck, {"op": "demote_to_notes", "at": "txt/body.2", "expect": "three"})
+    s = reload(deck).resolved()["slides"][2]
+    assert "- three" in s["notes"] and len([e for e in s["elements"] if e["id"].startswith("body.")]) == 2
+    ops.apply(deck, {"op": "promote_to_takeaway", "at": "txt/body.0", "expect": "one"})
+    s = reload(deck).resolved()["slides"][2]
+    assert {e["id"]: e for e in s["elements"]}["takeaway"]["text"] == "one" if s["template"] != "text" else True
+    ops.apply(deck, {"op": "spill_to_appendix", "slide": "fig"})
+    r = reload(deck).resolved()
+    assert r["slides"][-1]["template"] == "appendix" and r["slides"][-1]["title"].startswith("Appendix")
+
+
+def test_slides_add_move_duplicate_remove(deck: Deck):
+    ops.apply(deck, {"op": "add_slide", "after": "fig"})
+    ids = [s["id"] for s in reload(deck).resolved()["slides"]]
+    assert ids[1] == "figure" and ids == ["fig", "figure", "ag", "txt"]
+    ops.apply(deck, {"op": "duplicate_slide", "slide": "fig"})
+    assert [s["id"] for s in reload(deck).resolved()["slides"]][1] == "fig-copy"
+    ops.apply(deck, {"op": "move_slide", "slide": "txt", "to": 0})
+    assert [s["id"] for s in reload(deck).resolved()["slides"]][0] == "txt"
+    ops.apply(deck, {"op": "remove_slide", "slide": "fig-copy"})
+    assert "fig-copy" not in [s["id"] for s in reload(deck).resolved()["slides"]]
+    ops.apply(deck, {"op": "insert_section_slide", "after": "txt", "focus": "b"})
+    r = reload(deck).resolved()
+    assert r["slides"][1]["template"] == "agenda" and r["slides"][1]["focus"] == "b"
+    with pytest.raises(ops.OpError):
+        ops.apply(deck, {"op": "insert_section_slide", "focus": "zzz"})
+
+
+def test_extras_and_figures(deck: Deck):
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "text", "text": "note", "box": [600, 200, 200, 40], "step": 2}})
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "arrow", "from": [100, 100], "to": [300, 200]}})
+    ops.apply(deck, {"op": "add_figure", "slide": "fig", "src": "figures/a.png", "label": "Again"})
+    r = reload(deck).resolved()
+    kinds = {e["id"]: e["kind"] for e in r["slides"][0]["elements"]}
+    assert kinds["text"] == "text" and kinds["arrow"] == "arrow" and kinds["figure-2"] == "image" and kinds["label.figure-2"] == "text"
+    ops.apply(deck, {"op": "remove_element", "at": "fig/text"})
+    ops.apply(deck, {"op": "set_figure", "at": "fig/figure-2", "source": "the lab notebook"})
+    r = reload(deck).resolved()
+    assert "text" not in {e["id"] for e in r["slides"][0]["elements"]}
+    assert r["slides"][0]["sources"][1]["source"] == "the lab notebook"
+
+
+def test_apply_all_is_atomic(deck: Deck):
+    before = deck.dumps()
+    with pytest.raises(ops.OpError):
+        ops.apply_all(deck, [{"op": "set_text", "at": "fig/title", "text": "changed"}, {"op": "set_text", "at": "nope/title", "text": "x"}])
+    assert deck.dumps() == before

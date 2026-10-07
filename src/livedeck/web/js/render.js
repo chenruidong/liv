@@ -85,7 +85,8 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   }
   if (el.kind === "group") {
     const children = (slide.elements || []).filter(c => c.parent === el.id).map(c => elementHTML(c, slide, theme, step, opts)).join("");
-    return `<div class="el el-group role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}">${children}</div>`;
+    const anchored = el.anchor ? " anchored" : "";
+    return `<div class="el el-group role-${esc(el.role)}${anchored}${on}${pinned}" ${common} style="${boxStyle(el.box)}">${children}</div>`;
   }
   // text
   const valign = VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
@@ -134,7 +135,8 @@ export function measureSlide(section, slide) {
     if (el.kind === "text" || el.kind === "group") {
       const txt = el.kind === "group" ? node : node.classList.contains("role-takeaway") ? node.querySelector(".bar") : node.querySelector(":scope > .txt");
       if (txt) {
-        const h = (el.kind === "group" ? node.scrollHeight : txt.scrollHeight) * PT;
+        const pad = el.kind === "group" ? (parseFloat(node.style.paddingTop) || 0) * (node.style.paddingTop.endsWith("pt") ? 1 : PT) : 0;
+        const h = (el.kind === "group" ? node.scrollHeight * PT - pad : txt.scrollHeight * PT);
         rec.content_h = Math.round(h * 100) / 100;
         rec.font_pt = el.style ? el.style.size : null;
         if (el.kind === "text" && el.style) rec.lines = Math.max(1, Math.round(h / (el.style.size * (el.style.leading || 1.3))));
@@ -153,6 +155,28 @@ export function measureSlide(section, slide) {
     out[id] = rec;
   });
   return out;
+}
+
+/** After the slide is in the DOM: place measured blocks (an agenda's asides centre on the focused item). Call again
+ *  after fonts load; harmless when nothing needs settling. */
+export function settle(section, slide) {
+  for (const el of slide.elements || []) {
+    if (el.kind !== "group" || !el.anchor || !el.box) continue;
+    const node = section.querySelector(`.el[data-el="${CSS.escape(el.id)}"]`);
+    if (!node) continue;
+    node.style.paddingTop = "0px";
+    const kids = [...node.children];
+    if (!kids.length) continue;
+    // content height from the children's rectangles (scrollHeight is never smaller than the box), in pt whatever
+    // the ancestor scale: the node's own rectangle is el.box[3] pt tall
+    const own = node.getBoundingClientRect();
+    const pxPerPt = own.height / el.box[3];
+    if (!(pxPerPt > 0)) continue;
+    const h = (kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top) / pxPerPt;
+    const want = el.anchor[0] - el.box[1] - h / 2;
+    const pad = Math.max(0, Math.min(want, el.box[3] - h));
+    node.style.paddingTop = `${Math.round(pad * 100) / 100}pt`;
+  }
 }
 
 /** Elements of a slide as a map by id. */

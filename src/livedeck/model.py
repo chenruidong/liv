@@ -268,7 +268,8 @@ class Deck:
                     anchor = box
             if asides:
                 target = anchor or (rows[0] if rows else layout.title_box(th))
-                add("asides", "aside", kind="group", box=layout.aside_box(th, target, top, bottom), path=["asides"])
+                add("asides", "aside", kind="group", box=layout.aside_box(th, target, top, bottom), path=["asides"],
+                    anchor=[target[1] + target[3] / 2])             # centre the block on the focused item's row
                 for k, aside in enumerate(asides):
                     add(f"asides.{k}", "aside", text=aside["text"], parent="asides", step=aside["step"], until=aside.get("until"),
                         path=["asides", k])

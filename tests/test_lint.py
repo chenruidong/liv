@@ -78,7 +78,7 @@ slides:
       Reading guide (speaker only): blue = self, orange = other.
   - id: summary
     template: text
-    title: What the five sessions say
+    title: What the five sessions say so far
     body:
       - 53% of stable units carry an intention term in the full model
       - PM sits off the PP-MM line, weakly but generally across sessions
@@ -154,9 +154,11 @@ def test_v0_pasted_deck_fails_the_word_budget(tmp_path: Path):
     [finding] = of(findings, "words")
     assert finding["level"] == "error" and finding["value"] == 151           # 1 + 40 + 60 + 50
     assert finding["el"] is None
-    assert finding["fix"] == {"op": "demote_to_notes", "at": "results/p2"}  # the largest extra
+    # the largest extra, with the text the finding saw so a stale fix is refused (DESIGN decision 6)
+    assert finding["fix"] == {"op": "demote_to_notes", "at": "results/p2", "expect": prose(60, "beta")}
     assert lint.exit_code(findings) == 1
-    assert of(findings, "label_not_claim")[0]["fix"] == {"op": "set_takeaway", "slide": "results", "text": "So what…"}
+    assert of(findings, "label_not_claim")[0]["fix"] == {"op": "set_takeaway", "slide": "results", "text": "So what…",
+                                                         "expect": ""}
     assert of(findings, "missing_takeaway") and of(findings, "figure_text") and of(findings, "missing_source")
     assert lint.summary(findings) == {"errors": 2, "warnings": 2, "info": 1}
 
@@ -199,7 +201,7 @@ def test_words_warning_and_exemptions(tmp_path: Path):
     findings = lint.lint(deck)
     [warn] = of(findings, "words")
     assert warn["slide"] == "warn" and warn["level"] == "warning" and warn["value"] == 33
-    assert warn["fix"] == {"op": "demote_to_notes", "at": "warn/takeaway"}   # no extras: the takeaway is next
+    assert warn["fix"] == {"op": "demote_to_notes", "at": "warn/takeaway", "expect": prose(25)}   # no extras: the takeaway
     assert of(findings, "words", "fine") == []                                 # 28 words: cite is not counted
     assert of(findings, "words", "dense_text") == [] and of(findings, "words", "dense_appendix") == []
     assert [f for f in findings if f["slide"] == "hidden"] == []
@@ -224,6 +226,9 @@ def test_overflow_is_measured_only(tmp_path: Path):
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
         livedeck: 1
+        agenda:
+          - {id: watch, text: Can a monkey learn by watching?}
+          - {id: acc, text: How does ACC weigh self against other?}
         slides:
           - id: fig
             template: figure
@@ -236,6 +241,10 @@ def test_overflow_is_measured_only(tmp_path: Path):
             template: text
             title: What the five sessions say
             body: [first line, second line]
+          - id: ag
+            template: agenda
+            focus: acc
+            asides: [Observation-locked firing?, Same cells as self-movement?]
         """)
     assert of(lint.lint(deck), "overflow") == []
     measured = {"rev": 3, "slides": {
@@ -245,17 +254,21 @@ def test_overflow_is_measured_only(tmp_path: Path):
             "takeaway": {"box": [48, 440, 864, 72], "content_h": 30, "lines": 1, "overflow": False, "font_pt": 24}}},
         "txt": {"steps": 1, "elements": {
             "body": {"box": [48, 116, 864, 384], "content_h": 420, "overflow": True},
-            "body.1": {"box": None, "content_h": 72, "lines": 2, "overflow": True}}}}}
+            "body.1": {"box": None, "content_h": 72, "lines": 2, "overflow": True}}},
+        "ag": {"steps": 1, "elements": {
+            "asides": {"box": [512, 200, 400, 72], "content_h": 108, "overflow": True}}}}}
     findings = lint.lint(deck, measured)
     overflow = of(findings, "overflow")
     assert all(f["level"] == "error" for f in overflow)
-    assert {f["el"] for f in overflow} == {"title", "note", "body", "body.1"}
+    assert {f["el"] for f in overflow} == {"title", "note", "body", "body.1", "asides"}
     by_el = {f["el"]: f for f in overflow}
     assert by_el["title"]["fix"] is None and by_el["title"]["value"] == 126.4
     assert "126 pt tall in a 88 pt box" in by_el["title"]["message"]
-    assert by_el["note"]["fix"] == {"op": "demote_to_notes", "at": "fig/note"}
-    assert by_el["body.1"]["fix"] == {"op": "demote_to_notes", "at": "txt/body.1"}
-    assert by_el["body"]["fix"] == {"op": "demote_to_notes", "at": "txt/body.1"}   # the group: its last line
+    assert by_el["note"]["fix"] == {"op": "demote_to_notes", "at": "fig/note", "expect": "bias toward self"}
+    assert by_el["body.1"]["fix"] == {"op": "demote_to_notes", "at": "txt/body.1", "expect": "second line"}
+    assert by_el["body"]["fix"] == by_el["body.1"]["fix"]                              # the group: its last line
+    assert by_el["asides"]["fix"] == {"op": "demote_to_notes", "at": "ag/asides.1",    # the asides group likewise
+                                      "expect": "Same cells as self-movement?"}
     assert of(findings, "title_lines", "fig") == [{"slide": "fig", "el": "title", "rule": "title_lines", "level": "error",
                                                    "value": 3, "message": "title runs to 3 lines; shorten it to two",
                                                    "fix": None}]
@@ -366,13 +379,17 @@ def test_label_not_claim_and_missing_takeaway(tmp_path: Path):
             title: Setup
             extras:
               - {id: e, type: text, text: a pinned caption, box: [10, 10, 300, 40]}
+          - id: free_untitled
+            template: free
+            extras:
+              - {id: e, type: text, text: a pinned caption, box: [10, 10, 300, 40]}
           - id: text_label
             template: text
             title: Summary
             body: [a line]
         """)
     findings = lint.lint(deck)
-    fix = {"op": "set_takeaway", "slide": "label", "text": "So what…"}
+    fix = {"op": "set_takeaway", "slide": "label", "text": "So what…", "expect": ""}
     [label] = of(findings, "label_not_claim", "label")
     assert label["level"] == "warning" and label["value"] == 2 and label["el"] == "title" and label["fix"] == fix
     [missing] = of(findings, "missing_takeaway", "label")
@@ -384,6 +401,8 @@ def test_label_not_claim_and_missing_takeaway(tmp_path: Path):
     [free] = of(findings, "label_not_claim", "free_label")
     assert free["fix"]["slide"] == "free_label"
     assert of(findings, "missing_takeaway", "free_label") == []            # only figure slides need a takeaway
+    [untitled] = of(findings, "label_not_claim", "free_untitled")
+    assert untitled["value"] == 0 and untitled["el"] is None and "no title" in untitled["message"]
     assert of(findings, "label_not_claim", "text_label") == []
 
 
@@ -391,7 +410,7 @@ def test_label_not_claim_and_missing_takeaway(tmp_path: Path):
 def test_figure_text_svg_recipe_min_font_crop_and_unknown(tmp_path: Path):
     folder = tmp_path / "figtext"
     png(folder / "figures" / "wide.png", 1958, 582, 96)
-    png(folder / "figures" / "nodpi.png", 2400, 600)       # no dpi metadata: assume 100 -> 24 in wide
+    png(folder / "figures" / "nodpi.png", 2400, 600)       # no dpi metadata: text size unknown, so no finding
     (folder / "figures" / "plot.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400"></svg>', encoding="utf-8")
     deck = resolve(folder, """\
@@ -421,10 +440,9 @@ def test_figure_text_svg_recipe_min_font_crop_and_unknown(tmp_path: Path):
     findings = lint.lint(deck)
     s = {f["el"]: f for f in of(findings, "figure_text", "s")}
     # three figures share the row: (864 - 2 * 24) / 3 = 272 pt each
-    assert s["svg_small"]["value"] == pytest.approx(10 * 272 / 600, abs=0.05)        # 4.5 pt, viewBox at 72 dpi
-    assert "min_font in the recipe" in s["svg_small"]["message"]
+    assert "svg_small" not in s                 # an SVG without a stated min_font: text size unknown, rule silent
     assert "svg_big" not in s                                                        # 40 * 272 / 600 = 18.1 pt
-    assert s["nodpi"]["value"] == pytest.approx(10 * 272 / (24 * 72), abs=0.05)      # 1.6 pt
+    assert "nodpi" not in s                     # no dpi metadata (a PDF extract, a screenshot): unknown, rule silent
     c = {f["el"]: f for f in of(findings, "figure_text", "c")}
     assert c["whole"]["value"] == pytest.approx(10 * 420 / (1958 / 96 * 72), abs=0.05)
     assert "cropped" not in c                                                        # one fifth of the width: 5x larger
@@ -536,6 +554,72 @@ def test_too_many_figures_and_agenda_items(tmp_path: Path):
     assert figs["level"] == "warning" and figs["value"] == 4 and figs["el"] is None and "split into 2 slides" in figs["message"]
     [items] = of(findings, "too_many", "agenda")
     assert items["level"] == "warning" and items["value"] == 6
+
+
+def test_too_many_body_lines_on_a_text_slide(tmp_path: Path):
+    """DESIGN: the text template holds at most 6 lines (``budgets.max_body_lines``); the appendix is exempt because
+    it is where spilled lines go, and the measured overflow rule bounds it instead."""
+    folder = tmp_path / "lines"
+    lines = "\n".join(f"              - line {k}" for k in range(7))
+    deck = resolve(folder, f"""\
+        livedeck: 1
+        slides:
+          - id: seven
+            template: text
+            title: What the five sessions say so far
+            body:
+{lines}
+          - id: six
+            template: text
+            title: What the five sessions say so far
+            body: [one, two, three, four, five, six]
+          - id: ap
+            template: appendix
+            title: Appendix detail for the curious
+            body: [a, b, c, d, e, f, g, h, i, j, k, l]
+        """)
+    findings = lint.lint(deck)
+    [seven] = of(findings, "too_many", "seven")
+    assert seven["level"] == "warning" and seven["value"] == 7 and seven["el"] == "body"
+    assert "7 body lines (at most 6)" in seven["message"] and "split into 2 slides" in seven["message"]
+    assert seven["fix"] == {"op": "demote_to_notes", "at": "seven/body.6", "expect": "line 6"}
+    assert of(findings, "too_many", "six") == [] and of(findings, "too_many", "ap") == []
+    assert of(findings, "words") == []                                               # text slides stay word-exempt
+
+
+# ============================================================================================ the example decks ===
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+@pytest.mark.skipif(not (EXAMPLES / "talk" / "deck.yaml").exists(), reason="examples/talk is not checked out")
+def test_example_talk_passes_the_communication_rules():
+    """DESIGN decision 9's calibration: the talk passes the word budget and every claim rule.  Its PNGs are 72 dpi
+    exports, so by decision 10 their text prints at 4-9 pt: ``figure_text`` is the only rule allowed to fail."""
+    deck = Deck.load(EXAMPLES / "talk")
+    assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
+    findings = lint.lint(deck.resolved())
+    assert [f for f in of(findings, "words") if f["level"] == "error"] == []
+    for rule in ("min_pt", "title_lines", "label_not_claim", "missing_takeaway", "figure_area", "too_many"):
+        assert of(findings, rule) == [], rule
+    assert all(f["rule"] == "figure_text" for f in findings if f["level"] == "error")
+    for finding in findings:
+        assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES
+
+
+@pytest.mark.skipif(not (EXAMPLES / "initial_neural_analysis" / "deck.yaml").exists(),
+                    reason="examples/initial_neural_analysis is not checked out")
+def test_example_import_asks_for_a_takeaway_on_every_figure_slide():
+    """The importer demotes every reading guide to notes and never invents a takeaway: the word budget passes and the
+    lint asks for a takeaway on each figure slide."""
+    deck = Deck.load(EXAMPLES / "initial_neural_analysis")
+    assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
+    resolved = deck.resolved()
+    findings = lint.lint(resolved)
+    figure_slides = sorted(s["id"] for s in resolved["slides"] if s["template"] == "figure")
+    assert figure_slides and sorted(f["slide"] for f in of(findings, "missing_takeaway")) == figure_slides
+    assert of(findings, "words") == [] and of(findings, "min_pt") == []
+    for finding in findings:
+        assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES
 
 
 # ================================================================================= missing_source, stale_figure ===

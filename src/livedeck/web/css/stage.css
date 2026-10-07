@@ -21,7 +21,8 @@
 .el .txt { width: 100%; white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
 .el.off { visibility: hidden; }
 .el-group { display: flex; flex-direction: column; gap: 0.45em; }
-.el-group.role-aside { justify-content: center; gap: 0.3em; }
+.el-group.role-aside { gap: 0.3em; }
+.el-group.anchored { justify-content: flex-start; }
 .el-group > .el { position: relative; flex: none; }
 .role-takeaway { align-items: center; }
 .role-takeaway.bar-full .bar { width: 100%; }

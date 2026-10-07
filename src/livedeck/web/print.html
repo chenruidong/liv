@@ -20,7 +20,7 @@ body.fit .page { break-after: auto; }
 <script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
 <pre id="layout" data-ready="0"></pre>
 <script type="module">
-import { renderSlide, measureSlide } from "/web/js/render.js";
+import { renderSlide, measureSlide, settle } from "/web/js/render.js";
 const data = JSON.parse(document.getElementById("livedeck-data").textContent);
 const q = data.query || {};
 const deck = data.deck || { slides: [], theme: {} };
@@ -52,6 +52,7 @@ for (const { slide, step } of pages) {
 document.body.insertBefore(frag, document.getElementById("layout"));
 const images = [...document.images];
 await Promise.all([document.fonts.ready, ...images.map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; }))]);
+for (const { slide, section } of rendered) settle(section, slide);
 if (measure) {
   const slides = {};
   for (const { slide, step, section } of rendered) {

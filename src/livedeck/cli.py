@@ -179,6 +179,11 @@ def cmd_fmt(a):
 
 def cmd_op(a):
     from . import ops
+    # `livedeck op '{...}'` without a folder: argparse gives the JSON to `dir`; move it over
+    if a.json_or_dash is None or (not Path(a.dir).is_dir() and (a.dir.lstrip().startswith(("{", "[")) or a.dir == "-")):
+        a.json_or_dash, a.dir = (a.dir, a.json_or_dash or ".") if a.json_or_dash is None or not Path(a.json_or_dash).is_dir() else (a.dir, a.json_or_dash)
+    if a.json_or_dash is None:
+        raise SystemExit("livedeck op: give one op as JSON, a JSON list, or - for JSON lines on stdin")
     deck = _deck(a.dir)
     if a.json_or_dash == "-":
         raw = [line for line in sys.stdin.read().splitlines() if line.strip()]
@@ -310,7 +315,7 @@ def main(argv=None) -> None:
     s = add("check", cmd_check, "schema and file checks"); s.add_argument("--json", action="store_true")
     s = add("fmt", cmd_fmt, "rewrite deck.yaml in canonical form"); s.add_argument("--check", action="store_true")
     s = add("op", cmd_op, "apply one op, a JSON list, or JSON lines from stdin (-)")
-    s.add_argument("json_or_dash"); s.add_argument("--dry-run", action="store_true")
+    s.add_argument("json_or_dash", nargs="?"); s.add_argument("--dry-run", action="store_true")
     s = add("new", cmd_new, "start a deck, one figure slide per image in --from")
     s.add_argument("--from", dest="from_dir"); s.add_argument("--title")
     s = add("import", cmd_import, "convert an old slides.py deck", dir_positional=False)

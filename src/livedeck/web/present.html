@@ -24,7 +24,7 @@ body:hover #hud { opacity: .8; }
 <div id="off">server not reachable: showing the last deck received</div>
 <script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
 <script type="module">
-import { renderSlide, applyStep } from "/web/js/render.js";
+import { renderSlide, applyStep, settle } from "/web/js/render.js";
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 let deck = initial.deck || { slides: [], theme: {} };
 let slides = [];
@@ -45,7 +45,10 @@ function show() {
   const slide = slides[at.slide];
   at.step = Math.max(1, Math.min(at.step, slide.steps || 1));
   stage.innerHTML = "";
-  stage.appendChild(renderSlide(slide, deck.theme, at.step, { present: true }));
+  const section = renderSlide(slide, deck.theme, at.step, { present: true });
+  stage.appendChild(section);
+  settle(section, slide);
+  document.fonts.ready.then(() => settle(section, slide));
   document.getElementById("hud").textContent = `${at.slide + 1} / ${slides.length}${(slide.steps || 1) > 1 ? ` · step ${at.step}/${slide.steps}` : ""} · ${slide.id}`;
   try { localStorage.setItem("livedeck.present.at", JSON.stringify({ id: slide.id, step: at.step })); } catch {}
 }
