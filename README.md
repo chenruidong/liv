@@ -1,0 +1,203 @@
+# livedeck
+
+A fast browser editor that turns figures into a presentation. The deck is one plain-text file, `deck.yaml`, so you can
+edit it in the browser, in any editor, or with Claude Code, and the other views follow within a second.
+
+## What it is
+
+You bring figures; livedeck gives you a presentation with one message per slide: a claim as the title, one big figure,
+a takeaway bar, and everything dense in the speaker notes. The browser is the layout engine: one renderer
+(`web/js/render.js`) draws the editor, the projector window and the PDF, so what you edit is what you present. The PDF
+is printed by headless Chrome from that same page, in a second or two.
+
+## Why it looks the way it does
+
+The first version of the neural-analysis deck (v0) got three pieces of feedback: too much text, font too small, and
+it was built for the author's own iteration rather than for an audience. The tool makes those hard to repeat:
+
+- **One message per slide.** The title is a full-sentence claim; a figure slide has a takeaway ("So what...").
+- **18 pt floor.** The font stepper stops at 18 pt (14 pt on appendix slides). A smaller size in `deck.yaml` is a lint
+  error. Only the citation (16 pt) and the page number (12 pt) are exempt.
+- **Word budget.** The audience layer (everything projected) warns above 30 words and errors above 50.
+- **Speaker layer.** `notes`, `source` and `recipe` are never projected. They sit beside the slide in the editor and
+  go into the handout. Demote text to the notes with `N`, promote it to the takeaway with `T`.
+- **No shrink.** Text that does not fit is never scaled down and never continues on a "(cont.)" page. It gets a red
+  outline and a lint badge, and you fix it with fewer words, a demotion, an appendix slide or build steps.
+- **Figures must be readable.** The lint estimates the printed size of the text inside a raster figure and errors
+  below 14 pt, suggesting you crop one panel or split the figure over two slides.
+
+The full rationale is in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Install
+
+Needs Python 3.11 or newer and a Chromium-family browser (Google Chrome, Chromium, Edge or Brave). Without one, run
+`playwright install chromium`; set `LIVEDECK_CHROME` to a browser binary to override the search.
+
+```bash
+cd /Users/rc/code/presentation
+python3 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+.venv/bin/livedeck --help          # or: source .venv/bin/activate
+```
+
+Without installing, `PYTHONPATH=src .venv/bin/python -m livedeck ...` runs the same commands.
+
+## Quick start
+
+```bash
+livedeck new mydeck --from path/to/figures    # one figure slide per image, plus a title slide
+livedeck serve mydeck                         # editor at http://127.0.0.1:8765/ (opens your browser)
+livedeck export mydeck                        # PDF to mydeck/build/mydeck.pdf
+```
+
+The projector window is at `http://127.0.0.1:8765/present` (or press `P` in the editor). If port 8765 is busy, the
+server takes the next free one and prints the URL. `livedeck serve --no-open` does not open a browser. `export` and the
+other commands work without a running editor. `export --final` prints only the last build step of each slide.
+
+## The editor in one screen
+
+- **Filmstrip (left):** thumbnails with a lint dot per slide. Click to go to a slide, drag to reorder, `+ slide` adds
+  one, and dropping an image from the Finder adds a figure (on the slide) or a new slide (on the filmstrip).
+- **Stage (centre):** the slide at the size you will project. Click selects, double-click edits text, drag moves,
+  handles resize, snap guides appear against other elements. Red outline means overflow. The strip below has the build
+  steps.
+- **Inspector (right, top):** position, size, font size (floor 18), alignment, bold and italic, step and until, the
+  figure's source, and "To notes" / "To takeaway".
+- **Lint (right, middle):** what to fix on this slide, with a one-click fix button where one exists. The pill in the top
+  bar counts the whole deck.
+- **Speaker notes (right, bottom):** never projected; dense material belongs here.
+- **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
+
+| Key | Action |
+| --- | --- |
+| Double-click text | edit; Enter commits, Shift-Enter new line, Esc cancels |
+| Arrows / Shift | nudge 1 pt / 10 pt; Cmd-arrows resize |
+| `[` `]` | font size -2 / +2 (floor 18) |
+| `0` | reset the box to the template |
+| `1`-`9` | show the element from this step |
+| `N` `T` `A` | demote to notes; promote to takeaway; spill slide notes to an appendix |
+| `,` `.` | previous / next step (rolls over to the previous / next slide); Up / Down with nothing selected: slides |
+| Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free; add a slide |
+| Shift-S | split the body lines into one step each |
+| Cmd-Z, Shift-Cmd-Z | undo, redo |
+| Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
+| Drag an arrow | moves it (arrow keys nudge it) |
+| `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
+| Backspace | remove the selected element |
+| Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
+
+In the projector: Right, Space or click on the right half advance; Left or Backspace go back; `B` blanks the screen,
+`F` is full screen, `L` stops it following the editor's slide.
+
+## The deck format
+
+```yaml
+livedeck: 1
+meta: {title: Learning by watching, author: Ruidong Chen}
+agenda: [{id: cost, text: Multiple cost functions}, {id: agency, text: Internal model of agency}]
+slides:
+  - id: title
+    template: title
+    title: Learning by watching
+    hero: figures/monkey_fruit_ninja.png
+    byline: Ruidong Chen · MIT McGovern Institute
+  - id: songbird
+    template: figure
+    title: Songbirds are driven by more than one cost function
+    figures: [{id: setup, src: figures/songbird_setup.png, source: "Murdoch et al. 2017, Fig. 1"}]
+    takeaway: {text: Do noise and strobe reinforce the same way?, kind: question, step: 2}
+    cite: Murdoch, Chen, Goldberg, 2017
+    boxes: {setup: [120, 116, 720, 312]}     # pinned [x, y, w, h] in pt; delete the line to reset
+    notes: Two reinforcers, two effectors, four pairings. Dense detail lives here.
+  - {id: agenda-agency, template: agenda, focus: agency, asides: [What is the format of the self model?]}
+  - id: summary
+    template: text
+    title: What to remember
+    body: [One rewarded object updates the rule, {text: The animal tests hypotheses, step: 2}]
+```
+
+Six templates (`title`, `figure`, `agenda`, `text`, `appendix`, `free`), a deck-level `agenda` that agenda slides
+highlight with `focus`, build steps (`step: n` shows an element from step n; the PDF gets one page per step),
+`extends` to copy a slide, and an optional `theme.yaml`. Element ids, ops and the lint rules are specified in
+[docs/DESIGN.md](docs/DESIGN.md); the JSON and HTTP shapes in [docs/CONTRACT.md](docs/CONTRACT.md).
+
+## Working with Claude Code
+
+`deck.yaml` is the source of truth, so Claude Code edits it directly and a running editor shows the change within a
+second. If the YAML does not parse, the editor shows a banner with the line number and keeps the last good deck on
+screen. `livedeck new` puts a `CLAUDE.md` in the deck folder, so a Claude Code session opened there already knows the
+format and the rules ([src/livedeck/web/CLAUDE_DECK.md](src/livedeck/web/CLAUDE_DECK.md)).
+
+```bash
+livedeck lint mydeck --json                 # findings: slide, element, rule, level, fix
+livedeck lint mydeck --measure              # also measure text overflow in headless Chrome
+livedeck outline mydeck                     # titles, takeaways and lint per slide
+livedeck show mydeck songbird --json        # one slide's elements, boxes, steps and lint
+livedeck op mydeck '{"op": "set_text", "at": "songbird/title", "text": "...", "expect": "old title"}'
+livedeck shot mydeck songbird -o /tmp/songbird.png    # look at one slide as a PNG
+```
+
+`op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
+each other silently. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
+`.livedeck/state.json` records the slide, step and selection open in the editor, which is what "this slide" means.
+Good prompts are goal-shaped: "make every lint error on this deck go away without making any text smaller" or "turn
+slide `switching` into a three-step build".
+
+## Examples
+
+- `examples/talk`: the conference style. Thirteen slides, an agenda that comes back three times with a different
+  `focus` and asides (`extends` copies the first agenda), a four-step build (`timeline`), a three-line build
+  (`yardstick`), takeaway bars and citations. It exports to 18 pages (13 with `--final`). `livedeck lint` shows only
+  notes about missing figure sources.
+- `examples/initial_neural_analysis`: the v0 deck, imported with `livedeck import` (the dense reading guides moved to
+  the notes). `livedeck lint examples/initial_neural_analysis` reports 14 errors and 26 warnings: figures whose text
+  would print at 7.5 to 12.5 pt, titles of 15 to 29 words, and no takeaway on 15 slides. That list is the work left to
+  turn it into a talk.
+
+```bash
+livedeck serve examples/talk
+livedeck lint examples/initial_neural_analysis
+```
+
+## Tests
+
+```bash
+.venv/bin/pytest -q                      # everything, about 20 s
+.venv/bin/pytest -q tests/test_lint.py   # one file
+```
+
+`tests/test_ui.py` drives the editor in headless Chromium with Playwright (type, drag, steps, undo, an edit made on
+disk); it skips itself when Playwright's Chromium is missing (`.venv/bin/playwright install chromium`). The
+PDF test needs Chrome and `pypdf`.
+
+## Layout of the repository
+
+```
+src/livedeck/
+  model.py       loads deck.yaml (ruamel), checks it, resolves every slide into positioned elements
+  layout.py      template geometry: where each element sits, in pt on the 960 x 540 page
+  theme.py       type scale, colours, bands, budgets and the other defaults
+  ops.py         the edit operations (set_text, set_box, demote_to_notes, ...), each checked against `expect`
+  lint.py        the communication lint (words, floor, takeaway, figure text, overflow, ...)
+  server.py      the editor server: ops, undo, live updates, git save, export
+  httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
+  yamlio.py      round-trip YAML with atomic writes
+  export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
+  importer.py    converts a v0 slides.py deck into a livedeck folder
+  cli.py         the `livedeck` command
+  web/           index.html (editor), present.html, print.html, handout.html; js/render.js (the one
+                 renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md
+docs/            DESIGN.md (decisions), CONTRACT.md (shapes), DESIGN_BRIEF.md, DESIGN_PANEL.md
+examples/        talk, initial_neural_analysis          tests/   pytest, including Playwright UI tests
+```
+
+## Status and roadmap
+
+- **Phases 1 and 2, done:** model, theme, the one renderer, `/print` export and `/present`, file watcher, lint, the v0
+  importer, both examples; the editing loop with ops and `expect`, inline text, N/T/A, build steps, agenda focus,
+  font stepper, undo and redo, notes pane, lint panel, filmstrip reorder, add/duplicate/delete, Save as git commit.
+- **Phase 3, partly:** drag, resize, snap and the inspector exist. Still to do: an outline view in the editor (the
+  `outline` command exists), a designed handout (`export --handout` already prints each slide with its notes and
+  sources), and figure crop (`crop:` is in the format but has no editor tool).
+- **Phase 4, later:** PPTX export from the measured page model, multi-select align and distribute, a visual diff
+  between commits, and a GUI for figure recipes.

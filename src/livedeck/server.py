@@ -118,6 +118,8 @@ class Session:
                 text = self.file_text()
                 self.deck = Deck.from_text(text, self.path)
                 self.error = None
+                if self.measured is None:                   # the lint before any measurement: the first layout post
+                    self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)   # bumps only if it adds
             except DeckError as error:
                 self.error = str(error)
             except OSError as error:
@@ -178,8 +180,8 @@ class Session:
     def apply(self, body) -> dict:
         ops_list = body if isinstance(body, list) else [body]
         with self.lock:
-            if self.deck is None:
-                raise HttpError(409, f"the deck does not load: {self.error}")
+            if self.deck is None or self.error:
+                raise HttpError(409, f"deck.yaml does not load, so nothing is written until it is fixed: {self.error}")
             before = self.deck.text
             try:
                 summaries = ops_mod.apply_all(self.deck, ops_list)
@@ -437,6 +439,7 @@ class Background:
         threading.Thread(target=self.session.watcher.run, daemon=True).start()     # file edits reach the pages here too
 
     def close(self) -> None:
+        self.session.watcher.stop()
         self.server.shutdown()
         self.server.server_close()
 

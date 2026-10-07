@@ -149,6 +149,12 @@ function renderSlideView() {
   $("slide-id").textContent = `${slide.id} · ${slide.template}${slide.extends ? ` ← ${slide.extends}` : ""}`;
   const tsel = $("template");
   tsel.innerHTML = TEMPLATES.map(t => `<option value="${t}"${t === slide.template ? " selected" : ""}>${t}</option>`).join("");
+  let fsel = $("focus");
+  if (slide.template === "agenda") {
+    if (!fsel) { fsel = document.createElement("select"); fsel.id = "focus"; fsel.className = "btn small"; fsel.title = "Agenda item in focus (⌥-click an item does the same)"; tsel.after(fsel); }
+    fsel.innerHTML = `<option value="">no focus</option>` + (S.deck.agenda || []).map(a => `<option value="${esc(a.id)}"${slide.focus === a.id ? " selected" : ""}>focus: ${esc(a.text.slice(0, 32))}</option>`).join("");
+    fsel.onchange = () => op({ op: "set_focus", slide: slide.id, focus: fsel.value || null });
+  } else if (fsel) fsel.remove();
   document.querySelector('[data-act="hide"]').textContent = slide.hidden ? "Show" : "Hide";
   renderSteps(slide);
   measureCurrent(slide);
@@ -319,6 +325,7 @@ function startEdit(eid) {
   const slide = current(); if (!slide) return;
   const el = elementMap(slide)[eid]; if (!el || el.kind !== "text" || el.id === "number") return;
   const node = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (!node) return;
+  if (node.classList.contains("off") || node.closest(".off")) return;        // hidden at this step: nothing to edit
   const txt = node.querySelector(".txt"); if (!txt) return;
   if (S.editing) finishEdit(true);
   select(eid);
@@ -356,8 +363,13 @@ async function finishEdit(keep) {
   ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
   ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
   if (keep && text !== ed.original) {
-    const res = await op({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
-    if (!res.ok) renderSlideView();
+    const res = await post("/api/op", { op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
+    if (res.ok) toast(res.summary, "info", { label: "Undo", run: undo });
+    else {
+      renderSlideView();
+      toast(`Not saved (${res.error || "refused"}). Your text: “${text.slice(0, 80)}${text.length > 80 ? "…" : ""}”`, "error",
+        { label: "Apply anyway", run: () => op({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text }) });
+    }
   } else {
     renderSlideView();
   }
@@ -365,7 +377,7 @@ async function finishEdit(keep) {
 }
 function cycle(dir) {
   const slide = current(); if (!slide) return;
-  const ids = slide.elements.filter(e => e.kind === "text" && e.id !== "number").map(e => e.id);
+  const ids = slide.elements.filter(e => e.kind === "text" && e.id !== "number" && !$("stage").querySelector(`.el[data-el="${CSS.escape(e.id)}"]`)?.closest(".off")).map(e => e.id);
   if (!ids.length) return;
   const k = Math.max(0, ids.indexOf(S.sel)); const next = ids[(k + dir + ids.length) % ids.length];
   startEdit(next);
@@ -374,13 +386,22 @@ function cycle(dir) {
 async function setBox(el, box) {
   const slide = current(); if (!slide || !el) return;
   const r = [Math.round(box[0] * 2) / 2, Math.round(box[1] * 2) / 2, Math.max(8, Math.round(box[2] * 2) / 2), Math.max(8, Math.round(box[3] * 2) / 2)];
-  await op({ op: "set_box", at: `${slide.id}/${el.id}`, box: r, expect: el.pinned ? el.box : null }, { toastText: false });
+  const expect = el.pinned ? el.box : null;
+  el.box = r; el.pinned = true;                           // optimistic: the next key press builds on this value
+  await op({ op: "set_box", at: `${slide.id}/${el.id}`, box: r, expect }, { toastText: false });
+}
+async function setPoints(el, start, end) {
+  const slide = current(); if (!slide || !el) return;
+  const expect = [el.start, el.end];
+  el.start = start; el.end = end;
+  await op({ op: "set_points", at: `${slide.id}/${el.id}`, from: start, to: end, expect }, { toastText: false });
 }
 async function setSize(el, size) {
   const slide = current(); if (!slide || !el) return;
   const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide);
   const v = Math.max(floor, Math.min(96, size));
   if (v !== size) toast(`The floor is ${floor} pt: smaller text is the thing we are fixing. Use N to move text to the notes instead.`, "info", null);
+  if (el.style) el.style.size = v;                         // optimistic, so [ [ [ steps 24 -> 18
   await op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { size: v } }, { toastText: false });
 }
 async function demote() {
@@ -468,7 +489,27 @@ $("stage").addEventListener("pointerdown", (e) => {
   const el = elementMap(slide)[eid];
   select(eid);
   if (el && el.id !== "number" && !el.parent && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
+  else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
 });
+function startLineDrag(e, el) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const k = PT / S.scale, node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`);
+  const start0 = el.start.slice(), end0 = el.end.slice(), x0 = e.clientX, y0 = e.clientY;
+  let moved = false, cur = null;
+  const move = (ev) => {
+    const dx = (ev.clientX - x0) * k, dy = (ev.clientY - y0) * k;
+    if (Math.abs(dx) + Math.abs(dy) > 0.5) moved = true;
+    cur = [[start0[0] + dx, start0[1] + dy], [end0[0] + dx, end0[1] + dy]];
+    if (node) node.style.transform = `translate(${dx}pt, ${dy}pt)`;
+  };
+  const up = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    if (node) node.style.transform = "";
+    if (moved && cur) await setPoints(el, cur[0].map(v => Math.round(v)), cur[1].map(v => Math.round(v)));
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
 $("stage").addEventListener("dblclick", (e) => { const node = e.target.closest(".el-text"); if (node) startEdit(node.dataset.el); });
 $("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) { S.step = +d.dataset.step; renderSlideView(); } });
 $("template").onchange = async (e) => { const slide = current(); if (slide) await op({ op: "set_template", slide: slide.id, template: e.target.value }); };
@@ -591,9 +632,9 @@ document.addEventListener("keydown", async (e) => {
   if (inField || S.editing) { if (e.key === "Escape" && inField) e.target.blur(); return; }
   if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); return action("duplicate"); }
-  if (mod && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); return $("add-slide").onclick(); }
+  if (e.altKey && e.code === "KeyN" && !mod) { e.preventDefault(); return $("add-slide").onclick(); }
   const slide = current(), el = selected();
-  if (e.altKey && /^[1-6]$/.test(e.key) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: TEMPLATES[+e.key - 1] }); }
+  if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: TEMPLATES[+e.code.slice(5) - 1] }); }
   switch (e.key) {
     case "Tab": e.preventDefault(); return toggleView();
     case "Escape": $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
@@ -601,6 +642,11 @@ document.addEventListener("keydown", async (e) => {
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");
     case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");
     case "ArrowUp": case "ArrowDown": case "ArrowLeft": case "ArrowRight": {
+      if (el && (el.kind === "line" || el.kind === "arrow")) {
+        e.preventDefault();
+        const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;
+        return setPoints(el, [el.start[0] + dx, el.start[1] + dy], [el.end[0] + dx, el.end[1] + dy]);
+      }
       if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") gotoSlide(e.key === "ArrowUp" ? -1 : 1); return; }
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1, b = el.box.slice();
@@ -619,7 +665,7 @@ document.addEventListener("keydown", async (e) => {
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:
       if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }, { toastText: `${el.id} shows from step ${e.key}` }); }
-      if (e.key === "s" && e.shiftKey && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
+      if (e.key.toLowerCase() === "s" && e.shiftKey && !mod && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
   }
 });
 addEventListener("resize", () => { fitStage(); renderOverlay(current() || { elements: [] }); document.querySelectorAll(".thumb").forEach(fitThumb); });

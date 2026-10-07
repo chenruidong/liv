@@ -1,0 +1,107 @@
+# livedeck: guide for Claude Code working in this repository
+
+livedeck is a browser editor that turns figures into a presentation. A deck is a folder with `deck.yaml`; the
+server edits it through ops, the browser renders it, headless Chrome prints the PDF. The user (Ruidong Chen,
+neuroscientist) edits decks with Claude Code. This file is about changing livedeck itself. The guide for Claude Code
+editing a *deck* is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck as `CLAUDE.md`. Do not
+duplicate it here. User-facing overview: `README.md`; decisions: `docs/DESIGN.md`.
+
+## Run it
+
+```bash
+cd /Users/rc/code/presentation
+export PYTHONPATH=src                                   # or: .venv/bin/pip install -e '.[test]'
+.venv/bin/python -m livedeck --help                     # every command works without a running server
+.venv/bin/python -m livedeck serve examples/talk --no-open --port 8766   # foreground: run it in the background
+.venv/bin/python -m livedeck check examples/talk        # schema + files: "13 slides, 0 finding(s)"
+.venv/bin/python -m livedeck lint examples/talk [--measure]   # --measure runs headless Chrome; exit 1 on errors
+.venv/bin/pytest -q                                     # whole suite, about 15 s
+.venv/bin/pytest -q tests/test_lint.py                  # one file
+```
+
+`.claude/launch.json` has two server configs for the browser pane (`livedeck-talk` on 8771 and `livedeck-neural` on
+8772). `serve` takes the next free port if the one asked for is busy and prints the URL it got; other agents may be
+running servers on neighbouring ports.
+Chrome comes from `/Applications` (or `LIVEDECK_CHROME`, or Playwright's Chromium, which the UI tests also use).
+Every command run on an example folder creates a gitignored `.livedeck/` there; export with `-o` somewhere else.
+
+## Read before changing a JSON shape
+
+`docs/CONTRACT.md` is the agreement between the Python modules and the browser: §1 resolved deck JSON
+(`Deck.resolved()` in `model.py`), §2 ops (`ops.py`), §3 server routes, §4 measured layout, §5 lint findings,
+§6 CLI, §7 rendered DOM. `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
+touches `model.py`, `render.js`, `editor.js`, `lint.py` and the tests together; change the contract text in the same
+commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_ops.py`.
+
+## The rules that must not erode
+
+- **The browser is the only text-layout engine.** CSS in `render.js` and `stage.css` wraps text; `measureSlide`
+  measures it and posts `.livedeck/layout.json`. `layout.py` only computes each element's box in pt (the `box` in the
+  resolved deck, from `theme.py` bands), which `render.js` draws as it is, plus `settle()` for the one measured case
+  (agenda asides centred on the focused item). If you change template geometry, change `layout.py` and check that
+  `render.js`, `stage.css`, the editor's snap/reset-box code and `lint.py` (figure area, figure text) agree. Never
+  add text wrapping or fitting in Python, and never a second renderer.
+- **Nothing shrinks to fit.** No auto-fit, no scaling text down, no "(cont.)" pages. Overflow is a red outline and a
+  lint finding with fixes (fewer words, demote, spill to appendix, split steps). The floor is 18 pt (appendix 14;
+  cite and number exempt), set by `theme.py`, enforced by the editor stepper (`floorFor`) and the `min_pt` rule.
+- **The audience layer is small and the speaker layer is not.** `notes`, `source`, `recipe` are never rendered on
+  the stage. Word budget 30 warn / 50 error.
+- **Lint is a badge, never a blocker.** Only `livedeck lint` turns errors into an exit code.
+
+## Ops, undo, and writing the file
+
+- Every op that changes existing text, a box or notes carries `expect` (what the caller saw). `ops.apply` refuses a
+  stale one (`OpError`, HTTP 409) and writes nothing. Lint fixes carry `expect` too.
+- The server then calls `Deck.save()`, which dumps the ruamel document, reloads the text and refuses to write unless it
+  parses to the same data (so a round-trip bug cannot corrupt a deck), then writes atomically (`yamlio.write_atomic`).
+- Undo/redo restore the exact previous file text and refuse when `deck.yaml` changed since (a hand edit or Claude).
+- The watcher polls `deck.yaml`, `theme.yaml` and the figure folders every 0.3 s; the server's own writes are
+  recognised by their SHA and not reloaded. A YAML error keeps the last good deck and sends `error` with the line.
+- Ops are applied atomically as a list; each is journalled to `.livedeck/journal.jsonl`.
+
+## Where state lives
+
+Per deck, in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` (slide, step, selection open in the
+editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`. Exports go to `<deck>/build/` (PDFs are
+gitignored except `tests/golden/*.pdf`). In server memory only: the undo and redo stacks, the revision counter, the
+SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
+
+## Conventions
+
+- Web: vanilla ES modules, no build step, no npm, no framework. The page data is inlined into the HTML by
+  `server._inline_page` (`/*LIVEDECK_DATA*/null`), then updates arrive over `/events`.
+- Python 3.11+, stdlib `http.server` (`httpbase.py`), `ruamel.yaml` for every read and write of a deck (never PyYAML,
+  never `yaml.dump`; use `yamlio`), Pillow for image sizes and the importer's crop detection. No numpy, no pandas.
+  pypdf and Playwright are test-only. Fonts are vendored under `web/fonts/` (OFL), so nothing needs the network.
+- The server accepts localhost only, and POSTs need the header `X-Livedeck: 1`.
+- Ids are never renamed by the tool and unknown YAML keys survive the round trip.
+- Keep the keys table in `web/index.html` (the `?` box) and in `README.md` in step with `editor.js`.
+- Tests: pytest, `tmp_path` decks; `tests/test_ui.py` starts `server.Background` on a free port and drives Chromium.
+
+## Test an export by looking at it
+
+```bash
+D=$TMPDIR/livedeck-check; mkdir -p $D
+.venv/bin/python -m livedeck export examples/talk -o $D/talk.pdf    # "wrote ... (18 pages, ...)"; --final: 13
+pdfinfo $D/talk.pdf | grep -E "Pages|Page size"                      # 960 x 540 pts
+pdftoppm -r 40 -png $D/talk.pdf $D/p                                 # one PNG per page
+.venv/bin/python - <<EOF
+from PIL import Image; import glob
+ims = [Image.open(f) for f in sorted(glob.glob("$D/p-*.png"))]; w, h = ims[0].size; cols = 4
+sheet = Image.new("RGB", (cols * w, -(-len(ims) // cols) * h), "white")
+for i, im in enumerate(ims): sheet.paste(im, ((i % cols) * w, (i // cols) * h))
+sheet.save("$D/contact.png")
+EOF
+```
+
+Then Read `$D/contact.png` (about 2100 x 1500) and look for clipped text, overlaps and dark-on-dark. For one slide at
+full size: `livedeck shot examples/talk SLIDE -o $D/s.png [--step N] [--scale 2]`. `livedeck verify DIR` exports twice and
+compares bytes; same-host exports are identical because the two PDF dates are rewritten.
+
+## Git and threads
+
+Work on a `task/<name>` branch (currently `task/livedeck-v1`); commit only when asked. This clone's `.threads` is a
+link to `projects/presentation/threads` in the user's Dropbox (git-excluded): never edit, rename or delete files in
+it; publish entries with `python3 ~/.agents/skills/thread-handoff/scripts/thread.py` as the global
+`~/.claude/CLAUDE.md` describes (start with `show <id>` or list the threads, log every turn, checkpoint with
+`code_sync.py`). Another agent may own files in this tree: inspect before editing, and do not reset or clean it.

@@ -61,7 +61,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "ArrowLeft" || e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Backspace") { e.preventDefault(); prev(); }
   else if (e.key === "Home") { at.slide = 0; at.step = 1; show(); }
   else if (e.key === "End") { at.slide = slides.length - 1; at.step = 1; show(); }
-  else if (e.key.toLowerCase() === "b" || e.key === ".") document.getElementById("black").classList.toggle("on");
+  else if (e.key.toLowerCase() === "b") document.getElementById("black").classList.toggle("on");
   else if (e.key.toLowerCase() === "f") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
   else if (e.key.toLowerCase() === "l") { followEditor = !followEditor; document.getElementById("hud").textContent += followEditor ? " · following editor" : " · free"; }
   else if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen();

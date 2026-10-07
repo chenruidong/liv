@@ -2,18 +2,18 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "livedeck-test",
+      "name": "livedeck-talk",
       "runtimeExecutable": "/Users/rc/code/presentation/.venv/bin/python",
-      "runtimeArgs": ["-m", "livedeck", "serve", "/private/tmp/claude-501/-Users-rc-code-presentation/c1c2840a-9de9-40ac-93bb-9b6cc2ae2de8/scratchpad/testdeck", "--port", "8771", "--no-open"],
+      "runtimeArgs": ["-m", "livedeck", "serve", "/Users/rc/code/presentation/examples/talk", "--port", "8771", "--no-open"],
       "env": {"PYTHONPATH": "/Users/rc/code/presentation/src"},
       "port": 8771
     },
     {
-      "name": "livedeck-example",
+      "name": "livedeck-neural",
       "runtimeExecutable": "/Users/rc/code/presentation/.venv/bin/python",
-      "runtimeArgs": ["-m", "livedeck", "serve", "/Users/rc/code/presentation/examples/initial_neural_analysis", "--port", "8766", "--no-open"],
+      "runtimeArgs": ["-m", "livedeck", "serve", "/Users/rc/code/presentation/examples/initial_neural_analysis", "--port", "8772", "--no-open"],
       "env": {"PYTHONPATH": "/Users/rc/code/presentation/src"},
-      "port": 8766
+      "port": 8772
     }
   ]
 }

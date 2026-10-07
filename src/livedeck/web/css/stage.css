@@ -32,5 +32,6 @@
 .el-image .clip img { position: absolute; display: block; max-width: none; }
 .el-image img.contain { width: 100%; height: 100%; object-fit: contain; display: block; }
 .el-rect { border-style: solid; }
-svg.el { overflow: visible; display: block; }
+svg.el { overflow: visible; display: block; pointer-events: none; }
+svg.el line { pointer-events: stroke; }
 .el.dim .txt { color: var(--muted, #8a8a8a); }

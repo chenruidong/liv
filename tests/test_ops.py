@@ -123,3 +123,12 @@ def test_apply_all_is_atomic(deck: Deck):
     with pytest.raises(ops.OpError):
         ops.apply_all(deck, [{"op": "set_text", "at": "fig/title", "text": "changed"}, {"op": "set_text", "at": "nope/title", "text": "x"}])
     assert deck.dumps() == before
+
+
+def test_set_points_moves_an_arrow(deck: Deck):
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "arrow", "from": [100, 100], "to": [300, 200]}})
+    ops.apply(deck, {"op": "set_points", "at": "fig/arrow", "from": [110, 120], "to": [310, 220], "expect": [[100, 100], [300, 200]]})
+    el = {e["id"]: e for e in reload(deck).resolved()["slides"][0]["elements"]}["arrow"]
+    assert el["start"] == [110.0, 120.0] and el["end"] == [310.0, 220.0]
+    with pytest.raises(ops.OpError):
+        ops.apply(deck, {"op": "set_points", "at": "fig/arrow", "from": [0, 0], "expect": [[100, 100], [300, 200]]})

@@ -1,0 +1,469 @@
+"""End-to-end tests of the editor in headless Chromium (Playwright, sync API).
+
+Each test gets its own copy of a small fixture deck in ``tmp_path`` and its own server (``livedeck.server.Background``
+on a free port), so a test may edit ``deck.yaml`` freely.  The browser itself is started once per session.  What is
+asserted is what lands on disk (``deck.yaml``) and what the page shows, polled with a timeout instead of slept on.
+
+    cd /Users/rc/code/presentation && .venv/bin/python -m pytest -q tests/test_ui.py
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright  # noqa: E402
+
+from livedeck import yamlio  # noqa: E402
+from livedeck.model import Deck  # noqa: E402
+from livedeck.server import Background  # noqa: E402
+
+FIGURES = Path(__file__).resolve().parents[1] / "examples" / "talk" / "figures"
+IMAGES = ("monolithic_rl.png", "songbird_setup.png", "pluralistic_rl.png")   # hero, the figure, a spare
+TITLE = "Switching shows biased integration of evidence"
+NEW_TITLE = "A brand new claim about the monkey"
+EXTRA_TEXT = "bias toward self"
+EXTRA_BOX = [600, 200, 220, 40]
+
+DECK_YAML = f"""livedeck: 1
+meta: {{title: Fixture deck, author: Test Author}}
+agenda:
+  - {{id: one, text: First question}}
+  - {{id: two, text: Second question}}
+  - {{id: three, text: Third question}}
+slides:
+  - id: title
+    template: title
+    title: Learning by watching
+    subtitle: A fixture talk
+    hero: figures/{IMAGES[0]}
+    byline: Test Author
+  - id: fig
+    template: figure
+    title: {TITLE}
+    figures:
+      - {{id: plot, src: figures/{IMAGES[1]}, source: fixture}}
+    takeaway: {{text: Does the monkey weigh the other's evidence?, kind: question, step: 2}}
+    cite: Gadagkar et al., 2016
+    extras:
+      - {{id: bias, type: text, text: {EXTRA_TEXT}, box: {EXTRA_BOX}, style: {{size: 22}}}}
+    notes: Walk through the figure.
+  - id: agenda_one
+    template: agenda
+    focus: one
+    asides: [First aside, Second aside]
+  - id: summary
+    template: text
+    title: What the sessions say
+    body:
+      - First point
+      - Second point
+      - Third point
+"""
+SLIDE_IDS = ["title", "fig", "agenda_one", "summary"]
+
+# Records when the stage was last rebuilt, so a test can wait for the editor to go quiet before it clicks.
+STAGE_WATCH = """
+window.__lastRender = 0;
+document.addEventListener('DOMContentLoaded', () => {
+  const stage = document.getElementById('stage');
+  if (stage) new MutationObserver(() => { window.__lastRender = performance.now(); }).observe(stage, {childList: true});
+});
+"""
+
+
+# ----------------------------------------------------------------------------------------------------- helpers ---
+def poll(fn, timeout: float = 6.0, what: str = "condition", interval: float = 0.05):
+    """Call ``fn`` until it returns something truthy (returned); fail with ``what`` and the last value on timeout."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while True:
+        try:
+            last = fn()
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as error:   # a file caught mid-write, a key not there yet
+            last = f"{type(error).__name__}: {error}"
+        else:
+            if last:
+                return last
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out after {timeout:g} s waiting for {what}; last value: {last!r}")
+        time.sleep(interval)
+
+
+def http(fx, path: str, body=None, headers: dict | None = None):
+    """(status, parsed JSON or text) of a GET, or of a POST when ``body`` is given (with the header the server requires)."""
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(fx.base + path, data=data, headers={"Content-Type": "application/json", "X-Livedeck": "1", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status, raw = response.status, response.read().decode("utf-8")
+    except urllib.error.HTTPError as error:
+        status, raw = error.code, error.read().decode("utf-8")
+    try:
+        return status, json.loads(raw)
+    except ValueError:
+        return status, raw
+
+
+class Fixture:
+    """A deck folder with its running server (``Background`` also runs the file watcher)."""
+
+    def __init__(self, directory: Path):
+        self.dir = directory
+        self.yaml = directory / "deck.yaml"
+        self.bg = Background(directory)
+        self.base = self.bg.base
+
+    def close(self) -> None:
+        self.bg.close()
+
+    def doc(self) -> dict:
+        return yamlio.plain(yamlio.loads(self.yaml.read_text(encoding="utf-8")))
+
+    def slide(self, sid: str) -> dict:
+        return next(s for s in self.doc()["slides"] if s["id"] == sid)
+
+    def resolved(self) -> dict:
+        return Deck.load(self.dir).resolved()
+
+
+@pytest.fixture(scope="session")
+def chromium():
+    with sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except PlaywrightError as error:
+            pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def fx(tmp_path: Path):
+    deck_dir = tmp_path / "deck"
+    (deck_dir / "figures").mkdir(parents=True)
+    for name in IMAGES:
+        shutil.copy(FIGURES / name, deck_dir / "figures" / name)
+    (deck_dir / "deck.yaml").write_text(DECK_YAML, encoding="utf-8")
+    fixture = Fixture(deck_dir)
+    yield fixture
+    fixture.close()
+
+
+@pytest.fixture
+def page(chromium, fx):
+    """A fresh browser context with a big viewport; any uncaught JS error or failed request fails the test."""
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    context.set_default_timeout(5000)
+    problems: list[str] = []
+    context.on("weberror", lambda web_error: problems.append(f"uncaught JS error: {web_error.error}"))
+    context.on("response", lambda r: problems.append(f"HTTP {r.status} for {r.url}") if r.status >= 400 and not r.url.endswith("/favicon.ico") else None)
+    context.add_init_script(STAGE_WATCH)
+    pg = context.new_page()
+    yield pg
+    pg.wait_for_timeout(100)                            # lets Playwright deliver any event that is still queued
+    context.close()
+    assert not problems, "\n".join(problems)
+
+
+def settle(pg, fx) -> None:
+    """Wait until the editor has stopped rebuilding the stage.
+
+    A freshly opened editor rebuilds the stage a few times: at load, when the fonts arrive and when the first server
+    event comes in (and, before the fix tested in test_first_layout_post_does_not_bump_the_revision, once more about
+    half a second later).  A click that lands in between is lost, so the tests wait for the editor to post its measured
+    layout and for the stage to be quiet."""
+    poll(lambda: (fx.dir / ".livedeck" / "layout.json").exists(), what="the editor to post its measured layout")
+    time.sleep(0.2)                                     # the server's follow-up deck event
+    pg.wait_for_function("performance.now() - window.__lastRender > 250")
+
+
+def open_editor(pg, fx):
+    pg.goto(fx.base + "/")
+    pg.wait_for_selector("#stage .slide")
+    settle(pg, fx)
+    return pg
+
+
+def goto_slide(pg, sid: str) -> None:
+    pg.locator(f'.thumb[data-id="{sid}"]').click()
+    pg.wait_for_selector(f'#stage .slide[data-slide="{sid}"]')
+
+
+def el(pg, eid: str):
+    return pg.locator(f'#stage .el[data-el="{eid}"]')
+
+
+def stage_scale(pg) -> float:
+    """The stage's zoom k (the stage is 1280 x 720 CSS px, drawn at ``scale(k)``): one screen px is 0.75 / k pt."""
+    k = pg.evaluate("document.getElementById('stage').getBoundingClientRect().width / 1280")
+    transform = pg.evaluate("document.getElementById('stage').style.transform")
+    assert transform == f"scale({k})" or abs(float(re.search(r"scale\(([\d.]+)\)", transform).group(1)) - k) < 1e-3, transform
+    return k
+
+
+def start_editing(pg, eid: str) -> None:
+    """Double-click a text element until it is in edit mode (a rebuild of the stage can swallow a click)."""
+    def attempt():
+        el(pg, eid).locator(".txt").dblclick()
+        try:
+            pg.wait_for_selector(f'#stage .el.editing[data-el="{eid}"]', timeout=700)
+            return True
+        except PlaywrightError:
+            return False
+    poll(attempt, timeout=5, what=f"{eid} to enter edit mode", interval=0)
+
+
+def edit_title(pg, text: str) -> None:
+    start_editing(pg, "title")
+    pg.keyboard.press("ControlOrMeta+a")
+    pg.keyboard.type(text)
+    pg.keyboard.press("Enter")
+
+
+# ------------------------------------------------------------------------------------------------------- tests ---
+def test_editor_renders(page, fx):
+    page.goto(fx.base + "/")
+    page.wait_for_selector("#stage .slide")
+    expect(page.locator("#thumbs .thumb")).to_have_count(4)
+    assert page.locator("#thumbs .thumb").evaluate_all("els => els.map(e => e.dataset.id)") == SLIDE_IDS
+    slide = page.locator("#stage .slide")
+    expect(slide).to_have_attribute("data-slide", "title")
+    expect(slide).to_contain_text("Learning by watching")
+    expect(page.locator("#thumbs .thumb.active")).to_have_attribute("data-id", "title")
+    expect(page.locator("#deck-title")).to_have_text("Fixture deck")
+    # the figures are served and drawn: the hero image of the title slide has loaded
+    page.wait_for_function("(() => { const i = document.querySelector('#stage .slide img'); return i && i.complete && i.naturalWidth > 0; })()")
+
+
+def test_inline_edit_writes_yaml(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    assert fx.slide("fig")["title"] == TITLE
+    edit_title(page, NEW_TITLE)
+    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what=f"deck.yaml to hold the new title (now {fx.slide('fig').get('title')!r})")
+    # the rest of the slide is untouched
+    saved = fx.slide("fig")
+    assert saved["extras"][0]["text"] == EXTRA_TEXT and saved["takeaway"]["kind"] == "question" and saved["notes"].strip() == "Walk through the figure."
+    expect(page.locator("#toasts .toast").first).to_contain_text("title")
+    expect(page.locator("#toasts .toast").first).to_contain_text(NEW_TITLE)
+    expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(NEW_TITLE)
+    expect(el(page, "title")).to_contain_text(NEW_TITLE)
+    expect(page.locator("#undo")).to_be_enabled()
+
+
+def test_steps(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    takeaway = el(page, "takeaway")
+    expect(takeaway).to_have_attribute("data-step", "2")
+    expect(takeaway).to_have_class(re.compile(r"\boff\b"))
+    expect(page.locator("#step-label")).to_have_text("step 1 of 2")
+    page.evaluate("document.activeElement && document.activeElement.blur()")     # focus on the body
+    page.keyboard.press(".")
+    expect(page.locator("#step-label")).to_have_text("step 2 of 2")
+    expect(el(page, "takeaway")).not_to_have_class(re.compile(r"\boff\b"))
+    expect(page.locator("#stage .slide")).to_have_attribute("data-step", "2")
+    expect(page.locator("#step-dots .sd.on")).to_have_attribute("data-step", "2")
+    page.keyboard.press(",")                                                      # and back
+    expect(page.locator("#step-label")).to_have_text("step 1 of 2")
+    expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
+
+
+def test_drag_moves_extra(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    k = stage_scale(page)
+    rect = el(page, "bias").bounding_box()
+    cx, cy = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    page.mouse.move(cx + 60, cy + 40, steps=12)
+    page.mouse.up()
+    box = poll(lambda: (b := fx.slide("fig")["extras"][0]["box"]) != EXTRA_BOX and b, what="the extra's box in deck.yaml to change")
+    assert len(box) == 4 and box[2:] == EXTRA_BOX[2:], f"size must not change: {box}"
+    want_dx, want_dy = 60 * 0.75 / k, 40 * 0.75 / k              # screen px -> pt at this zoom
+    slack = 5 / max(k, 0.3) + 1.0                                # the editor snaps to guides within 5 px, and rounds to 0.5 pt
+    assert abs((box[0] - EXTRA_BOX[0]) - want_dx) <= slack, f"x moved by {box[0] - EXTRA_BOX[0]} pt, expected {want_dx:.1f} +- {slack:.1f} (scale {k:.3f})"
+    assert abs((box[1] - EXTRA_BOX[1]) - want_dy) <= slack, f"y moved by {box[1] - EXTRA_BOX[1]} pt, expected {want_dy:.1f} +- {slack:.1f} (scale {k:.3f})"
+    assert box[0] > EXTRA_BOX[0] + 20 and box[1] > EXTRA_BOX[1] + 10
+    # the page redraws the extra at its new place
+    poll(lambda: abs(float(el(page, "bias").evaluate("e => parseFloat(e.style.left)")) - box[0]) < 0.6, what="the extra to be redrawn at its new x")
+
+
+def test_demote_to_notes(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    el(page, "bias").click()
+    expect(page.locator("#sel-id")).to_have_text("bias")
+    page.keyboard.press("n")
+    poll(lambda: not any(e.get("id") == "bias" for e in fx.slide("fig").get("extras") or []), what="the extra to leave deck.yaml")
+    slide = fx.slide("fig")
+    assert EXTRA_TEXT in slide["notes"], slide["notes"]
+    assert slide["notes"].startswith("Walk through the figure."), "the existing notes stay"
+    expect(el(page, "bias")).to_have_count(0)
+    expect(page.locator("#notes")).to_have_value(re.compile(re.escape(EXTRA_TEXT)))
+
+
+def test_undo(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    edit_title(page, NEW_TITLE)
+    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="the edit to reach deck.yaml")
+    expect(page.locator("#undo")).to_be_enabled()
+    page.keyboard.press("ControlOrMeta+z")
+    poll(lambda: fx.slide("fig")["title"] == TITLE, what="Undo to restore the old title in deck.yaml")
+    assert fx.yaml.read_text(encoding="utf-8") == DECK_YAML, "undo restores the exact previous file text"
+    expect(el(page, "title")).to_contain_text(TITLE)
+    expect(page.locator("#redo")).to_be_enabled()
+    page.keyboard.press("ControlOrMeta+Shift+z")                  # and Redo
+    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="Redo to bring the new title back")
+
+
+def test_present_page(page, fx):
+    page.goto(fx.base + "/present")
+    page.wait_for_selector("#stage .slide")
+    slide = page.locator("#stage .slide")
+    expect(slide).to_have_attribute("data-slide", "title")
+    expect(slide).to_contain_text("Learning by watching")
+    seen = []
+    for expected in [("fig", "1"), ("fig", "2"), ("agenda_one", "1"), ("summary", "1")]:
+        page.keyboard.press("ArrowRight")
+        expect(slide).to_have_attribute("data-slide", expected[0])
+        expect(slide).to_have_attribute("data-step", expected[1])
+        seen.append(expected)
+    assert seen[1] == ("fig", "2"), "the fig slide builds its takeaway at step 2 before the next slide"
+    page.keyboard.press("ArrowLeft")
+    expect(slide).to_have_attribute("data-slide", "agenda_one")
+
+
+def test_print_pages(page, fx):
+    page.goto(fx.base + "/print?steps=all")
+    page.wait_for_selector('html[data-ready="1"]', state="attached")
+    resolved = fx.resolved()
+    visible = [s for s in resolved["slides"] if not s["hidden"]]
+    expected = sum(s["steps"] for s in visible)
+    assert expected > len(visible), "the fixture has a slide with a build, so steps and slides differ"
+    assert page.locator(".page").count() == expected
+    # one page per (slide, step): the slide ids come out in deck order, 'fig' twice
+    order = page.locator(".page .slide").evaluate_all("els => els.map(e => e.dataset.slide + ':' + e.dataset.step)")
+    assert order == ["title:1", "fig:1", "fig:2", "agenda_one:1", "summary:1"]
+    # the final-step print has one page per slide
+    page.goto(fx.base + "/print?steps=final")
+    page.wait_for_selector('html[data-ready="1"]', state="attached")
+    assert page.locator(".page").count() == len(visible)
+
+
+def test_snapshot_layout(page, fx):
+    page.goto(fx.base + "/snapshot")
+    page.wait_for_selector('pre#layout[data-ready="1"]', state="attached")
+    layout = json.loads(page.locator("pre#layout").text_content())
+    assert set(SLIDE_IDS) <= set(layout["slides"]), list(layout["slides"])
+    title = layout["slides"]["fig"]["elements"]["title"]
+    assert title["content_h"] > 0, title
+    assert title["lines"] >= 1, title
+    assert title["font_pt"] == 36 and title["box"] == [48, 20, 864, 88]
+    assert title["overflow"] is False
+    assert layout["slides"]["fig"]["steps"] == 2
+    # a figure reports the rectangle it is drawn in, inside its box
+    plot = layout["slides"]["fig"]["elements"]["plot"]
+    bx, by, bw, bh = plot["box"]
+    dx, dy, dw, dh = plot["drawn"]
+    assert dw > 0 and dh > 0 and bx - 0.01 <= dx and by - 0.01 <= dy and dx + dw <= bx + bw + 0.01 and dy + dh <= by + bh + 0.01
+    # three body lines flow inside their group
+    body = layout["slides"]["summary"]["elements"]
+    assert all(f"body.{k}" in body for k in range(3)) and body["body.0"]["content_h"] > 0
+
+
+def test_external_edit_shows_up(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    expect(el(page, "title")).to_contain_text(TITLE)
+    outside = "Rewritten by another editor while the page is open"
+    started = time.monotonic()
+    fx.yaml.write_text(DECK_YAML.replace(TITLE, outside), encoding="utf-8")
+    expect(el(page, "title")).to_contain_text(outside, timeout=4000)
+    assert time.monotonic() - started < 3, "the watcher and the event stream should show an outside edit within about 2 s"
+    expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(outside)
+    # the editor still works on the new text: its undo history does not resurrect the old file
+    assert fx.slide("fig")["title"] == outside
+
+
+def test_yaml_error_becomes_a_banner_and_clears(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    good = fx.yaml.read_text(encoding="utf-8")
+    fx.yaml.write_text(good.replace("title: " + TITLE, "title: [" + TITLE + ": {broken"), encoding="utf-8")
+    expect(page.locator("#banner")).to_be_visible(timeout=4000)
+    expect(page.locator("#banner")).to_contain_text("deck.yaml does not load")
+    expect(page.locator("#banner")).to_contain_text("line 17")
+    expect(page.locator("#status")).to_have_text("deck.yaml has an error")
+    expect(el(page, "title")).to_contain_text(TITLE)                 # the last good deck stays on screen
+    fx.yaml.write_text(good, encoding="utf-8")
+    expect(page.locator("#banner")).to_be_hidden(timeout=4000)
+    expect(page.locator("#status")).not_to_have_text("deck.yaml has an error")
+
+
+def test_present_follows_editor(page, fx):
+    """The projector window follows the editor's slide and step (BroadcastChannel inside one browser)."""
+    open_editor(page, fx)
+    present = page.context.new_page()
+    present.goto(fx.base + "/present")
+    present.wait_for_selector("#stage .slide")
+    slide = present.locator("#stage .slide")
+    expect(slide).to_have_attribute("data-slide", "title")
+    goto_slide(page, "fig")
+    expect(slide).to_have_attribute("data-slide", "fig")
+    expect(slide).to_have_attribute("data-step", "1")
+    page.keyboard.press(".")
+    expect(slide).to_have_attribute("data-step", "2")
+
+
+# --- regressions: each of these was a bug found while writing the tests above (all four fixed since) ---
+def test_tab_while_editing_does_not_wedge_the_editor(page, fx):
+    """Tab used to move the edit to the takeaway even while it is hidden at step 1; a hidden element cannot take focus,
+    so the editor kept "editing" and ignored every click, Escape and slide change until the page was reloaded."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    start_editing(page, "title")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Escape")
+    page.locator('.thumb[data-id="summary"]').click()
+    expect(page.locator("#stage .slide")).to_have_attribute("data-slide", "summary", timeout=2000)
+
+
+def test_shift_s_splits_body_into_steps(page, fx):
+    """The shortcut compared `e.key === "s"` together with shiftKey, but a real Shift+S arrives as key "S"."""
+    open_editor(page, fx)
+    goto_slide(page, "summary")
+    page.keyboard.press("Shift+S")
+    poll(lambda: [line.get("step") if isinstance(line, dict) else 1 for line in fx.slide("summary")["body"]] == [1, 2, 3], timeout=3, what="the body lines to get steps 1, 2, 3")
+
+
+def test_op_refused_while_deck_yaml_is_broken(fx):
+    """An op posted while deck.yaml did not parse was applied to the last good deck and overwrote the broken file."""
+    good = fx.yaml.read_text(encoding="utf-8")
+    broken = good.replace("title: " + TITLE, "title: [" + TITLE + ": {broken")
+    fx.yaml.write_text(broken, encoding="utf-8")
+    poll(lambda: http(fx, "/api/deck")[1]["error"], what="the server to notice the YAML error")
+    status, body = http(fx, "/api/op", {"op": "set_hidden", "slide": "fig", "hidden": True})
+    assert fx.yaml.read_text(encoding="utf-8") == broken, "the broken file must be left alone for its author to fix"
+    assert status == 409 and body["ok"] is False, (status, body)
+
+
+def test_first_layout_post_does_not_bump_the_revision(page, fx):
+    """The first measured layout always bumped the revision (the last pushed lint started as None), so every editor
+    rebuilt its stage about 0.6 s after load and could swallow a click or the start of a drag."""
+    rev = fx.bg.session.rev.rev
+    page.goto(fx.base + "/")
+    page.wait_for_selector("#stage .slide")
+    poll(lambda: (fx.dir / ".livedeck" / "layout.json").exists(), what="the editor to post its measured layout")
+    time.sleep(0.3)
+    assert fx.bg.session.rev.rev == rev, "the lint did not change, so the page should not be told to redraw"

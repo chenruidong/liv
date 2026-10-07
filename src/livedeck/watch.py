@@ -48,6 +48,7 @@ class Watcher:
         self.roots, self.on_change, self.interval = roots, on_change, interval
         self.last = fingerprint(self.roots())
         self.paused = False
+        self.stopped = False
 
     def resync(self) -> None:
         """Take the current state as the baseline (after the server itself wrote a file)."""
@@ -61,9 +62,14 @@ class Watcher:
             self.on_change(diff)
         return diff
 
+    def stop(self) -> None:
+        self.stopped = True
+
     def run(self) -> None:
-        while True:
+        while not self.stopped:
             time.sleep(self.interval)
+            if self.stopped:
+                return
             try:
                 self.poll()
             except Exception:                       # noqa: BLE001 - keep watching whatever happens

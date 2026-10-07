@@ -407,7 +407,9 @@ def _expect(actual, expected, what: str) -> None:
         if a.strip() == expected.strip():
             return
     elif isinstance(a, list) and isinstance(expected, list) and len(a) == len(expected):
-        if all(abs(float(x) - float(y)) < 0.51 for x, y in zip(a, expected)):
+        flat = lambda v: [x for item in v for x in (item if isinstance(item, (list, tuple)) else [item])]   # noqa: E731
+        fa, fe = flat(a), flat(expected)
+        if len(fa) == len(fe) and all(abs(float(x) - float(y)) < 0.51 for x, y in zip(fa, fe)):
             return
     elif a == expected:
         return
@@ -474,6 +476,24 @@ def op_set_box(deck, op):
     _expect(t.get_box(), op.get("expect"), f"{t.sid}/{t.eid} box")
     t.set_box(op.get("box"))
     return f"{_page(deck, t.sid)}: {t.eid} box -> {[int(round(float(v))) for v in op['box']]}"
+
+
+def op_set_points(deck, op):
+    """Move the endpoints of a line or arrow extra: ``from`` and ``to`` as [x, y]."""
+    t = Target(deck, str(op.get("at", "")))
+    hit = t.extra()
+    if hit is None or hit[0][hit[1]].get("type") not in ("line", "arrow"):
+        raise OpError(f"{t.sid}/{t.eid} is not a line or arrow")
+    item = hit[0][hit[1]]
+    if op.get("expect") is not None:
+        _expect([_plain(item.get("from")), _plain(item.get("to"))], op["expect"], f"{t.sid}/{t.eid} points")
+    for key in ("from", "to"):
+        if key in op:
+            pt = op[key]
+            if not (isinstance(pt, (list, tuple)) and len(pt) == 2):
+                raise OpError(f"{key} must be [x, y]")
+            item[key] = _flow(CommentedSeq([round(float(v), 2) for v in pt]))
+    return f"{_page(deck, t.sid)}: {t.eid} -> {_plain(item['from'])} to {_plain(item['to'])}"
 
 
 def op_reset_box(deck, op):
@@ -847,7 +867,7 @@ def op_split_steps(deck, op):
 
 
 OPS = {
-    "set_text": op_set_text, "set_box": op_set_box, "reset_box": op_reset_box, "set_style": op_set_style,
+    "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
     "set_figure": op_set_figure, "add_figure": op_add_figure, "add_element": op_add_element,
     "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,
