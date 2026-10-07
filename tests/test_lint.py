@@ -606,8 +606,8 @@ def test_example_talk_passes_the_communication_rules():
         assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES
 
 
-@pytest.mark.skipif(not (EXAMPLES / "initial_neural_analysis" / "deck.yaml").exists(),
-                    reason="examples/initial_neural_analysis is not checked out")
+@pytest.mark.skipif(not (EXAMPLES / "initial_neural_analysis" / "figures" / "session_units_depth.png").exists(),
+                    reason="the initial_neural_analysis figures are not linked in (they live in Dropbox, see its README)")
 def test_example_import_asks_for_a_takeaway_on_every_figure_slide():
     """The importer demotes every reading guide to notes and never invents a takeaway: the word budget passes and the
     lint asks for a takeaway on each figure slide."""

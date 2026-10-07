@@ -14,3 +14,6 @@ build/
 .DS_Store
 # thread store link (also in .git/info/exclude)
 .threads
+
+# unpublished example figures live in Dropbox (projects/presentation/figures/); the folder here is a local link
+examples/initial_neural_analysis/figures
