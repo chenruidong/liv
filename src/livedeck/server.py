@@ -434,6 +434,7 @@ class Background:
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         self.thread.start()
+        threading.Thread(target=self.session.watcher.run, daemon=True).start()     # file edits reach the pages here too
 
     def close(self) -> None:
         self.server.shutdown()

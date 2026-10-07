@@ -326,7 +326,8 @@ function startEdit(eid) {
   if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
   txt.spellcheck = true;
   node.classList.add("editing"); $("stage").classList.add("editing");
-  S.editing = { eid, node, txt, original: el.text, slide: slide.id };
+  // expect what is on screen (the DOM may already show a commit the server has not pushed back yet)
+  S.editing = { eid, node, txt, original: txt.textContent, slide: slide.id };
   txt.focus();
   const range = document.createRange(); range.selectNodeContents(txt); range.collapse(false);
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
