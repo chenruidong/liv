@@ -259,3 +259,17 @@ def test_cli_new_weekly(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "weekly template" in out and (tmp_path / "2026-10-15" / "deck.yaml").is_file()
     assert yamlio.plain(yamlio.load(tmp_path / "2026-10-15" / "deck.yaml"))["kind"] == "weekly"
+
+
+def test_a_figure_drawn_for_another_slot_is_flagged():
+    from livedeck.lint import _Slide, _rule_figure_fit, figure_printed_pt
+    th = theme.merge(theme.DEFAULTS, theme.WEEKLY)
+    fitted = {"id": "f", "kind": "image", "role": "figure", "natural": [1233, 1377, 200.0], "box": [508, 26, 444, 496],
+              "cache": {"id": "f", "min_font": 20}}
+    slide = {"id": "s", "template": "point", "elements": [fitted]}
+    assert _rule_figure_fit(_Slide(slide, th, th["budgets"], {})) == []
+    assert figure_printed_pt(fitted) == pytest.approx(20, abs=0.1)
+    halved = dict(fitted, box=[508, 26, 444, 245])                     # a second figure joined the slide
+    [found] = _rule_figure_fit(_Slide(dict(slide, elements=[halved]), th, th["budgets"], {}))
+    assert found["rule"] == "figure_fit" and found["value"] == pytest.approx(0.49, abs=0.01)
+    assert figure_printed_pt(halved) == pytest.approx(9.9, abs=0.1)    # and its text no longer prints at 20 pt

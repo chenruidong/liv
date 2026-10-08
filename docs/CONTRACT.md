@@ -150,7 +150,8 @@ docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the 
 A weekly deck (`kind: weekly`) runs `lint.WEEKLY_RULES` instead: overflow, min_pt (annotations: `annotation_floor`),
 title_lines, figure_text (a figure redrawn for its slot prints at its `cache.min_font`), too_many (2 figures),
 missing_source (a cached figure has one), stale_figure (the cached original changed), bullet_words, one_new_thing,
-first_build_text, figure_checklist.
+first_build_text, figure_fit (a figure drawn for its slot whose box changed since: `lint.fit_scale`, its physical size
+from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `"n/a"` passes).
 
 ## 6. CLI (`cli.py`, entry point `livedeck`)
 
@@ -235,23 +236,30 @@ A cached figure lives in `figures/<id>/` of its deck: `original.<ext>` (as found
 `code/`, `data/`, `analysis/`. The card: `id`, `added`, `source: {path (~ for home), sha256, bytes, mtime_ns, modified,
 size, dpi?, metadata?}`, `project`, `repo: {path, commit, branch, dirty, remote, figure_path}`, `python`, `leads: {code:
 [{file, line, text, ref?}], code_term, modules, readme: [{path, heading, mentions, commands}], missing_code, tables:
-[{path, bytes}], threads: [{id, mentions, latest, entry, term}]}`, then what the cache builder fills: `code: {entry:
+[{path, bytes}], scripts: [{path, names_figure, lines}], threads: [{id, mentions, latest, entry, term}]}`, then what
+the cache builder fills: `code: {entry:
 {file, function, line} | null, reimplemented?, files: [{path, from, lines}], command}`, `data: [{file, from, sha256,
 rule}]`, `context: {what, expect, found, caveats}`, `numbers: {name: {value, from}}`, `checklist: {axis_labels, legend,
 units}`, `threads`, and `check: {at, python, seconds, ok, pixels_changed, of, bbox, size, size_original, diff_png?,
-error?, versions}` (written by `cache check`), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`.
+error?, versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
+this python's), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`, `derived_from: {figure, folder,
+scripts}` (a plot added from another figure's `analysis/`).
 `settings.json` is `{name: {value, default?, min?, max?, step?, choices?, label?}}`; `fit_slot` (default false) and
 `font_pt` (20) are always there. `draw.py` is run as `PYTHON draw.py OUT [--set JSON] [--box W_IN H_IN]` in the folder
 (PYTHON = the card's `python`), with `MPLBACKEND=Agg` and `LIVEDECK_PAPER` (the slide's paper colour); it reads
-settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly.
+settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly. `livedeck py` runs a script
+through `runpy` from the folder (so `analysis/numbers.py` cannot shadow Python's `numbers` module) with `code/` on
+`PYTHONPATH`, `MPLBACKEND=Agg` and `LIVEDECK_FIG`.
 
 `add` (status `added`, `cached` for the same file again, `refreshed` when the file changed: original and figure
 replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied). The leads:
 the git repository holding the file, else the clone under `LIVEDECK_CODE` (default `~/code`, os.pathsep-separated)
 whose top-level link (e.g. `output -> <Dropbox>/projects/<p>/data/output`) holds it; `git grep -F` in its tree, then in
 every local and remote branch, for the file name, the stem, then shorter prefixes of the stem; `.py` files named like
-the stage folder (`output/<stage>/...`); READMEs from the file's folder up (at most 3) with lines naming it, command
-lines and the `.py` files they name (`missing_code`: those in no commit); data files beside it (provenance first);
+the stage folder (`output/<stage>/...`); `.py` scripts kept beside the outputs (the file's folder and the two above,
+those naming it first); READMEs from the file's folder up (at most 3) with lines naming it, command lines and the `.py`
+files they name (found next to the README: a script lead; else in no commit: `missing_code`); data files beside it
+(the figure's own first, then provenance files, then by the prefix they share with its name);
 threads of `<Dropbox>/projects/<p>/threads/` naming the file, else a long prefix of its stem, else its folder; the
 python of the repository's `environment.yml` conda env or `.venv`.
 
@@ -276,5 +284,6 @@ settings.json and returns what they were; `edit` names draw.py (or code/FILE).
 ```
 Classes: `off` = not shown at the current step, `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
 measurer), `selected`, `editing`; weekly: `bullet lvl-1|lvl-2` (a dot drawn by `::before`, sized by the CSS variables
-`--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). A text style may
+`--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). Numbers joined by
+a hyphen or an en dash (`09-15`, `0.30-0.31`) sit in `<span class="nb">` (no line break inside). A text style may
 carry `tracking` (em, CSS `letter-spacing`). The stage is 960 x 540 pt scaled by `transform: scale(k)` on `.stage`.

@@ -207,6 +207,7 @@ stale_figure and four rules of their own:
 | bullet_words | a bullet over 30 words (warning) | demote to notes |
 | one_new_thing | a build step adding more than one figure or more than one bullet (warning) | give it its own step |
 | first_build_text | a point slide's figure shown at step 1 beside bullets (info) | show it from step 2 |
+| figure_fit | a figure drawn for its slot whose box changed since, scaled by more than 8% (warning) | redraw it (`livedeck fig`) |
 | figure_checklist | figure.yaml's checklist says no axis labels, legend or units (warning) | redraw with them |
 
 ## Phases

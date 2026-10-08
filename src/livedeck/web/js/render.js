@@ -4,6 +4,8 @@ export const PAGE_W = 960, PAGE_H = 540;
 const PT = 0.75;                                       // CSS px -> pt (96 px = 72 pt)
 
 export const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// numbers joined by a hyphen or a dash (09-15, 0.30-0.31, 2-3 s) never break across lines (the text is unchanged)
+const keepNumbers = (html) => html.replace(/\d+(?:[.,]\d+)*(?:[-\u2013]\d+(?:[.,]\d+)*)+/g, (m) => `<span class="nb">${m}</span>`);
 export const fileUrl = (src) => "/files/" + String(src).split("/").map(encodeURIComponent).join("/");
 const pt = (v) => `${Math.round(v * 100) / 100}pt`;
 const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: "middle", cite: "middle", label: "bottom", byline: "middle", subtitle: "middle" };
@@ -96,7 +98,7 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   const valign = VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
   const dim = el.dim ? " dim" : "";
   const tag = el.tag ? ` tag-${esc(el.tag)}` : "";
-  const txt = `<div class="txt" style="${textStyle(el.style)}">${esc(el.text)}</div>`;
+  const txt = `<div class="txt" style="${textStyle(el.style)}">${keepNumbers(esc(el.text))}</div>`;
   if (el.role === "takeaway") {
     const mode = (theme && theme.takeaway_bar) === "full" ? " bar-full" : "";
     return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}">`

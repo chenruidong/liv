@@ -336,15 +336,7 @@ class Deck:
                 add("title", "title", text=title, box=layout.title_box(th), path=["title"])
             top, bottom = layout.content_band(th, has_title, take is not None)
             labels = any(f.get("label") for f in figs)
-            for k, (fig, (fbox, lbox)) in enumerate(zip(figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))):
-                fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
-                src = str(fig.get("src", ""))
-                add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src), version=_image_version(self.dir / src), crop=fig.get("crop"),
-                    step=int(fig.get("step") or 1), until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"),
-                    sha=fig.get("sha"), path=["figures", k], cache=card_info(self.dir, src))
-                if lbox is not None:
-                    add(f"label.{fid}", "label", text=_text(fig.get("label")), box=lbox, step=int(fig.get("step") or 1),
-                        until=fig.get("until"), path=["figures", k, "label"])
+            self._add_figures(add, figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))
             if take is not None:
                 add("takeaway", "takeaway", text=take["text"], box=layout.takeaway_box(th), tag=take.get("kind", "claim"),
                     step=int(take.get("step") or 1), until=take.get("until"), path=["takeaway"],
@@ -471,7 +463,12 @@ class Deck:
         if not lines and hint:
             add("hint", "hint", text=hint, box=[box[0], box[1], box[2], min(box[3], 200)], path=None, computed=True, hint=True)
         labels = any(f.get("label") for f in figs)
-        for k, (fig, (fbox, lbox)) in enumerate(zip(figs, layout.weekly_figure_boxes(th, len(figs), labels))):
+        self._add_figures(add, figs, layout.weekly_figure_boxes(th, len(figs), labels))
+
+    def _add_figures(self, add, figs: list[dict], boxes: list) -> None:
+        """The figures of a slide at their (figure box, label box or None), each with its file's size, version and
+        figure cache record, and its label."""
+        for k, (fig, (fbox, lbox)) in enumerate(zip(figs, boxes)):
             fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
             src = str(fig.get("src", ""))
             add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src),

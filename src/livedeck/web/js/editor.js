@@ -296,7 +296,7 @@ function renderSide() {
   $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc([s.source, s.recipe ? "recipe " + JSON.stringify(s.recipe) : ""].filter(Boolean).join(" · ") || "no source recorded")}</div>`).join("") : "";
   const badges = $("slide-badges");
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
-  const aud = slide.elements.filter(x => x.kind === "text" && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
+  const aud = slide.elements.filter(x => x.kind === "text" && !x.hint && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
   badges.innerHTML = `<span class="badge${aud > (budgets().words_error || 50) ? " error" : aud > (budgets().words_warn || 30) ? " warning" : ""}" title="words on the audience layer (warn above ${budgets().words_warn || 30}, error above ${budgets().words_error || 50})">${aud} words</span>`
     + (e ? `<span class="badge error">${e} error${e > 1 ? "s" : ""}</span>` : "") + (w ? `<span class="badge warning">${w} warning${w > 1 ? "s" : ""}</span>` : "");
 }

@@ -550,7 +550,7 @@ slides:
     point: decoding
     body:
       - What we did.
-      - {text: What it shows., step: 2}
+      - {text: 'What it shows: 0.30-0.31 on 09-15.', step: 2}
     figures:
       - {id: plot, src: figures/plot.png, step: 2}
 """
@@ -619,3 +619,4 @@ def test_weekly_print_has_no_guidance(wpage, wfx):
     assert wpage.locator(".page").count() == 4                      # last week, this week, the point's two steps
     assert wpage.locator(".el.hint").count() == 0
     assert wpage.locator('.el.bullet').count() >= 3
+    assert wpage.locator('.el .txt .nb').all_text_contents()[:2] == ["0.30-0.31", "09-15"]   # never broken across lines

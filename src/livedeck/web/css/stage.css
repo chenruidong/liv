@@ -35,6 +35,7 @@
 svg.el { overflow: visible; display: block; pointer-events: none; }
 svg.el line { pointer-events: stroke; }
 .el.dim .txt { color: var(--muted, #8a8a8a); }
+.el .txt .nb { white-space: nowrap; }
 /* weekly bullets: a dot in the indent, measured on the template (render.js sets the sizes), in the text's colour */
 .el.bullet > .txt { position: relative; padding-left: var(--indent, 1em); }
 .el.bullet > .txt::before { content: ""; position: absolute; left: var(--dot-left, 2pt); top: var(--dot-top, 8pt); width: var(--dot, 11pt); height: var(--dot, 11pt); border-radius: 50%; background: currentColor; }

@@ -76,7 +76,9 @@ def world(tmp_path, monkeypatch):
     (tables / "auc.csv").write_text("t,auc\n" + "".join(f"{t},{a}\n" for t, a in ROWS))
     (tables / "decoding_provenance.json").write_text(json.dumps({"seed": 0}))
     (stage / "README.md").write_text("# decode (draft): can the population tell the world?\n\n"
-                                     "    python -m pkg decode --all-sessions\n\nCode `pkg/decoding.py`, `pkg/missing_mod.py`.\n")
+                                     "    python -m pkg decode --all-sessions\n\nCode `pkg/decoding.py`, `pkg/missing_mod.py`, "
+                                     "`audit_auc.py`.\n")
+    (stage / "audit_auc.py").write_text("# kept with the outputs, in no commit\nOUT = 'auc_curve_sub-1.png'\n")
     entries = project / "threads" / "2026-10-01-imac-decoding-auc" / "entries"
     entries.mkdir(parents=True)
     (entries / "20261001T120000Z-imac-claude-code-log.md").write_text("- Drew auc_curve_sub-1.png from tables/auc.csv.\n")
@@ -141,6 +143,7 @@ def test_add_copies_the_figure_and_finds_the_leads(world):
     assert leads["modules"] == ["pkg/decoding.py"]
     assert leads["readme"][0]["commands"] == ["python -m pkg decode --all-sessions"]
     assert leads["missing_code"] == ["pkg/missing_mod.py"]
+    assert leads["scripts"][0]["path"].endswith("decoding/audit_auc.py") and leads["scripts"][0]["names_figure"] is True
     assert Path(leads["tables"][0]["path"]).name == "decoding_provenance.json"       # provenance first
     assert leads["threads"][0]["id"] == "2026-10-01-imac-decoding-auc"
     again = cache.add(world["deck"], [world["figure"]])[0]
@@ -204,6 +207,12 @@ def test_run_python_in_the_figure_folder(world, capfd):
     runs = [json.loads(line) for line in (folder / "analysis" / "RUNS.jsonl").read_text().splitlines()]
     assert runs[-1]["script"] == "analysis/peak-auc.py" and runs[-1]["exit"] == 0
     assert cache.run_python(world["deck"], r["id"], code="import sys; sys.exit(3)") == 3
+    script = world["tmp"] / "numbers.py"                 # named like Python's own numbers module, which numpy imports
+    script.write_text("import fractions, sys\nprint('runs', fractions.Fraction(1, 3), sys.argv[1:])\n")
+    capfd.readouterr()
+    assert cache.run_python(world["deck"], r["id"], script=str(script), args=["--x", "1"]) == 0
+    assert capfd.readouterr().out.strip() == "runs 1/3 ['--x', '1']"
+    assert (folder / "analysis" / "numbers.py").exists() and (folder / "analysis" / "numbers.out.txt").exists()
 
 
 # ------------------------------------------------------------------------------------ weeks, staleness ---
@@ -247,3 +256,33 @@ def test_callout_highlights_part_of_a_figure(world, capsys):
     note = el["auc-callout-note"]
     assert note["role"] == "annotation" and note["text"] == "the late epoch" and note["step"] == 3
     assert slide["steps"] == 3
+
+
+def test_a_plot_made_in_the_chat_is_derived_from_its_figure(world):
+    [r] = cache.add(world["deck"], [world["figure"]])
+    folder = build(world, r["id"])
+    code = "from PIL import Image; Image.new('RGB', (120, 80), 'navy').save('analysis/peak.png')"
+    assert cache.run_python(world["deck"], r["id"], code=code, save="peak plot") == 0
+    [new] = cache.add(world["deck"], [folder / "analysis" / "peak.png"])
+    assert new["status"] == "added" and new["id"] == "peak"
+    card = cache.read_card(world["deck"] / new["dir"])
+    assert card["derived_from"]["figure"] == r["id"] and card["derived_from"]["scripts"] == ["peak-plot.py"]
+    assert card["python"] == sys.executable and not card.get("leads")
+
+
+def test_cli_add_cache_and_py(world, capsys):
+    cli.main(["add", str(world["deck"]), str(world["figure"]), "--json"])
+    [r] = json.loads(capsys.readouterr().out)
+    assert r["status"] == "added" and r["leads"]["code"][0]["file"] == "pkg/decoding.py"
+    cli.main(["add", str(world["deck"]), str(world["figure"])])
+    assert capsys.readouterr().out.startswith("cached")
+    build(world, r["id"])
+    with pytest.raises(SystemExit) as done:
+        cli.main(["cache", "check", str(world["deck"]), r["id"]])
+    assert done.value.code == 0 and "redraws the original exactly" in capsys.readouterr().out
+    cli.main(["cache", "list", str(world["deck"])])
+    listing = capsys.readouterr().out
+    assert r["id"] in listing and "ok" in listing and "1 cached figure(s)" in listing
+    with pytest.raises(SystemExit) as done:
+        cli.main(["py", str(world["deck"]), r["id"], "-c", "print(open('data/auc.csv').read().count(chr(10)))"])
+    assert done.value.code == 0 and capsys.readouterr().out.strip() == "4"

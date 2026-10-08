@@ -226,7 +226,10 @@ def cmd_outline(a):
     rows = []
     for s in resolved["slides"]:
         els = {e["id"]: e for e in s["elements"]}
-        rows.append({"n": s["number"], "id": s["id"], "template": s["template"], "steps": s["steps"], "title": s["title"],
+        title = s["title"]
+        if els.get("subtitle") and els["subtitle"].get("text") and s["template"] in ("overview", "point", "summary"):
+            title = f"{title} / {els['subtitle']['text']}"
+        rows.append({"n": s["number"], "id": s["id"], "template": s["template"], "steps": s["steps"], "title": title,
                      "takeaway": els.get("takeaway", {}).get("text", ""), "hidden": s["hidden"],
                      "lint": [f["rule"] for f in findings if f["slide"] == s["id"]]})
     if a.json:
@@ -476,7 +479,8 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
     print(f"  replaced {kind} (livedeck fig {here}{r['page'] or r['slide']} --undo puts it back)")
     if r.get("code"):
         c = r["code"]
-        print(f"  code: {_rel(deck, c.get('file'))}:{c.get('line', '?')}  {' '.join(str(c.get('code', '')).split())[:160]}")
+        at = f":{c['line']}" if c.get("line") else ""
+        print(f"  code: {_rel(deck, c.get('file'))}{at}  {' '.join(str(c.get('code', '')).split())[:160]}")
     if r.get("recipe") or r.get("kept_in") != "code":
         print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
 
@@ -584,6 +588,9 @@ def _print_added(r: dict, deck_dir: str) -> None:
         print(f"  {head} {hit['file']}:{hit['line']}{on}  {hit['text'][:110]}")
     if not code and r.get("repo"):
         print("  code       nothing in the clone names it (all branches searched)")
+    for s in (leads.get("scripts") or [])[:3]:
+        mark = f" (names it: lines {', '.join(map(str, s['lines']))})" if s.get("names_figure") else ""
+        print(f"  script     {s['path']}{mark}")
     if leads.get("missing_code"):
         print(f"  missing    named by a README but in no commit here: {', '.join(leads['missing_code'][:4])} (another machine or an unpushed branch?)")
     if len(code) > 4:
@@ -644,6 +651,8 @@ def cmd_cache(a):
             else:
                 print(f"{r['id']}: {r.get('pixels_changed')} of {r.get('of')} px differ (sizes {r.get('size')} vs {r.get('size_original')}, "
                       f"inside {r.get('bbox')}); old | new: {r.get('diff_png')}")
+            if r.get("note"):
+                print(f"  note: {r['note']}")
             sys.exit(0 if r.get("ok") else 1)
         if a.action == "show":
             folder = cache.resolve(Path(deck_dir), key, a.which)

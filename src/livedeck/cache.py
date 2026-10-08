@@ -99,10 +99,10 @@ def resolve(deck_dir: Path, key: str, figure: str | None = None) -> Path:
     if (direct / CARD).is_file():
         return direct
     as_path = Path(os.path.expanduser(key))
-    for candidate in (as_path if as_path.is_absolute() else deck_dir / as_path,):
-        probe = candidate if candidate.is_dir() else candidate.parent
-        if (probe / CARD).is_file():
-            return probe
+    candidate = as_path if as_path.is_absolute() else deck_dir / as_path
+    probe = candidate if candidate.is_dir() else candidate.parent
+    if probe != deck_dir and (probe / CARD).is_file():
+        return probe
     from . import figs
     from .model import Deck
     try:
@@ -220,6 +220,18 @@ def _add_one(deck_dir: Path, path: Path, wanted: str | None, leads: bool) -> dic
     folder.mkdir()
     _copy_images(path, folder)
     card = {"id": fid, "added": _now(), "source": _source(path, sha)}
+    parent = path.parent.parent
+    if path.parent.name == "analysis" and (parent / CARD).is_file():
+        # a plot made in the chat from another cached figure's data (livedeck py): its code is that folder's script
+        try:
+            other_card = read_card(parent)
+        except CacheError:
+            other_card = {}
+        scripts = sorted(p.name for p in path.parent.glob("*.py"))
+        card["derived_from"] = {"figure": parent.name, "folder": _home(parent.resolve()), "scripts": scripts}
+        if other_card.get("python"):
+            card["python"] = other_card["python"]
+        leads = False
     if leads:
         card.update(collect_leads(path))
     card.update({"code": None, "data": None, "context": None, "numbers": None, "checklist": None, "check": None})
@@ -332,13 +344,24 @@ def collect_leads(path: Path) -> dict:
         if py:
             out["python"] = _home(py)
     readmes = _readmes(real, hit[0] if hit else None, project_root)
+    scripts = _scripts_beside(real, project_root)
     if readmes:
         leads["readme"] = readmes
-        if hit is not None:
-            named = sorted({f for r in readmes for f in r.pop("code_files", [])})
-            missing = [f for f in named if not (hit[0] / f).exists() and not _git(hit[0], "log", "--all", "-1", "--format=%h", "--", f)]
-            if missing:
-                leads["missing_code"] = missing      # named by a README, in no commit of this clone: another machine?
+        named = {}
+        for r in readmes:
+            for f in r.pop("code_files", []):
+                named.setdefault(f, Path(os.path.expanduser(r["path"])).parent)
+        missing = []
+        for f, folder in sorted(named.items()):
+            beside = folder / f
+            if beside.is_file():                      # a script kept with the outputs, often in no commit
+                scripts.setdefault(str(beside), _script_lead(beside, real))
+            elif hit is None or not ((hit[0] / f).exists() or _git(hit[0], "log", "--all", "-1", "--format=%h", "--", f)):
+                missing.append(f)
+        if missing:
+            leads["missing_code"] = missing          # named by a README, nowhere here: another machine?
+    if scripts:
+        leads["scripts"] = sorted(scripts.values(), key=lambda s: (not s["names_figure"], s["path"]))[:12]
     tables = _tables(real)
     if tables:
         leads["tables"] = tables
@@ -511,6 +534,32 @@ def _readmes(real: Path, repo: Path | None, project_root: Path | None) -> list[d
     return out
 
 
+def _script_lead(path: Path, real: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    lines = [n for n, line in enumerate(text.splitlines(), 1) if any(t in line for t in _terms(real)[:4])]
+    return {"path": _home(path), "names_figure": bool(lines), "lines": lines[:5]}
+
+
+def _scripts_beside(real: Path, project_root: Path | None) -> dict:
+    """Python scripts kept next to the outputs (the figure's folder and the two above it, not past the project):
+    an analysis run from the output folder is often in no repository.  Those naming the figure first."""
+    out: dict = {}
+    folder = real.parent
+    for _ in range(3):
+        try:
+            for p in sorted(folder.glob("*.py")):
+                out[str(p)] = _script_lead(p, real)
+        except OSError:
+            pass
+        if folder.parent == folder or (project_root is not None and folder == project_root):
+            break
+        folder = folder.parent
+    return out
+
+
 def _tables(real: Path) -> list[dict]:
     """Data files beside the figure: its folder, its parent, and their tables/ data/ summary/ subfolders."""
     candidates, seen = [], set()
@@ -528,8 +577,11 @@ def _tables(real: Path) -> list[dict]:
     stem = real.stem.lower()
 
     def rank(p: Path):
+        """The figure's own tables first (their name starts with its stem), then provenance files, then by how long a
+        prefix they share with the stem (the same stage's other figures share less)."""
         name = p.name.lower()
-        return (0 if "provenance" in name else 1 if any(t and t in name for t in stem.split("_")[:2]) else 2, name)
+        shared = len(os.path.commonprefix([name, stem]))
+        return (0 if name.startswith(stem) else 1 if "provenance" in name else 2, -shared, name)
 
     return [{"path": _home(p), "bytes": p.stat().st_size} for p in sorted(candidates, key=rank)[:30]]
 
@@ -624,6 +676,11 @@ def check(deck_dir: Path, key: str, figure: str | None = None) -> dict:
     versions = _versions(python_of(folder))
     if versions:
         record["versions"] = versions
+    software = str(((read_card(folder).get("source") or {}).get("metadata") or {}).get("Software") or "")
+    drawn = re.search(r"Matplotlib version\s*([\d.]+)", software)
+    if drawn and versions and versions.get("matplotlib") and drawn.group(1) != versions["matplotlib"]:
+        record["note"] = (f"the original was drawn with matplotlib {drawn.group(1)}, this python has {versions['matplotlib']}: "
+                          "text is placed and antialiased differently, so text pixels differ even when the code is the same")
     update_card(folder, check=record)
     return dict(record, id=folder.name)
 
@@ -681,9 +738,9 @@ def run_python(deck_dir: Path, key: str, code: str | None = None, script: str | 
     if code is not None and save:
         name = slug(save, 40)
         (analysis / f"{name}.py").write_text(code.rstrip() + "\n", encoding="utf-8")
-        cmd = [py, str(analysis / f"{name}.py")]
+        target = analysis / f"{name}.py"
     elif code is not None:
-        cmd = [py, "-c", code]
+        target = None
     elif script:
         src = Path(os.path.expanduser(script))
         src = src if src.is_absolute() else Path.cwd() / src
@@ -692,10 +749,16 @@ def run_python(deck_dir: Path, key: str, code: str | None = None, script: str | 
         if analysis.resolve() not in src.resolve().parents:
             shutil.copy2(src, analysis / src.name)
         name = Path(src.name).stem
-        cmd = [py, str(analysis / src.name)]
+        target = analysis / src.name
     else:
         raise CacheError("give the code (-c) or a script")
-    cmd += [str(a) for a in args or []]
+    if target is None:
+        cmd = [py, "-c", code, *[str(a) for a in args or []]]
+    else:
+        # through runpy, so the script's own folder is not first on sys.path: analysis/numbers.py must not shadow
+        # Python's numbers module (numpy imports it); the folder itself (code/, data/) is the working directory
+        rel = os.path.relpath(target, folder)
+        cmd = [py, "-c", RUN_SCRIPT, rel, *[str(a) for a in args or []]]
     env = {**os.environ, "MPLBACKEND": "Agg", "PYTHONDONTWRITEBYTECODE": "1", "LIVEDECK_FIG": str(folder),
            "PYTHONPATH": os.pathsep.join([str(folder / "code"), *([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])])}
     started = time.time()
@@ -709,6 +772,9 @@ def run_python(deck_dir: Path, key: str, code: str | None = None, script: str | 
                              "args": [str(a) for a in args or []], "exit": run.returncode, "seconds": round(time.time() - started, 2)},
                             ensure_ascii=False) + "\n")
     return run.returncode
+
+
+RUN_SCRIPT = "import runpy, sys; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
 
 
 # --------------------------------------------------------------------------------------- the built-in provider ---
@@ -812,7 +878,7 @@ CARD_HEADER = """\
 #   code:      {entry: {file, function, line}, files: [{path: code/x.py, from: repo file, lines: a-b}], command: ...}
 #   data:      [{file: data/x.csv, from: path, sha256: ..., rule: copied | extracted: how}]
 #   context:   {what: what was done, expect: what was expected, found: what it shows, caveats: ...}
-#   numbers:   {name: {value: ..., from: analysis/numbers.py}}       the numbers the bullets quote
+#   numbers:   {name: {value: ..., from: analysis/slide_numbers.py}} the numbers the bullets quote
 #   checklist: {axis_labels: true, legend: true, units: true}         (the template: label your axes, add the legend)
 """
 
@@ -840,6 +906,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
+sys.dont_write_bytecode = True                  # no __pycache__ in the cache folder (it lives in Dropbox)
 sys.path.insert(0, str(HERE / "code"))
 
 

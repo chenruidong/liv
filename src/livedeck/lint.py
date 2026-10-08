@@ -33,7 +33,7 @@ Finding = dict[str, Any]
 RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "figure_text",
          "figure_area", "too_many", "missing_source", "stale_figure")
 WEEKLY_RULES = ("overflow", "min_pt", "title_lines", "figure_text", "too_many", "missing_source", "stale_figure",
-                "bullet_words", "one_new_thing", "first_build_text", "figure_checklist")
+                "bullet_words", "one_new_thing", "first_build_text", "figure_fit", "figure_checklist")
 LEVELS = ("error", "warning", "info")
 
 #: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
@@ -112,8 +112,9 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
     stated = None
     cache = element.get("cache") if isinstance(element.get("cache"), dict) else {}
     if _number(cache.get("min_font")):
-        # redrawn for its slot by the figure cache: drawn at the box's size with this text size, so it prints at it
-        return float(cache["min_font"])
+        # redrawn for a slot by the figure cache, with this text size: it prints at it times the scale the box
+        # draws it at (1 while the box is the slot it was drawn for)
+        return float(cache["min_font"]) * (fit_scale(element) or 1.0)
     if isinstance(recipe, dict):
         min_font = _number(recipe.get("min_font"))
         if min_font and min_font > 0:
@@ -128,6 +129,20 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
     width_px *= _crop_fraction(element.get("crop"))
     width_in = width_px / dpi
     return text_pt * float(box[2]) / (width_in * POINTS_PER_INCH)
+
+
+def fit_scale(element: dict) -> float | None:
+    """How much an image is scaled to fit its box (object-fit: contain, after its crop), from its physical size (pixels
+    over its dpi); None without a dpi or a box."""
+    natural, box = element.get("natural"), element.get("box")
+    if not natural or not box or len(natural) < 3 or not _number(natural[2]) or not natural[2]:
+        return None
+    crop = element.get("crop") if isinstance(element.get("crop"), (list, tuple)) and len(element["crop"]) == 4 else [0, 0, 1, 1]
+    w_pt = float(natural[0]) * (crop[2] - crop[0]) / float(natural[2]) * POINTS_PER_INCH
+    h_pt = float(natural[1]) * (crop[3] - crop[1]) / float(natural[2]) * POINTS_PER_INCH
+    if w_pt <= 0 or h_pt <= 0:
+        return None
+    return min(float(box[2]) / w_pt, float(box[3]) / h_pt)
 
 
 # ====================================================================================================== context ===
@@ -427,6 +442,22 @@ def _rule_first_build_text(s: _Slide) -> list[Finding]:
     return out
 
 
+def _rule_figure_fit(s: _Slide) -> list[Finding]:
+    """A figure the cache drew for its slot (`fit_slot`) whose box has changed since (a second figure joined the
+    slide, a pinned box): it is scaled to fit, so its text no longer prints at the size it was drawn for."""
+    out: list[Finding] = []
+    for f in s.figures():
+        cache = f.get("cache") if isinstance(f.get("cache"), dict) else {}
+        scale = fit_scale(f) if cache.get("min_font") else None
+        if scale is None or abs(scale - 1) <= 0.08:
+            continue
+        box = f.get("box") or [0, 0, 0, 0]
+        message = (f"drawn for another slot (it is scaled by {scale:.2f} to fit its {box[2] / 72:.2f} x {box[3] / 72:.2f} in box): "
+                   f"redraw it for this one, `livedeck fig . {s.id} --figure {f.get('id')}`")
+        out.append(s.finding("figure_fit", "warning", round(scale, 2), message, el=str(f.get("id"))))
+    return out
+
+
 def _rule_figure_checklist(s: _Slide) -> list[Finding]:
     """What the figure cache's ``checklist`` (figure.yaml) says a cached figure lacks: axis labels, a legend, units."""
     out: list[Finding] = []
@@ -444,7 +475,8 @@ def _rule_figure_checklist(s: _Slide) -> list[Finding]:
 _RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim,
           _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure)
 _WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _rule_too_many, _rule_missing_source,
-           _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_checklist)
+           _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_fit,
+           _rule_figure_checklist)
 
 
 # ====================================================================================================== helpers ===

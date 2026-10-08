@@ -50,7 +50,9 @@ Do these in order, without asking, then report in 3 to 6 lines:
   3. + the next figure, or a callout (a highlight box and/or a short text) with its bullet.
   What is there stays put: later steps add, they do not change earlier text. At most two figures per slide; a
   third result is the next point slide.
-- **Bullets are sentences** (at most ~25 words). Every number in a bullet comes from `numbers` in figure.yaml
+- **Bullets are sentences** of about 20 words: beside a figure the column holds three of them (one per build), so
+  the method's details (units, bins, folds, null draws) go in the notes. Write ranges as "0.23 to 0.33" or with a
+  hyphen (livedeck keeps hyphenated numbers on one line). Every number in a bullet comes from `numbers` in figure.yaml
   (computed from the cached data) or is read off the figure; never round off or invent one. The expectation comes
   from figure.yaml `context.expect` (the thread's plan or the README); when nobody wrote one down, put the question
   in the notes and ask the user in your report instead of guessing.
@@ -124,7 +126,8 @@ code/  data/  analysis/
 - **Quick analyses in the chat** ("what is the median AUC in ACC?"): `./ld py . ID -c "import pandas as pd;
   print(pd.read_csv('data/auc.csv').query('area == \"ACC\"').auc.median())"`; add `--save NAME` to keep it in
   `analysis/` with its output (every run is logged in `analysis/RUNS.jsonl`). A new plot made that way becomes a
-  figure like any other: save it as a PNG and `./ld add . analysis/NAME.png`.
+  figure like any other: have the script save it as `analysis/NAME.png`, then `./ld add . figures/ID/analysis/NAME.png`
+  (its card records `derived_from`: that figure, its scripts and python).
 - The original changed upstream (lint `stale_figure`): `./ld add . <its path>` refreshes it; rebuild its data.
 
 ## The brief for a cache subagent (fill in DECK, ID; one per figure, all in one message)
@@ -148,12 +151,13 @@ code/  data/  analysis/
 >    under ~200 MB (for analyses in the chat). If it reads a big source (an NWB, a large cache), extract only what
 >    the plot uses with the repo's own loading code and FOLDER's python. Record `data: [{file, from, sha256, rule}]`.
 > 4. Fill `draw()` in FOLDER/draw.py: call the copied code on FOLDER/data with the settings, and save as the
->    original was saved (size, dpi, bbox, colours) so that the defaults redraw it exactly. Add the figure's real
->    knobs to settings.json (line widths, colours, bins, limits; with value, default, and min/max/step or choices
->    and a label). Keep `fit_slot` and `font_pt`: under `fit_slot`, draw at `figsize(s, box, …)` inside
+>    original was saved (size, dpi, bbox, colours) so that the defaults redraw it exactly. Add the three to six knobs a
+>    slide is likely to need (line widths, colours, limits, the panel; with value, default, and min/max/step or
+>    choices and a label), not every parameter. Keep `fit_slot` and `font_pt`: under `fit_slot`, draw at `figsize(s, box, …)` inside
 >    `slide_style(s, box)` (the presentation style) and save at 200 dpi with a transparent background.
-> 5. Run `DECK/ld cache check DECK ID` until it reports ok. If this machine cannot match exactly (fonts, versions),
->    get the difference down to text antialiasing and say why in `context.caveats`.
+> 5. Run `DECK/ld cache check DECK ID` until it reports ok. When it notes that the original was drawn with another
+>    matplotlib (the PNG records it), an exact match is impossible here: stop as soon as its diff image (old | new)
+>    shows only text differing, and say so in `context.caveats`; do not fit layouts pixel by pixel.
 > 6. A slide shows one or two panels, not a grid of six: when the figure has several panels, add a `panel` setting
 >    (choices: the panel names, default `all` = the original) that draws one panel alone; under `fit_slot` draw the
 >    panel that carries the result. Then `DECK/ld fig DECK ID --set fit_slot=true --dry` (once the figure is on a
@@ -162,9 +166,9 @@ code/  data/  analysis/
 > 7. Fill `context: {what, expect, found, caveats}` (what was done in one or two sentences; what was expected, from
 >    the thread's plan or decisions or the README, else "not recorded"; what the figure shows; caveats),
 >    `numbers` (the 4 to 8 numbers a bullet would quote, each computed from FOLDER/data by
->    analysis/numbers.py run with `DECK/ld py DECK ID --script …`, as {value, from}), `checklist: {axis_labels,
->    legend, units}` (true/false, by looking at the image) and `threads` (the thread ids you used).
+>    analysis/slide_numbers.py run with `DECK/ld py DECK ID --script …`, as {value, from}), `checklist: {axis_labels,
+>    legend, units}` (true/false by looking at the image; "n/a" for an axis that has no unit, like PC scores) and `threads` (the thread ids you used).
 > 8. Reply in at most 12 lines: ID; code entry; data (files, MB); check result; what / expect / found, one line each;
 >    the three most useful numbers; what you could not do. Aim for under 10 minutes: if the code cannot be found or
 >    reproducing it would take much longer, stop, keep the leads, and say what is missing (the figure still works on
->    the slide as an image).
+>    the slide as an image). `leads.scripts` (scripts kept beside the outputs) and `leads.code` are where to start.
