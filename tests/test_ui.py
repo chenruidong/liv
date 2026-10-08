@@ -530,3 +530,92 @@ def test_add_takeaway_from_the_slide_menu(page, fx):
     page.keyboard.press("Enter")
     poll(lambda: fx.slide("fig").get("takeaway") == "Evidence is weighed, not counted", what="the typed takeaway on disk")
     expect(button).to_be_disabled()
+
+
+# ------------------------------------------------------------------------------------------------- weekly deck ---
+WEEKLY_YAML = """livedeck: 1
+kind: weekly
+meta: {title: Weekly fixture}
+sections:
+  - id: neural
+    title: Neural analysis
+    points:
+      - {id: decoding, label: World decoding, text: The population tells the worlds apart.}
+slides:
+  - {id: last-week, template: last-week}
+  - {id: this-week, template: this-week}
+  - id: neural-decoding
+    template: point
+    section: neural
+    point: decoding
+    body:
+      - What we did.
+      - {text: What it shows., step: 2}
+    figures:
+      - {id: plot, src: figures/plot.png, step: 2}
+"""
+
+
+@pytest.fixture
+def wfx(tmp_path: Path):
+    from PIL import Image, ImageDraw
+    deck_dir = tmp_path / "weekly"
+    (deck_dir / "figures").mkdir(parents=True)
+    im = Image.new("RGB", (900, 500), "white")
+    ImageDraw.Draw(im).line([60, 440, 840, 80], fill="black", width=8)
+    im.save(deck_dir / "figures" / "plot.png", dpi=(200, 200))
+    (deck_dir / "deck.yaml").write_text(WEEKLY_YAML, encoding="utf-8")
+    fixture = Fixture(deck_dir)
+    yield fixture
+    fixture.close()
+
+
+@pytest.fixture
+def wpage(chromium, wfx):
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    context.set_default_timeout(5000)
+    problems: list[str] = []
+    context.on("weberror", lambda web_error: problems.append(f"uncaught JS error: {web_error.error}"))
+    context.on("response", lambda r: problems.append(f"HTTP {r.status} for {r.url}") if r.status >= 400 and not r.url.endswith("/favicon.ico") else None)
+    context.add_init_script(STAGE_WATCH)
+    pg = context.new_page()
+    yield pg
+    pg.wait_for_timeout(100)
+    context.close()
+    assert not problems, "\n".join(problems)
+
+
+def test_weekly_deck_in_the_editor(wpage, wfx):
+    open_editor(wpage, wfx)
+    assert wpage.evaluate("getComputedStyle(document.querySelector('#stage .slide')).backgroundColor") == "rgb(213, 213, 213)"
+    expect(el(wpage, "hint")).to_be_visible()                       # the template's guidance, in the editor only
+    assert "point" in wpage.locator("#template option").all_inner_texts()
+    assert wpage.locator('#slide-head [data-act="insert-takeaway"]').is_hidden()
+    wpage.locator('#slide-head [data-act="insert-bullet"]').click()
+    wpage.wait_for_selector('#stage .el.editing[data-el="body.0"]')
+    wpage.keyboard.press("ControlOrMeta+a")
+    wpage.keyboard.type("Discussed the decoder")
+    wpage.keyboard.press("Enter")
+    poll(lambda: wfx.slide("last-week").get("body") == ["Discussed the decoder"], what="the bullet in deck.yaml")
+    wpage.wait_for_selector('#stage .el.bullet[data-el="body.0"]')
+    expect(el(wpage, "hint")).to_have_count(0)
+    goto_slide(wpage, "this-week")
+    expect(el(wpage, "items.neural.decoding")).to_have_text("World decoding")
+    goto_slide(wpage, "neural-decoding")
+    settle(wpage, wfx)
+    start_editing(wpage, "subtitle")
+    wpage.keyboard.press("ControlOrMeta+a")
+    wpage.keyboard.type("Decoding the world")
+    wpage.keyboard.press("Enter")
+    poll(lambda: wfx.doc()["sections"][0]["points"][0]["label"] == "Decoding the world", what="the point renamed in sections")
+    wpage.locator("#add-slide").click()                              # a weekly deck grows by points of this section
+    poll(lambda: [p["id"] for p in wfx.doc()["sections"][0]["points"]] == ["decoding", "new-point"], what="a new point")
+    assert [s["id"] for s in wfx.doc()["slides"]][-1] == "neural-new-point"
+
+
+def test_weekly_print_has_no_guidance(wpage, wfx):
+    wpage.goto(wfx.base + "/print?steps=all")
+    wpage.wait_for_function("document.documentElement.dataset.ready === '1'")
+    assert wpage.locator(".page").count() == 4                      # last week, this week, the point's two steps
+    assert wpage.locator(".el.hint").count() == 0
+    assert wpage.locator('.el.bullet').count() >= 3

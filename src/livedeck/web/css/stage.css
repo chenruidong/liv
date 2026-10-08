@@ -35,3 +35,8 @@
 svg.el { overflow: visible; display: block; pointer-events: none; }
 svg.el line { pointer-events: stroke; }
 .el.dim .txt { color: var(--muted, #8a8a8a); }
+/* weekly bullets: a dot in the indent, measured on the template (render.js sets the sizes), in the text's colour */
+.el.bullet > .txt { position: relative; padding-left: var(--indent, 1em); }
+.el.bullet > .txt::before { content: ""; position: absolute; left: var(--dot-left, 2pt); top: var(--dot-top, 8pt); width: var(--dot, 11pt); height: var(--dot, 11pt); border-radius: 50%; background: currentColor; }
+/* the template's guidance on an empty weekly slide (editor only) */
+.el.hint { border: 1.5pt dashed rgba(0, 0, 0, 0.22); border-radius: 4pt; padding: 8pt 12pt; pointer-events: none; }

@@ -3,8 +3,10 @@
 livedeck is a browser editor that turns figures into a presentation. A deck is a folder with `deck.yaml`; the
 server edits it through ops, the browser renders it, headless Chrome prints the PDF. The user (Ruidong Chen,
 neuroscientist) edits decks with Claude Code. This file is about changing livedeck itself. The guide for Claude Code
-editing a *deck* is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck as `CLAUDE.md`. Do not
-duplicate it here. User-facing overview: `README.md`; decisions: `docs/DESIGN.md`.
+editing a *deck* is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck as `CLAUDE.md`. Weekly
+decks (`kind: weekly`, the lab's template; `livedeck new --weekly`) get `src/livedeck/web/CLAUDE_WEEKLY.md` instead,
+the procedure for building one in a conversation from figure paths through the figure cache (`cache.py`). Do not
+duplicate them here. User-facing overview: `README.md`; decisions: `docs/DESIGN.md` (17 and 18 for weekly decks).
 
 ## Run it
 
@@ -28,8 +30,9 @@ Every command run on an example folder creates a gitignored `.livedeck/` there; 
 ## Read before changing a JSON shape
 
 `docs/CONTRACT.md` is the agreement between the Python modules and the browser: §1 resolved deck JSON
-(`Deck.resolved()` in `model.py`), §2 ops (`ops.py`), §3 server routes, §4 measured layout, §5 lint findings,
-§6 CLI, §7 rendered DOM, §8 figures (`protect`, the figure provider protocol, `fig`; `figs.py`). `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
+(`Deck.resolved()` in `model.py`, weekly slides included), §2 ops (`ops.py`), §3 server routes, §4 measured layout,
+§5 lint findings, §6 CLI, §7 rendered DOM, §8 figures (`protect`, the figure provider protocol, `fig`; `figs.py`; the
+figure cache and its built-in provider; `cache.py`). `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
 touches `model.py`, `render.js`, `editor.js`, `lint.py` and the tests together; change the contract text in the same
 commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_ops.py`.
 
@@ -39,7 +42,9 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
   measures it and posts `.livedeck/layout.json`. `layout.py` only computes each element's box in pt (the `box` in the
   resolved deck, from `theme.py` bands), which `render.js` draws as it is, plus `settle()` for the one measured case
   (agenda asides centred on the focused item). If you change template geometry, change `layout.py` and check that
-  `render.js`, `stage.css`, the editor's snap/reset-box code and `lint.py` (figure area, figure text) agree. Never
+  `render.js`, `stage.css`, the editor's snap/reset-box code and `lint.py` (figure area, figure text) agree. The weekly
+  geometry (`theme.WEEKLY["weekly"]`, `layout.weekly_*`) is measured from the template PDF: re-check a change by
+  overlaying `livedeck shot --scale 1.5` on the template page rasterized at 1920 px (`sips -s format png -Z 1920`). Never
   add text wrapping or fitting in Python, and never a second renderer.
 - **Nothing shrinks to fit.** No auto-fit, no scaling text down, no "(cont.)" pages. Overflow is a red outline and a
   lint finding with fixes (fewer words, demote, spill to appendix, split steps). The floor is 18 pt (appendix 14;

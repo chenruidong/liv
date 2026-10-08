@@ -90,7 +90,7 @@ class Session:
         theme = self.dir / "theme.yaml"
         if theme.exists():
             paths.append(theme)
-        dirs = set()
+        dirs, files = set(), set()
         if self.deck is not None:
             for slide in self.deck.plain().get("slides") or []:
                 if not isinstance(slide, dict):
@@ -105,11 +105,16 @@ class Session:
                     if isinstance(extra, dict) and extra.get("src"):
                         srcs.append(extra["src"])
                 for src in srcs:
-                    if src:
-                        dirs.add((self.dir / str(src)).parent)
-        if not dirs and (self.dir / "figures").is_dir():
+                    if not src:
+                        continue
+                    folder = (self.dir / str(src)).parent
+                    if (folder / "figure.yaml").is_file():   # a figure cache folder: its image and card, not its data
+                        files.update({self.dir / str(src), folder / "figure.yaml", folder / "settings.json"})
+                    else:
+                        dirs.add(folder)
+        if not dirs and not files and (self.dir / "figures").is_dir():
             dirs.add(self.dir / "figures")
-        return paths + sorted(dirs)
+        return paths + sorted(dirs) + sorted(files)
 
     def file_text(self) -> str:
         return self.path.read_text(encoding="utf-8")
@@ -354,7 +359,7 @@ class Session:
                "file": figs.file_info(deck, str(el.get("src") or "")), "history": figs.history_count(deck, el),
                "kept_in": None, "provider": None}
         try:
-            prov = figs.provider(deck)
+            prov = figs.provider_for(deck, el)
             if prov is not None:
                 out["kept_in"] = prov["settings"]
                 out["provider"] = figs.call(prov, deck.dir, "info", figs.provider_name(el))

@@ -178,13 +178,33 @@ def provider(deck: Deck) -> dict | None:
             "timeout": float(cfg.get("timeout") or 600), "settings": where}
 
 
-def call(prov: dict, deck_dir: Path, *args: str):
-    """Run one provider command; returns the JSON value on the last line of its stdout."""
-    command = [prov["python"], str(prov["script"]), *args]
+#: The built-in provider of the figure cache (cache.py): answered in-process, settings kept in the figure's code.
+BUILTIN = {"python": sys.executable, "script": "(livedeck figure cache)", "timeout": 900.0, "settings": "code", "builtin": True}
+
+
+def provider_for(deck: Deck, el: dict | None) -> dict | None:
+    """The provider that redraws ``el``: the figure cache's for a cached figure (its file sits in a cache folder),
+    else the deck's ``figure_provider`` (None when it has none)."""
+    from . import cache
+    if el is not None and cache.folder_of(deck.dir, el.get("src")) is not None:
+        return dict(BUILTIN)
+    return provider(deck)
+
+
+def call(prov: dict, deck_dir: Path, *args: str, env: dict | None = None):
+    """Run one provider command; returns the JSON value on the last line of its stdout (the built-in provider of the
+    figure cache answers in-process).  ``env`` adds variables (``LIVEDECK_PAPER``: the slide's paper colour)."""
     deck_dir = Path(deck_dir).resolve()                 # paths in ``args`` must be absolute: the provider's cwd moves
+    if prov.get("builtin"):
+        from . import cache
+        try:
+            return cache.provider_command(deck_dir, list(args), env)
+        except (cache.CacheError, ValueError, OSError) as error:
+            raise FigError(f"figure cache `{args[0] if args else '?'}`: {error}") from None
+    command = [prov["python"], str(prov["script"]), *args]
     try:
         run = subprocess.run(command, cwd=deck_dir, capture_output=True, text=True, timeout=prov["timeout"],
-                             env={**os.environ, "LIVEDECK_DECK": str(deck_dir), "PYTHONDONTWRITEBYTECODE": "1"})
+                             env={**os.environ, "LIVEDECK_DECK": str(deck_dir), "PYTHONDONTWRITEBYTECODE": "1", **(env or {})})
     except FileNotFoundError:
         raise FigError(f"figure provider python not found: {prov['python']}") from None
     except subprocess.TimeoutExpired:
@@ -200,6 +220,10 @@ def call(prov: dict, deck_dir: Path, *args: str):
 
 
 def provider_name(el: dict) -> str:
+    """The figure's name for its provider: its cache id for a cached figure, else ``recipe.name`` or its file name."""
+    cache = el.get("cache") if isinstance(el.get("cache"), dict) else None
+    if cache and cache.get("id"):
+        return str(cache["id"])
     recipe = el.get("recipe") if isinstance(el.get("recipe"), dict) else {}
     return str(recipe.get("name") or Path(str(el.get("src") or "")).name)
 
@@ -450,10 +474,10 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
     slide = find_slide(deck.resolved(), key)
     el = pick_figure(slide, key, figure)
     roots = protected_roots(deck)
-    prov = provider(deck)
+    prov = provider_for(deck, el)
     if prov is None:
-        raise FigError("this deck has no `figure_provider` in deck.yaml, so livedeck cannot redraw its figures "
-                       "(docs/CONTRACT.md §8 in the livedeck repo)")
+        raise FigError("this figure is not in the figure cache (livedeck add) and the deck has no `figure_provider` in "
+                       "deck.yaml, so livedeck cannot redraw it (docs/CONTRACT.md §8 in the livedeck repo)")
     name = provider_name(el)
     in_code = prov["settings"] == "code"
     recipe_seen = el.get("recipe") or None              # as it is in deck.yaml: the op's expect, what undo restores
@@ -483,7 +507,7 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
     def draw(values: dict, tag: str) -> Path:
         out = work / f".{tag}-{os.getpid()}-{threading.get_ident()}{src.suffix}"
         call(prov, deck.dir, "draw", name, str(out.resolve()), *(["--set", json.dumps(values)] if values else []),
-             *(["--box", *map(str, box)] if box else []))
+             *(["--box", *map(str, box)] if box else []), env={"LIVEDECK_PAPER": str((deck.theme.get("colors") or {}).get("paper", "#ffffff"))})
         if not out.exists():
             raise FigError(f"the provider reported success but wrote no file at {out}")
         return out
@@ -613,7 +637,7 @@ def undo_redraw(deck_dir: Path, key: str, figure: str | None = None, force: bool
                            f"{json.dumps(current)}: {error}") from None
         journal(deck.dir, changes, summaries, via)
     if record.get("code"):
-        prov = provider(deck)
+        prov = provider_for(deck, el)
         try:
             out["code"] = _code_back(prov, deck.dir, provider_name(el), record["code"])
         except FigError as error:

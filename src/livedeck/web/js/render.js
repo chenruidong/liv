@@ -17,7 +17,8 @@ export function textStyle(st) {
   if (!st) return "";
   const family = st.font ? `'${st.font}', ` : "";
   const fallback = st.family === "serif" ? "'Liberation Serif', 'Times New Roman', serif" : "'Liberation Sans', Helvetica, Arial, sans-serif";
-  return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}`;
+  const tracking = st.tracking ? `;letter-spacing:${st.tracking}em` : "";
+  return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}${tracking}`;
 }
 
 export function isOn(el, step) {
@@ -86,8 +87,11 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   if (el.kind === "group") {
     const children = (slide.elements || []).filter(c => c.parent === el.id).map(c => elementHTML(c, slide, theme, step, opts)).join("");
     const anchored = el.anchor ? " anchored" : "";
-    return `<div class="el el-group role-${esc(el.role)}${anchored}${on}${pinned}" ${common} style="${boxStyle(el.box)}">${children}</div>`;
+    const gap = el.gap != null ? `;gap:${pt(el.gap)}` : "";
+    return `<div class="el el-group role-${esc(el.role)}${anchored}${on}${pinned}" ${common} style="${boxStyle(el.box)}${gap}">${children}</div>`;
   }
+  // the template's guidance on an empty weekly slide: in the editor only, never printed or presented
+  if (el.hint) return opts.editor ? `<div class="el el-text hint role-hint" ${common} style="${boxStyle(el.box)}"><div class="txt" style="${textStyle(el.style)}">${esc(el.text)}</div></div>` : "";
   // text
   const valign = VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
   const dim = el.dim ? " dim" : "";
@@ -98,8 +102,17 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
     return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}">`
       + `<div class="bar" style="${esc(el.style && el.style.color && el.style.color !== (theme.colors || {}).ink ? `color:${el.style.color}` : "")}">${txt}</div></div>`;
   }
-  const style = el.parent ? "" : boxStyle(el.box);
-  return `<div class="el el-text role-${esc(el.role)}${valign}${dim}${tag}${on}${pinned}" ${common} style="${style}">${txt}</div>`;
+  let style = el.parent ? "" : boxStyle(el.box);
+  let bullet = "";
+  if (el.bullet) {
+    // a weekly bullet: a dot hanging in the indent, sized and placed as the template's (an 11 pt dot for 24 pt text,
+    // 2 pt in from the glyph origin, centred 0.66 pt below the middle of the first line)
+    const st = el.style || {}, size = st.size || 24, lh = size * (st.leading || 1.0717), dot = size * 0.458;
+    bullet = ` bullet lvl-${el.level || 1}${el.deck_level ? " deck-level" : ""}`;
+    style += `${style ? ";" : ""}margin-left:${pt(el.margin || 0)};--indent:${pt(el.indent || 24)};--dot:${pt(dot)};`
+      + `--dot-left:${pt(size * 0.083)};--dot-top:${pt(lh / 2 - dot / 2 + size * 0.0275)}`;
+  }
+  return `<div class="el el-text role-${esc(el.role)}${valign}${dim}${tag}${bullet}${on}${pinned}" ${common} style="${style}">${txt}</div>`;
 }
 
 /** The slide at one step as an HTML string. */
@@ -130,7 +143,7 @@ export function measureSlide(section, slide) {
   const byId = Object.fromEntries((slide.elements || []).map(e => [e.id, e]));
   section.querySelectorAll(".el").forEach(node => {
     const id = node.dataset.el, el = byId[id];
-    if (!el) return;
+    if (!el || el.hint) return;                         // the editor's guidance is not part of the page
     const rec = { box: el.box ? el.box.slice() : null };
     if (el.kind === "text" || el.kind === "group") {
       const txt = el.kind === "group" ? node : node.classList.contains("role-takeaway") ? node.querySelector(".bar") : node.querySelector(":scope > .txt");
