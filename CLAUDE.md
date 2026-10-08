@@ -101,8 +101,8 @@ compares bytes; same-host exports are identical because the two PDF dates are re
 
 ## Git and threads
 
-Work on a `task/<name>` branch (currently `task/livedeck-v1`); commit only when asked. This clone's `.threads` is a
-link to `projects/presentation/threads` in the user's Dropbox (git-excluded): never edit, rename or delete files in
-it; publish entries with `python3 ~/.agents/skills/thread-handoff/scripts/thread.py` as the global
-`~/.claude/CLAUDE.md` describes (start with `show <id>` or list the threads, log every turn, checkpoint with
-`code_sync.py`). Another agent may own files in this tree: inspect before editing, and do not reset or clean it.
+Work on a `task/<name>` branch, one per task, off `main` (which holds all merged work); commit only when asked.
+This clone's `.threads` is a link to `projects/presentation/threads` in the user's Dropbox (git-excluded): never
+edit, rename or delete files in it; publish entries with `python3 ~/.agents/skills/thread-handoff/scripts/thread.py`
+as the global `~/.claude/CLAUDE.md` describes (start with `show <id>` or list the threads, log every turn, checkpoint
+with `code_sync.py`). Another agent may own files in this tree: inspect before editing, and do not reset or clean it.
