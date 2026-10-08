@@ -69,6 +69,9 @@
       <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
       <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
     </section>
+    <section class="panel" id="panel-figure" hidden>
+      <div id="figpanel"></div>
+    </section>
     <section class="panel grow" id="panel-notes">
       <h3>Speaker notes <span class="muted">never projected</span></h3>
       <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
@@ -93,6 +96,7 @@
     <tr><td>⌘Z ⇧⌘Z</td><td>undo redo</td></tr>
     <tr><td>⌘S ⌘E ⌘D</td><td>save (git) · export PDF · duplicate slide</td></tr>
     <tr><td>P · Tab · Z</td><td>projector window · talk view · back-row preview</td></tr>
+    <tr><td>B</td><td>selected figure: its drawing before the last redraw / after</td></tr>
     <tr><td>⌫</td><td>remove the selected element</td></tr>
   </table>
   <button class="btn" id="help-close">Close</button>

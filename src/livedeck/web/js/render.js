@@ -46,7 +46,7 @@ export function drawnRect(el) {
 }
 
 function imageHTML(el, opts) {
-  const src = el.src ? fileUrl(el.src) : "";
+  const src = el.src ? fileUrl(el.src) + (el.version ? `?v=${el.version}` : "") : "";
   if (!el.natural || !src) return src ? `<img class="contain" src="${esc(src)}" alt="">` : `<div class="missing" style="width:100%;height:100%;background:#f1f3f5"></div>`;
   const [x, y, w, h] = el.box;
   const [dx, dy, dw, dh] = drawnRect(el);

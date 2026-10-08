@@ -86,6 +86,7 @@ other commands work without a running editor. `export --final` prints only the l
 | Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
 | Drag an arrow | moves it (arrow keys nudge it) |
 | `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
+| `B` | selected figure: the drawing before its last redraw, and back |
 | Backspace | remove the selected element |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
 
