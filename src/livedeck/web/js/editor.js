@@ -209,15 +209,7 @@ function elBox(el, slide) {
 function renderOverlay(slide) {
   const ov = $("overlay"); ov.innerHTML = "";
   const map = elementMap(slide);
-  // placeholders: a missing title or takeaway on figure slides
-  if ((slide.template === "figure" || slide.template === "free") && !map.takeaway && !slide.hidden) {
-    const b = theme().bands || {}, m = theme().margin || 48;
-    const box = pxBox([m, b.bar_top || 440, PAGE_W - 2 * m, (b.bar_bottom || 512) - (b.bar_top || 440)]);
-    const ph = document.createElement("div"); ph.className = "placeholder"; ph.textContent = "So what? Click to write the takeaway";
-    Object.assign(ph.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, fontSize: `${Math.max(11, 20 * S.scale)}px` });
-    ph.onclick = async () => { const r = await op({ op: "set_takeaway", slide: slide.id, text: "So what…" }, { toastText: false }); if (r.ok) { S.sel = "takeaway"; S.pendingEdit = "takeaway"; } };
-    ov.appendChild(ph);
-  }
+  // a placeholder for a missing title; a takeaway is optional, so it has none (the "+ takeaway" button adds it)
   if (map.title && !map.title.text.trim()) {
     const box = pxBox(map.title.box);
     const ph = document.createElement("div"); ph.className = "placeholder"; ph.textContent = slide.template === "title" ? "Title" : "Claim: what should they remember? Double-click";
@@ -233,7 +225,7 @@ function renderOverlay(slide) {
     const p = pxBox(box);
     const dot = document.createElement("div"); dot.className = `lint-dot dot ${f.level}`; dot.title = f.message;
     Object.assign(dot.style, { left: `${p.left + p.width}px`, top: `${p.top}px` });
-    dot.onclick = () => { select(f.el); document.getElementById("panel-lint").scrollIntoView(); };
+    dot.onclick = () => select(f.el);
     ov.appendChild(dot);
   }
   // selection
@@ -268,14 +260,12 @@ function select(eid) {
 function renderSide() {
   const slide = current();
   renderInspector();
-  const list = $("lint-list");
-  if (!slide) { list.innerHTML = ""; $("notes").value = ""; $("sources").innerHTML = ""; return; }
+  if (!slide) { $("notes").value = ""; $("sources").innerHTML = ""; return; }
   const lint = lintFor(slide.id);
-  $("lint-count").textContent = lint.length ? `${lint.length} on this slide` : "";
-  list.innerHTML = lint.length ? lint.map((l, i) => `<div class="item ${l.level}" data-i="${i}"><span class="rule" title="${esc(l.rule)}">${esc(l.rule.replace(/_/g, " "))}</span><span>${esc(l.message)}</span>${l.fix ? `<button class="btn small fix" data-i="${i}">Fix</button>` : ""}</div>`).join("")
-    : `<div class="ok">Nothing to fix on this slide.</div>`;
-  list.querySelectorAll(".fix").forEach(b => b.onclick = async () => { const f = lint[+b.dataset.i]; await op(f.fix); });
-  list.querySelectorAll(".item").forEach(it => it.onclick = (e) => { if (e.target.closest(".fix")) return; const f = lint[+it.dataset.i]; if (f.el) select(f.el); });
+  const takeaway = document.querySelector('#slide-head [data-act="insert-takeaway"]');      // only figure and free slides have one
+  const canTake = slide.template === "figure" || slide.template === "free", hasTake = !!elementMap(slide).takeaway;
+  takeaway.disabled = !canTake || hasTake;
+  takeaway.title = !canTake ? "Takeaways go on figure and free slides" : hasTake ? "This slide already has a takeaway" : "Add the takeaway bar (figure and free slides)";
   if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
   $("notes").dataset.expect = slide.notes || "";
   const src = slide.sources || [];
@@ -521,6 +511,11 @@ async function action(act) {
   else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
   else if (!slide) return;
   else if (act === "insert-text") { const r = await op({ op: "add_element", slide: slide.id, element: { type: "text", text: "Text", box: [360, 240, 240, 48], style: { size: 22 } } }); if (r.ok) { S.pendingEdit = r.summary.match(/text (\S+) added/)?.[1]; } }
+  else if (act === "insert-takeaway") {
+    if (elementMap(slide).takeaway) return select("takeaway");
+    const r = await op({ op: "set_takeaway", slide: slide.id, text: "So what…", expect: "" }, { toastText: false });
+    if (r.ok) { S.sel = "takeaway"; S.pendingEdit = "takeaway"; }
+  }
   else if (act === "insert-arrow") await op({ op: "add_element", slide: slide.id, element: { type: "arrow", from: [300, 300], to: [500, 220] } });
   else if (act === "insert-figure") pickFigure(slide);
   else if (act === "duplicate") await op({ op: "duplicate_slide", slide: slide.id });
@@ -606,7 +601,6 @@ $("save").onclick = save;
 $("view").onclick = toggleView;
 $("help").onclick = () => { $("help-box").hidden = !$("help-box").hidden; };
 $("help-close").onclick = () => { $("help-box").hidden = true; };
-$("lint-sum").onclick = () => $("panel-lint").scrollIntoView();
 async function exportPdf() {
   toast("Exporting the PDF with headless Chrome…", "info", null);
   const r = await post("/api/export", {});

@@ -104,7 +104,7 @@ def test_calibration_deck_has_zero_errors(tmp_path: Path):
     assert of(findings, "figure_text") == []
     assert of(findings, "min_pt") == []
     assert of(findings, "title_lines") == []
-    assert of(findings, "label_not_claim") == [] and of(findings, "missing_takeaway") == []
+    assert of(findings, "label_not_claim") == []
     assert of(findings, "figure_area") == [] and of(findings, "too_many") == []
     assert of(findings, "missing_source") == []            # the figure names its source
     for finding in findings:
@@ -159,8 +159,8 @@ def test_v0_pasted_deck_fails_the_word_budget(tmp_path: Path):
     assert lint.exit_code(findings) == 1
     assert of(findings, "label_not_claim")[0]["fix"] == {"op": "set_takeaway", "slide": "results", "text": "So what…",
                                                          "expect": ""}
-    assert of(findings, "missing_takeaway") and of(findings, "figure_text") and of(findings, "missing_source")
-    assert lint.summary(findings) == {"errors": 2, "warnings": 2, "info": 1}
+    assert of(findings, "figure_text") and of(findings, "missing_source")
+    assert lint.summary(findings) == {"errors": 2, "warnings": 1, "info": 1}     # the one warning is label_not_claim
 
 
 # ======================================================================================================== words ===
@@ -354,8 +354,8 @@ def test_title_lines_word_heuristic_and_measurement(tmp_path: Path):
     assert error["slide"] == "short" and error["level"] == "error" and error["value"] == 3
 
 
-# ========================================================================== label_not_claim, missing_takeaway ===
-def test_label_not_claim_and_missing_takeaway(tmp_path: Path):
+# ====================================================================================== label_not_claim ===
+def test_label_not_claim_and_an_optional_takeaway(tmp_path: Path):
     folder = tmp_path / "claim"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
@@ -392,18 +392,15 @@ def test_label_not_claim_and_missing_takeaway(tmp_path: Path):
     fix = {"op": "set_takeaway", "slide": "label", "text": "So what…", "expect": ""}
     [label] = of(findings, "label_not_claim", "label")
     assert label["level"] == "warning" and label["value"] == 2 and label["el"] == "title" and label["fix"] == fix
-    [missing] = of(findings, "missing_takeaway", "label")
-    assert missing["level"] == "warning" and missing["el"] is None and missing["fix"] == fix
     assert of(findings, "label_not_claim", "claim_no_takeaway") == []
-    assert len(of(findings, "missing_takeaway", "claim_no_takeaway")) == 1
+    assert [f for f in findings if f["slide"] == "claim_no_takeaway"] == []        # a takeaway is optional: no finding at all
     assert of(findings, "label_not_claim", "label_with_takeaway") == []
-    assert of(findings, "missing_takeaway", "label_with_takeaway") == []
     [free] = of(findings, "label_not_claim", "free_label")
     assert free["fix"]["slide"] == "free_label"
-    assert of(findings, "missing_takeaway", "free_label") == []            # only figure slides need a takeaway
     [untitled] = of(findings, "label_not_claim", "free_untitled")
     assert untitled["value"] == 0 and untitled["el"] is None and "no title" in untitled["message"]
     assert of(findings, "label_not_claim", "text_label") == []
+    assert "missing_takeaway" not in lint.RULES and not any(f["rule"] == "missing_takeaway" for f in findings)   # the rule is gone
 
 
 # ================================================================================================== figure_text ===
@@ -600,7 +597,7 @@ def test_example_talk_passes_the_communication_rules():
     assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
     findings = lint.lint(deck.resolved())
     assert [f for f in of(findings, "words") if f["level"] == "error"] == []
-    for rule in ("min_pt", "title_lines", "label_not_claim", "missing_takeaway", "figure_area", "too_many"):
+    for rule in ("min_pt", "title_lines", "label_not_claim", "figure_area", "too_many"):
         assert of(findings, rule) == [], rule
     assert all(f["rule"] == "figure_text" for f in findings if f["level"] == "error")
     for finding in findings:
@@ -609,15 +606,15 @@ def test_example_talk_passes_the_communication_rules():
 
 @pytest.mark.skipif(not (EXAMPLES / "initial_neural_analysis" / "figures" / "session_units_depth.png").exists(),
                     reason="the initial_neural_analysis figures are not linked in (they live in Dropbox, see its README)")
-def test_example_import_asks_for_a_takeaway_on_every_figure_slide():
-    """The importer demotes every reading guide to notes and never invents a takeaway: the word budget passes and the
-    lint asks for a takeaway on each figure slide."""
+def test_example_import_passes_the_word_budget_without_takeaways():
+    """The importer demotes every reading guide to notes and never invents a takeaway: the word budget passes, and a
+    figure slide without a takeaway is not a finding (a takeaway is optional)."""
     deck = Deck.load(EXAMPLES / "initial_neural_analysis")
     assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
     resolved = deck.resolved()
     findings = lint.lint(resolved)
     figure_slides = sorted(s["id"] for s in resolved["slides"] if s["template"] == "figure")
-    assert figure_slides and sorted(f["slide"] for f in of(findings, "missing_takeaway")) == figure_slides
+    assert figure_slides and not any(f["rule"] == "missing_takeaway" for f in findings)
     assert of(findings, "words") == [] and of(findings, "min_pt") == []
     for finding in findings:
         assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES

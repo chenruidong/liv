@@ -13,7 +13,7 @@
     <span class="brand">livedeck</span>
     <span id="deck-title" class="title"></span>
     <span id="status" class="pill quiet">connecting…</span>
-    <span id="lint-sum" class="pill quiet" title="Lint: click to open the panel">—</span>
+    <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck; a dot on the slide marks the element, hover it for the message">—</span>
   </div>
   <div class="group">
     <button id="undo" class="btn" title="Undo (⌘Z)" disabled>Undo</button>
@@ -42,6 +42,7 @@
       <span id="slide-badges"></span>
       <span class="grow"></span>
       <button class="btn small" data-act="insert-text" title="Add a text box">+ text</button>
+      <button class="btn small" data-act="insert-takeaway" title="Add the takeaway bar (figure and free slides)">+ takeaway</button>
       <button class="btn small" data-act="insert-arrow" title="Add an arrow">+ arrow</button>
       <button class="btn small" data-act="insert-figure" title="Add a figure from the deck folder, or drop an image on the slide">+ figure</button>
       <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D)">Duplicate</button>
@@ -67,10 +68,6 @@
     <section class="panel" id="panel-inspector">
       <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
       <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
-    </section>
-    <section class="panel" id="panel-lint">
-      <h3>Lint <span id="lint-count" class="muted"></span></h3>
-      <div id="lint-list"></div>
     </section>
     <section class="panel grow" id="panel-notes">
       <h3>Speaker notes <span class="muted">never projected</span></h3>

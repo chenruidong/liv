@@ -91,11 +91,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #inspector input[type=number], #inspector input[type=text] { width: 62px; padding: 2px 6px; border: 1px solid var(--ui-line); border-radius: 6px; }
 #inspector input[type=text].wide { width: 100%; }
 #inspector .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-#lint-list .item { padding: 6px 8px; border-radius: 7px; margin: 4px 0; background: #f6f7f9; font-size: 12.5px; display: flex; gap: 8px; align-items: flex-start; }
-#lint-list .item.error { background: #fdecea; } #lint-list .item.warning { background: var(--ui-warn-soft); }
-#lint-list .item .rule { font-weight: 600; white-space: nowrap; }
-#lint-list .item .fix { margin-left: auto; }
-#lint-list .ok { color: var(--ui-ok); }
 
 #toasts { position: fixed; left: calc(var(--film-w) + 16px); bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: min(560px, 60vw); }
 .toast { background: #1f2933; color: #fff; padding: 9px 14px; border-radius: 9px; box-shadow: 0 8px 24px rgba(16,24,40,.25); display: flex; gap: 12px; align-items: baseline; font-size: 13px; overflow-wrap: anywhere; }

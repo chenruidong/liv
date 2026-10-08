@@ -63,8 +63,11 @@ other commands work without a running editor. `export --final` prints only the l
   steps.
 - **Inspector (right, top):** position, size, font size (floor 18), alignment, bold and italic, step and until, the
   figure's source, and "To notes" / "To takeaway".
-- **Lint (right, middle):** what to fix on this slide, with a one-click fix button where one exists. The pill in the top
-  bar counts the whole deck.
+- **Slide menu (above the stage):** `+ text`, `+ takeaway`, `+ arrow`, `+ figure`, duplicate, hide, delete. The takeaway
+  is optional, so a slide shows no empty bar for it: `+ takeaway` adds one (figure and free slides) and opens it for typing.
+- **Lint:** there is no panel. The pill in the top bar counts the findings of the whole deck, the filmstrip and the slide
+  menu show a dot or a badge per slide, and a dot on the stage marks the element (hover it for the message). The fix
+  buttons are in `livedeck lint` and the inspector ("To notes").
 - **Speaker notes (right, bottom):** never projected; dense material belongs here.
 - **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
 
@@ -166,9 +169,9 @@ slide `switching` into a three-step build".
   (`yardstick`), takeaway bars and citations. It exports to 18 pages (13 with `--final`). `livedeck lint` shows only
   notes about missing figure sources.
 - `examples/initial_neural_analysis`: the v0 deck, imported with `livedeck import` (the dense reading guides moved to
-  the notes). `livedeck lint examples/initial_neural_analysis` reports 14 errors and 26 warnings: figures whose text
-  would print at 7.5 to 12.5 pt, titles of 15 to 29 words, and no takeaway on 15 slides. That list is the work left to
-  turn it into a talk.
+  the notes). `livedeck lint examples/initial_neural_analysis` reports 14 errors and 11 warnings: figures whose text
+  would print at 7.5 to 12.5 pt and titles of 15 to 29 words. That list is the work left to turn it into a talk. A
+  figure slide without a takeaway is fine: the takeaway is optional (a title of under four words without one is flagged).
 
 ```bash
 livedeck serve examples/talk
@@ -212,7 +215,7 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
 
 - **Phases 1 and 2, done:** model, theme, the one renderer, `/print` export and `/present`, file watcher, lint, the v0
   importer, both examples; the editing loop with ops and `expect`, inline text, N/T/A, build steps, agenda focus,
-  font stepper, undo and redo, notes pane, lint panel, filmstrip reorder, add/duplicate/delete, Save as git commit.
+  font stepper, undo and redo, notes pane, lint badges and dots, filmstrip reorder, add/duplicate/delete, Save as git commit.
 - **Phase 3, partly:** drag, resize, snap and the inspector exist. Still to do: an outline view in the editor (the
   `outline` command exists), a designed handout (`export --handout` already prints each slide with its notes and
   sources), and figure crop (`crop:` is in the format but has no editor tool).
