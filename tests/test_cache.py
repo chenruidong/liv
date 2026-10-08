@@ -286,3 +286,14 @@ def test_cli_add_cache_and_py(world, capsys):
     with pytest.raises(SystemExit) as done:
         cli.main(["py", str(world["deck"]), r["id"], "-c", "print(open('data/auc.csv').read().count(chr(10)))"])
     assert done.value.code == 0 and capsys.readouterr().out.strip() == "4"
+
+
+def test_a_second_view_of_the_same_figure_gets_its_own_folder(world):
+    [r] = cache.add(world["deck"], [world["figure"]])
+    folder = build(world, r["id"])
+    [view] = cache.add(world["deck"], [world["figure"]], ids=["auc-late-epoch"])
+    assert view["status"] == "copied" and view["id"] == "auc-late-epoch"
+    copy = world["deck"] / view["dir"]
+    assert (copy / "data" / "auc.csv").exists() and cache.read_card(copy)["view_of"]["figure"] == r["id"]
+    assert cache.add(world["deck"], [world["figure"]])[0]["id"] == r["id"]          # without --id: the first one
+    assert (folder / "figure.yaml").exists() and cache.check(world["deck"], view["id"])["ok"] is True

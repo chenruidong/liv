@@ -162,7 +162,8 @@ def python_of(folder: Path, card: dict | None = None) -> str:
 def add(deck_dir: Path, paths: list, ids: list | None = None, leads: bool = True) -> list[dict]:
     """Put each figure into the deck's cache; returns one record per path: {id, dir, src, status, source, leads?}.
     ``status`` is ``added``, ``reused`` (a folder copied from another deck's cache), ``cached`` (already here,
-    unchanged) or ``refreshed`` (already here, but the file changed: original and figure replaced, check cleared)."""
+    unchanged), ``refreshed`` (already here, but the file changed: original and figure replaced, check cleared) or
+    ``copied`` (already here, asked for under another id: a second view of it, e.g. another panel)."""
     deck_dir = Path(deck_dir).resolve()
     if not (deck_dir / "deck.yaml").is_file():
         raise CacheError(f"no deck.yaml in {deck_dir}")
@@ -198,9 +199,12 @@ def _add_one(deck_dir: Path, path: Path, wanted: str | None, leads: bool) -> dic
     other = path.parent if (path.parent / CARD).is_file() else None
     if other is not None and other.parent.resolve() != root.resolve():
         return _reuse(deck_dir, other, wanted)
+    found = other if other is not None else _existing_for(deck_dir, path)
+    if found is not None and wanted and slug(wanted) != found.name:
+        # the same figure again under another id: a second view of it (another panel, other settings), its own folder
+        return _copy_view(deck_dir, found, slug(wanted))
     if other is not None:                               # one of this deck's own cache folders
         return _record(deck_dir, other, "cached")
-    found = _existing_for(deck_dir, path)
     sha = _sha256(path)
     if found is not None:
         card = read_card(found)
@@ -300,6 +304,16 @@ def _reuse(deck_dir: Path, other: Path, wanted: str | None) -> dict:
     shutil.copytree(other, root / fid, symlinks=True)
     update_card(root / fid, id=fid, reused_from={"folder": _home(other.resolve()), "at": _now()})
     return _record(deck_dir, root / fid, "reused")
+
+
+def _copy_view(deck_dir: Path, folder: Path, fid: str) -> dict:
+    """A copy of a cache folder under a new id, for a second view of the same figure (a panel of its own)."""
+    target = deck_dir / "figures" / fid
+    if target.exists():
+        raise CacheError(f"figures/{fid} exists already")
+    shutil.copytree(folder, target, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+    update_card(target, id=fid, view_of={"figure": folder.name, "at": _now()})
+    return _record(deck_dir, target, "copied")
 
 
 def _record(deck_dir: Path, folder: Path, status: str) -> dict:

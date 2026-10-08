@@ -49,7 +49,8 @@ Do these in order, without asking, then report in 3 to 6 lines:
   2. + the figure, and a bullet summarizing the result and interpreting the figure
   3. + the next figure, or a callout (a highlight box and/or a short text) with its bullet.
   What is there stays put: later steps add, they do not change earlier text. At most two figures per slide; a
-  third result is the next point slide.
+  third result is the next point slide. Two panels of one original figure are two cache folders:
+  `./ld add . PATH --id <id>-<panel>` copies the cache under the new id; then set its `panel`.
 - **Bullets are sentences** of about 20 words: beside a figure the column holds three of them (one per build), so
   the method's details (units, bins, folds, null draws) go in the notes. Write ranges as "0.23 to 0.33" or with a
   hyphen (livedeck keeps hyphenated numbers on one line). Every number in a bullet comes from `numbers` in figure.yaml

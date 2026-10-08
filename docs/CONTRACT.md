@@ -252,7 +252,8 @@ through `runpy` from the folder (so `analysis/numbers.py` cannot shadow Python's
 `PYTHONPATH`, `MPLBACKEND=Agg` and `LIVEDECK_FIG`.
 
 `add` (status `added`, `cached` for the same file again, `refreshed` when the file changed: original and figure
-replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied). The leads:
+replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied, `copied` for
+a figure already cached here asked for under another `--id`: a second view, the card's `view_of` names the first). The leads:
 the git repository holding the file, else the clone under `LIVEDECK_CODE` (default `~/code`, os.pathsep-separated)
 whose top-level link (e.g. `output -> <Dropbox>/projects/<p>/data/output`) holds it; `git grep -F` in its tree, then in
 every local and remote branch, for the file name, the stem, then shorter prefixes of the stem; `.py` files named like
