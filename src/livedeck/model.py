@@ -98,6 +98,7 @@ class Deck:
         slides = doc.get("slides")
         if slides is None or not isinstance(slides, list):
             return [Finding("error", "deck.yaml needs a `slides:` list", line=1)]
+        out.extend(self._check_files_keys())
         agenda = doc.get("agenda") or []
         agenda_ids = []
         for k, item in enumerate(agenda):
@@ -165,6 +166,31 @@ class Deck:
                 for holder in list(_figures(slide)) + list(slide.get("extras") or []):
                     if isinstance(holder, dict) and key in holder and not (isinstance(holder[key], int) and holder[key] >= 1):
                         out.append(Finding("error", f"{key} must be an integer >= 1", sid, _line(holder)))
+        return out
+
+    def _check_files_keys(self) -> list[Finding]:
+        """``protect`` (folders never written) and ``figure_provider`` (the script that redraws figures; figs.py)."""
+        out: list[Finding] = []
+        doc = self.doc
+        protect = doc.get("protect")
+        if protect is not None:
+            items = [protect] if isinstance(protect, str) else protect if isinstance(protect, list) else None
+            if items is None or not all(isinstance(p, str) for p in items):
+                out.append(Finding("error", "`protect` must be a folder or a list of folders", line=_key_line(doc, "protect")))
+            else:
+                for p in items:
+                    if not (self.dir / Path(p).expanduser()).exists():
+                        out.append(Finding("warning", f"protect: {p} does not exist", line=_key_line(doc, "protect")))
+        provider = doc.get("figure_provider")
+        if provider is not None:
+            script = provider if isinstance(provider, str) else provider.get("script") if isinstance(provider, dict) else None
+            if not script:
+                out.append(Finding("error", "`figure_provider` needs `script` (and usually `python`)", line=_key_line(doc, "figure_provider")))
+            elif not (self.dir / Path(str(script)).expanduser()).exists():
+                out.append(Finding("warning", f"figure_provider script {script} not found", line=_key_line(doc, "figure_provider")))
+            python = provider.get("python") if isinstance(provider, dict) else None
+            if python and not Path(str(python)).expanduser().exists():
+                out.append(Finding("warning", f"figure_provider python {python} not found", line=_key_line(doc, "figure_provider")))
         return out
 
     # --------------------------------------------------------------------------------------------- resolving ---
@@ -319,6 +345,13 @@ class Deck:
 def _line(node) -> int | None:
     lc = getattr(node, "lc", None)
     return (lc.line + 1) if lc is not None else None
+
+
+def _key_line(mapping, key: str) -> int | None:
+    try:
+        return mapping.lc.data[key][0] + 1
+    except (AttributeError, KeyError, IndexError, TypeError):
+        return None
 
 
 def _text(value) -> str:

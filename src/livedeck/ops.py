@@ -7,6 +7,7 @@ malformed.  The server writes the file after a successful apply (model.Deck.save
 from __future__ import annotations
 
 import copy
+import json
 import re
 from typing import Any
 
@@ -591,6 +592,38 @@ def op_set_figure(deck, op):
     return f"{_page(deck, t.sid)}: figure {t.eid} -> {fig.get('src')}"
 
 
+def op_set_recipe(deck, op):
+    """The figure's ``recipe`` (how it is drawn: ``set`` holds the provider settings); null or {} removes it.
+    ``expect`` is the recipe the caller saw, null or {} for none."""
+    t = Target(deck, str(op.get("at", "")))
+    hit = t.figure()
+    if hit is None:
+        raise OpError(f"no figure {t.eid!r} on slide {t.sid}")
+    fig = _ensure_map(hit[0], hit[1])
+    if "expect" in op and (_plain(fig.get("recipe")) or None) != (op["expect"] or None):
+        raise OpError(f"{t.sid}/{t.eid} recipe changed since you saw it (now {_plain(fig.get('recipe'))!r}); reload and try again")
+    recipe = op.get("recipe")
+    if not recipe:
+        fig.pop("recipe", None)
+        return f"{_page(deck, t.sid)}: figure {t.eid} recipe removed"
+    if isinstance(recipe, str):                       # a free-text recipe (older decks) is kept as it was
+        _set_ordered(fig, "recipe", recipe)
+        return f"{_page(deck, t.sid)}: figure {t.eid} recipe -> {_short(recipe)}"
+    if not isinstance(recipe, dict):
+        raise OpError("recipe must be a mapping or a string")
+    node = _cm(recipe)
+    for key, value in node.items():
+        if isinstance(value, CommentedMap):
+            value.fa.set_flow_style()                # recipe: {set: {tick_w_scale: 2}} reads on one line
+    node.fa.set_flow_style()
+    _set_ordered(fig, "recipe", node)
+    return f"{_page(deck, t.sid)}: figure {t.eid} recipe -> {_json_short(recipe)}"
+
+
+def _json_short(value) -> str:
+    return _short(json.dumps(value, ensure_ascii=False, separators=(", ", ": ")), 80)
+
+
 def op_add_figure(deck, op):
     sid = str(op.get("slide", ""))
     slide = slide_node(deck, sid)
@@ -869,7 +902,7 @@ def op_split_steps(deck, op):
 OPS = {
     "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
-    "set_figure": op_set_figure, "add_figure": op_add_figure, "add_element": op_add_element,
+    "set_figure": op_set_figure, "set_recipe": op_set_recipe, "add_figure": op_add_figure, "add_element": op_add_element,
     "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,
     "set_agenda": op_set_agenda, "set_meta": op_set_meta, "set_hidden": op_set_hidden, "add_slide": op_add_slide,
     "duplicate_slide": op_duplicate_slide, "remove_slide": op_remove_slide, "move_slide": op_move_slide,

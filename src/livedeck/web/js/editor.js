@@ -279,7 +279,7 @@ function renderSide() {
   if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
   $("notes").dataset.expect = slide.notes || "";
   const src = slide.sources || [];
-  $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc(s.source || (s.recipe ? "recipe " + JSON.stringify(s.recipe) : "no source recorded"))}</div>`).join("") : "";
+  $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc([s.source, s.recipe ? "recipe " + JSON.stringify(s.recipe) : ""].filter(Boolean).join(" · ") || "no source recorded")}</div>`).join("") : "";
   const badges = $("slide-badges");
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
   const aud = slide.elements.filter(x => x.kind === "text" && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);

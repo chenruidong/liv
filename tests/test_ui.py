@@ -403,6 +403,14 @@ def test_external_edit_shows_up(page, fx):
     assert fx.slide("fig")["title"] == outside
 
 
+def test_sources_panel_shows_source_and_recipe(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    expect(page.locator("#sources")).to_contain_text("plot: fixture")
+    fx.yaml.write_text(DECK_YAML.replace("source: fixture}", "source: fixture, recipe: {set: {tick_w_scale: 2}}}"), encoding="utf-8")
+    expect(page.locator("#sources")).to_contain_text('plot: fixture · recipe {"set":{"tick_w_scale":2}}', timeout=4000)
+
+
 def test_yaml_error_becomes_a_banner_and_clears(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")

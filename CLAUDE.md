@@ -29,7 +29,7 @@ Every command run on an example folder creates a gitignored `.livedeck/` there; 
 
 `docs/CONTRACT.md` is the agreement between the Python modules and the browser: §1 resolved deck JSON
 (`Deck.resolved()` in `model.py`), §2 ops (`ops.py`), §3 server routes, §4 measured layout, §5 lint findings,
-§6 CLI, §7 rendered DOM. `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
+§6 CLI, §7 rendered DOM, §8 figures (`protect`, the figure provider protocol, `fig`; `figs.py`). `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
 touches `model.py`, `render.js`, `editor.js`, `lint.py` and the tests together; change the contract text in the same
 commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_ops.py`.
 
@@ -62,7 +62,8 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
 ## Where state lives
 
 Per deck, in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` (slide, step, selection open in the
-editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`. Exports go to `<deck>/build/` (PDFs are
+editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `figs/<stem>-<hash>/` (what each `livedeck fig`
+replaced, for `--undo`, and the last `diff.png`). Exports go to `<deck>/build/` (PDFs are
 gitignored except `tests/golden/*.pdf`). In server memory only: the undo and redo stacks, the revision counter, the
 SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
 

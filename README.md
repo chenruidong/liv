@@ -132,10 +132,26 @@ format and the rules ([src/livedeck/web/CLAUDE_DECK.md](src/livedeck/web/CLAUDE_
 livedeck lint mydeck --json                 # findings: slide, element, rule, level, fix
 livedeck lint mydeck --measure              # also measure text overflow in headless Chrome
 livedeck outline mydeck                     # titles, takeaways and lint per slide
-livedeck show mydeck songbird --json        # one slide's elements, boxes, steps and lint
+livedeck show mydeck 8 [--json]             # page 8 (or a slide id): elements, boxes, lint, figure files and code
 livedeck op mydeck '{"op": "set_text", "at": "songbird/title", "text": "...", "expect": "old title"}'
-livedeck shot mydeck songbird -o /tmp/songbird.png    # look at one slide as a PNG
+livedeck shot mydeck 8 -o /tmp/p8.png       # look at one slide as a PNG
+livedeck fig mydeck 8 --set tick_w_scale=2  # redraw page 8's figure with one setting changed (needs a figure provider)
 ```
+
+A figure tweak ("page 8: make the spike ticks twice as wide") is one command when the deck declares a figure provider,
+a small script of the deck's own that knows how its figures are drawn:
+
+```yaml
+protect: [../live]                     # livedeck never writes here, not even through a link in figures/
+figure_provider: {python: ~/miniconda/envs/imitation-phys/bin/python, script: figure_provider.py}
+```
+
+`livedeck show mydeck 8` then also prints the code that draws each figure (file:line), its data and its settings.
+`livedeck fig mydeck 8 --set KEY=VALUE` redraws the figure and checks what changed in pixels against a redraw with the
+old settings. It writes the changed region old | new to a `diff.png` under `.livedeck/figs/`, then replaces the figure
+file (a link is replaced, its target is never written) and keeps the setting in the figure's `recipe.set`. `--dry`
+replaces nothing, `--undo` puts the previous file or link back, and `--edit` copies the drawing code into the
+deck's overlay when a setting does not exist yet. The protocol is in [docs/CONTRACT.md](docs/CONTRACT.md) §8.
 
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
 each other silently. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
@@ -184,6 +200,7 @@ src/livedeck/
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
   importer.py    converts a v0 slides.py deck into a livedeck folder
+  figs.py        figures for agents: slides by page, `protect`, the figure provider, redraw, pixel diff, undo
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; js/render.js (the one
                  renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md

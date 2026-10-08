@@ -44,6 +44,15 @@ font too small, built for the author's own iteration rather than for an audience
 15. **Layout by computed boxes** *(lead)*: every template computes a box in pt for each of its elements; a pinned box
     replaces the computed one without reflowing siblings; everything is absolutely positioned on a 960 x 540 pt stage
     scaled with `transform: scale(k)`. The measured page model is therefore the boxes plus measured text overflow.
+16. **A figure tweak is one command** *(2026-10-07)*. A one-parameter change to a figure ("page 8: ticks 2x") used
+    to cost about 30 tool calls, all of them for finding and setting up the change, not for making it. Now `show`
+    takes a page number and prints the figure's file, its link and the code that draws it. `protect` makes livedeck
+    refuse writes into the analysis folders, so nobody has to check afterwards. `fig` redraws through the deck's
+    **figure provider** and reports what changed in pixels. livedeck does not
+    know how figures are drawn and keeps no second manifest: the provider is the deck's own script, run with its own
+    python, and it reads the project's existing figure registry and overlay (for the imported decks, `live/
+    figure_specs.py` and a `layers.py` layer). Settings live in `recipe.set`; a redraw is compared against a control
+    with the old settings, because a figure drawn on another machine already differs in its antialiasing.
 
 ## Spec: `deck.yaml`
 
@@ -51,6 +60,8 @@ font too small, built for the author's own iteration rather than for an audience
 livedeck: 1
 meta: {title: Learning by watching, author: Ruidong Chen, date: 2026-10-14}
 theme: theme.yaml                      # optional: a file, or an inline mapping of theme overrides
+protect: [../live]                     # optional: folders livedeck never writes into (CONTRACT.md §8)
+figure_provider: {python: ~/env/bin/python, script: figure_provider.py}   # optional: how `livedeck fig` redraws
 agenda:                                # every agenda slide renders this list
   - {id: watch, text: Can a monkey learn by watching?}
   - {id: acc, text: How does ACC weigh self against other?}
@@ -67,7 +78,8 @@ slides:
     section: acc
     title: Switching behavior shows biased integration of self and other evidence
     figures:
-      - {id: monkey, src: figures/switching_monkey.png, label: Monkey R, source: imitation_phys switching stage 2026-09-30}
+      - {id: monkey, src: figures/switching_monkey.png, label: Monkey R, source: imitation_phys switching stage 2026-09-30,
+         recipe: {set: {tick_w_scale: 2}}}   # recipe.set: the provider settings `livedeck fig` drew it with
       - {id: model, src: figures/switching_model.png, label: Model, step: 2}
     takeaway: {text: Is RL used for motor learning?, kind: question, step: 3}
     cite: Gadagkar et al., 2016

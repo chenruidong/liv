@@ -43,6 +43,18 @@ def reload(deck: Deck) -> Deck:
     return Deck.load(deck.dir)
 
 
+def test_set_recipe_checks_expect_and_flows_on_one_line(deck: Deck):
+    ops.apply(deck, {"op": "set_recipe", "at": "fig/figure", "recipe": {"set": {"tick_w_scale": 2}}, "expect": None})
+    deck = reload(deck)
+    assert "recipe: {set: {tick_w_scale: 2}}" in deck.text and "# keep this comment" in deck.text
+    with pytest.raises(ops.OpError, match="recipe changed since you saw it"):
+        ops.apply(deck, {"op": "set_recipe", "at": "fig/figure", "recipe": {"set": {"tick_w_scale": 3}}, "expect": {}})
+    ops.apply(deck, {"op": "set_recipe", "at": "fig/figure", "recipe": None, "expect": {"set": {"tick_w_scale": 2}}})
+    assert "recipe" not in reload(deck).plain()["slides"][0]["figures"][0]
+    with pytest.raises(ops.OpError, match="no figure 'nope'"):
+        ops.apply(deck, {"op": "set_recipe", "at": "fig/nope", "recipe": {"set": {}}})
+
+
 def test_set_text_keeps_comments_and_refuses_stale(deck: Deck):
     ops.apply(deck, {"op": "set_text", "at": "fig/title", "text": "A sharper claim", "expect": "One figure says it all"})
     text = deck.save()

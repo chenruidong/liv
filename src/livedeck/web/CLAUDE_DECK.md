@@ -5,18 +5,39 @@ Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck 
 a second and shows a banner (with the line number) if the YAML does not parse. Never write into `.livedeck/`
 (editor state) or `build/` (exports).
 
+## Fast path: "page N" requests
+
+1. **Start with `livedeck show . N`** (N = the page number the user says, or a slide id). One call prints the slide
+   and its line in `deck.yaml`, its elements and, for each figure, the file (a real file, or a link and where it goes),
+   whether it is protected, and, if the deck has a `figure_provider`, the code that draws it (`entry` and `draws` with
+   file:line), its data folder and its settings with their current values. Do not search for this by hand.
+2. **Text, layout, steps:** one `livedeck op` with `expect` (below).
+3. **The inside of a figure** (tick width, colours, bin, window, panel height): never edit the figure's code or data
+   in place, and never write into a folder listed under `protect:` in deck.yaml.
+   - If the setting is listed: `livedeck fig . N --set KEY=VALUE` (several allowed; JSON values, e.g. `state.win=[-2,1]`).
+   - If it is not: `livedeck fig . N --edit` copies the drawing module into the deck's overlay and prints `file:line`.
+     Add a keyword argument there with a default that keeps the old drawing, then run `fig --set`.
+   - Read the report. "the settings: ... all inside x .., y .." is what the change touched. A note that a redraw with
+     the old settings already differs means this machine draws the figure differently from the one that made the file.
+     Read the `diff.png` it names (old | new) before saying it worked. `--dry` draws without replacing,
+     `--undo` puts the previous file or link back, and `recipe.set` in deck.yaml keeps what the figure was drawn with.
+4. Look at the slide: `livedeck shot . N -o /tmp/pN.png`. A running editor reloads by itself.
+
 ## The slide format
 
 ```yaml
 livedeck: 1
 meta: {title: ..., author: ..., date: ...}
 agenda: [{id: a, text: ...}, {id: b, text: ...}]     # agenda slides render this list; `focus: b` highlights one
+protect: [../analysis]            # optional: folders livedeck never writes into (fig, image drops, exports)
+figure_provider: {python: ~/env/bin/python, script: figure_provider.py}   # optional: lets `livedeck fig` redraw
 slides:
   - id: slug                      # unique; ops address elements as "slug/element"
     template: figure              # title | figure | agenda | text | appendix | free
     title: A full-sentence claim   # the one thing the audience should remember
     figures:                      # 1-3; `figure: path` is the one-figure shorthand
       - {id: f1, src: figures/x.png, label: Monkey R, source: where it came from, step: 1}
+      - {id: f2, src: figures/y.png, recipe: {set: {tick_w_scale: 2}}}    # recipe.set: written by `livedeck fig`
     takeaway: {text: So what?, kind: question, step: 2}    # or a plain string (kind claim)
     cite: Author, 2026
     boxes: {f1: [48, 116, 500, 312]}        # pinned [x, y, w, h] pt on a 960 x 540 page; omit = template layout
@@ -53,18 +74,19 @@ Never fix by shrinking type: the editor cannot go below the floor and neither sh
 livedeck check .                    # schema and files, with line numbers
 livedeck lint . --json              # findings {slide, el, rule, level, value, message, fix}; exit 1 on errors
 livedeck lint . --measure           # also measure text overflow in headless Chrome
-livedeck show SLIDE --json          # one slide's resolved elements, boxes, steps, lint
+livedeck show . 8 [--json]          # page 8 (or a slide id): elements, boxes, steps, lint, figure files and code
+livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo, --figure ID
 livedeck outline .                  # titles, takeaways and lint per slide
 livedeck op . '{"op": "set_text", "at": "slug/title", "text": "...", "expect": "old text"}'
 livedeck op . - < ops.jsonl          # many ops, one JSON per line, applied atomically
 livedeck op . --dry-run '...'        # print the YAML diff instead of writing
 livedeck export . -o build/deck.pdf [--final]
-livedeck shot SLIDE -o out.png [--step 2]
+livedeck shot . 8 -o out.png [--step 2]   # page 8 (or a slide id) as a PNG
 livedeck save . -m "message"        # git commit of the deck files
 ```
 
 Ops (docs/CONTRACT.md §2 in the livedeck repo): set_text, set_box, reset_box, set_style, set_step, set_notes,
-set_takeaway, set_cite, set_figure, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
+set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps. Pass `expect` (the text or box you saw) so a stale edit is
 refused instead of overwriting someone else's change.

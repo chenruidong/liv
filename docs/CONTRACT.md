@@ -56,6 +56,7 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | set_takeaway | slide, text, kind?, step?, expect? | creates or rewrites `takeaway` |
 | set_cite | slide, text | `cite` (empty removes) |
 | set_figure | at, src, label?, source? | the figure's `src` (and label/source when given) |
+| set_recipe | at, recipe, expect? | the figure's `recipe` (a mapping, written on one line, or a free-text string kept as is; null or {} removes it); `expect` is the recipe the caller saw, null or {} for none |
 | add_figure | slide, src, id?, label?, source? | appends to `figures` (converting `figure:` shorthand) |
 | add_element | slide, element | appends to `extras` (`element` = `{id, type, text|src, box|from,to, style?, step?}`; id made unique) |
 | remove_element | at | removes an extra, a figure (and its label), a body line, an aside; clears takeaway/cite/subtitle/byline/hero/label; sets title to '' |
@@ -89,7 +90,8 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
   `/api/layout {measured}` (→ `.livedeck/layout.json`), `/api/save {message}` (git commit), `/api/export {final, out?}`.
 - `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
-  image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`.
+  image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
+  (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target).
 - A group with `anchor` (the agenda asides) is placed by `render.js settle()`: after fonts and images load, the block
   is padded so that it centres on the anchor and stays inside its box.
 - Requests must come from localhost; POSTs carry the header `X-Livedeck: 1`.
@@ -113,11 +115,62 @@ docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the 
 ## 6. CLI (`cli.py`, entry point `livedeck`)
 
 `serve [DIR] [--port 8765] [--no-open]`, `export [DIR] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
-`shot [DIR] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [DIR] SLIDE [--json]`, `outline [DIR] [--json]`,
+`shot [DIR] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [DIR] SLIDE [--json] [--no-provider]`, `outline [DIR] [--json]`,
 `lint [DIR] [--json] [--measure]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
 `op [DIR] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the YAML diff),
+`fig [DIR] SLIDE [--figure ID] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
 `new DIR --from FIGURES_DIR [--title T]`, `import SLIDES_PY -o DIR`, `save [DIR] [-m MSG]`, `verify [DIR]`.
-`DIR` defaults to the current folder; every command works without a running server.
+`DIR` defaults to the current folder; every command works without a running server. `SLIDE` (show, shot, fig) is a
+slide id, a page number (`8` or `p8`; hidden slides have none) or a figure (its id, file name, stem or src); an id
+wins over a page number. Give `DIR` and `SLIDE` before the options (`fig . 8 --set k=v`): `--set` takes every word
+after it.
+
+`show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
+`{id, src, recipe, source, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
+provider_error?}` (`provider` only when the deck has a figure provider and it answered).
+
+## 8. Figures: `protect`, the figure provider and `fig` (`figs.py`)
+
+Two optional top-level keys of `deck.yaml`:
+
+```yaml
+protect: [../live]          # folders (relative to the deck) that livedeck never writes into, through a link or not
+figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600}
+```
+
+`protect` is enforced on every file livedeck writes outside `.livedeck/` and `deck.yaml`: `fig` (its swap and undo),
+a dropped image (`POST /api/upload`, HTTP 409), an export target and a `shot -o`. A write is refused when the folder
+it lands in resolves into a protected folder, or, for writes that follow links (upload, export, shot), when the file
+itself does. Folders are compared by device and inode, so the spelling (case, `..`, links) does not matter.
+Replacing a link in `figures/` that points into a protected folder is allowed: the link's directory entry is
+replaced, its target is not touched.
+
+The provider is the deck's own script, run as `PYTHON SCRIPT COMMAND ...` in the deck folder with `LIVEDECK_DECK` set.
+livedeck never imports it. It prints anything it likes; the **last line of stdout is one JSON value**; a non-zero exit
+is a failure whose last stderr lines livedeck shows. `NAME` is the figure's file name (`recipe.name` overrides it).
+
+| command | prints |
+| --- | --- |
+| `list` | `{"figures": [NAME, ...]}` |
+| `info NAME` | `{"name", "entry": {"file", "line", "code"}, "functions": [{"name", "file", "line"}, ...] (outermost first), "data": folder or null, "settings": [{"name", "value", "default"?, "in"?}], "overlay"?: folder, "overrides"?: [relative paths], "python"?}`; every key but `name` is optional |
+| `draw NAME OUT [--set JSON] [--box W_IN H_IN]` | draws the figure into `OUT` with the settings (a JSON object; absent = none); `--box` is the figure's box on the slide in inches, for providers that size text by its printed size |
+| `edit NAME [FILE]` | copies the file that draws `NAME` (or `FILE`) into the deck's overlay so it can be changed without touching the original: `{"path", "line"?, "copied_from": path or null when it was already there}` |
+
+`livedeck fig` works in the figure's folder `.livedeck/figs/<stem>-<first 6 hex of sha1(src)>/` (one per `src`, so
+`a/x.png` and `x.jpg` never share one). It draws the figure with the settings of `recipe.set` updated by
+`--set`/`--unset`/`--reset`, and, when the settings changed, a control with the old settings. It compares pixels
+(Pillow; 16-bit images exactly): new against the control (what the settings changed), the control against the
+current file (what this python, its fonts or edited code change anyway) and new against the current file, each as a
+count and a bounding box (an unreadable current file counts as none), and writes the changed region old | new as
+`diff.png` there. Then (not with `--dry`) it reloads deck.yaml (an edit made during the draw is kept; a recipe
+changed meanwhile makes `expect` refuse), applies `set_recipe`, renames the new file over the figure's directory
+entry (`os.replace`; a link is replaced, never written through) and saves deck.yaml; if that save fails the file is
+put back. What the entry was before (the link target, or a copy of the file) is kept as `NNN.json` (+ `NNN<suffix>`);
+a swap that fails leaves no entry. `--undo` restores the newest one and its recipe, refusing (without `--force`) if the
+file changed since that redraw. A figure inherited through `extends` is refused before drawing (its recipe lives on
+the other slide). `--edit` refuses `--set`, `--unset`, `--reset` and `--dry`. `--json` prints `{slide, page, figure, src, name, seconds, set,
+set_before, diff, effect, drift, before_after, replaced, recipe}` (a compare result is `{size, pixels, size_before?,
+changed, bbox}`; `before: null` for a new file).
 
 ## 7. Rendered DOM (`web/js/render.js`, used by editor, present, print and snapshot)
 

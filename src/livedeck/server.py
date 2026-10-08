@@ -284,6 +284,7 @@ class Session:
             raise HttpError(500, "the server port is not known yet")
         name = out or self._default_pdf_name(handout)
         target = Path(name) if Path(name).is_absolute() else self.dir / "build" / name
+        self._guard(target)
         result = export_mod.export_pdf(f"http://127.0.0.1:{self.port}", target, steps="final" if final else "all", handout=handout)
         self.rev.bump(f"exported {target.name} ({result.get('pages', '?')} pages, {result['seconds']} s)")
         return result
@@ -308,6 +309,7 @@ class Session:
         if not data:
             raise HttpError(400, "no file data")
         folder = self.dir / "figures"
+        self._guard(folder / name, follow=False)          # figures/ itself linked into a protected folder
         folder.mkdir(exist_ok=True)
         target = folder / name
         stem, suffix = target.stem, target.suffix
@@ -316,9 +318,19 @@ class Session:
             target = folder / f"{stem}-{n}{suffix}"
             n += 1
         if not target.exists():
+            self._guard(target)
             target.write_bytes(data)
         self.watcher.resync()
         return {"path": target.relative_to(self.dir).as_posix()}
+
+    def _guard(self, path: Path, follow: bool = True) -> None:
+        """409 when the folder ``path`` goes in (and, with ``follow``, ``path`` itself) resolves into a folder that
+        deck.yaml lists under ``protect``."""
+        from . import figs
+        try:
+            figs.guard(self.dir, figs.protected_roots(self.deck) if self.deck else [], path, follow=follow)
+        except figs.FigError as error:
+            raise HttpError(409, str(error)) from None
 
     def _default_pdf_name(self, handout: bool) -> str:
         meta = (self.deck.plain().get("meta") or {}) if self.deck else {}
