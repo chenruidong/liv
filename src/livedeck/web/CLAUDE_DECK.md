@@ -15,12 +15,15 @@ a second and shows a banner (with the line number) if the YAML does not parse. N
 3. **The inside of a figure** (tick width, colours, bin, window, panel height): never edit the figure's code or data
    in place, and never write into a folder listed under `protect:` in deck.yaml.
    - If the setting is listed: `livedeck fig . N --set KEY=VALUE` (several allowed; JSON values, e.g. `state.win=[-2,1]`).
+     With `figure_provider: {..., settings: code}` the value is written into the figure's code, not deck.yaml.
    - If it is not: `livedeck fig . N --edit` copies the drawing module into the deck's overlay and prints `file:line`.
-     Add a keyword argument there with a default that keeps the old drawing, then run `fig --set`.
+     Add a keyword argument there with a default that keeps the old drawing, then run `fig --set`. The editor's
+     "Figure settings" panel shows it as a control once the provider reports it (hints: `min max step choices label`).
    - Read the report. "the settings: ... all inside x .., y .." is what the change touched. A note that a redraw with
      the old settings already differs means this machine draws the figure differently from the one that made the file.
      Read the `diff.png` it names (old | new) before saying it worked. `--dry` draws without replacing,
-     `--undo` puts the previous file or link back, and `recipe.set` in deck.yaml keeps what the figure was drawn with.
+     `--undo` puts the previous file or link back, and `recipe.set` in deck.yaml (or, in code mode, the code) keeps what
+     the figure was drawn with.
 4. Look at the slide: `livedeck shot . N -o /tmp/pN.png`. A running editor reloads by itself.
 
 ## The slide format

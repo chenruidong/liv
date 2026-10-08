@@ -33,7 +33,9 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
 
 - `kind` is `text | image | group | rect | line | arrow`. `box` is `[x, y, w, h]` in pt (page 960 x 540), `null` for
   a line/arrow (use `start`/`end`) and for a body line (flows inside its `parent` group).
-- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72).
+- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72). `version` (figures)
+  changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
+  redrawn figure is never shown from the browser's cache.
 - `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS).
 - `steps` is the slide's step count; an element shows at step `s` when `step <= s` and (`until` is null or `s < until`).
 - Element ids per template: title `title subtitle hero byline`; figure/free `title <figure ids> label.<id> takeaway cite
@@ -92,6 +94,11 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
   (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target).
+- Figures (§8): `GET /api/figure?slide=&figure=` → `{slide, page, figure, src, file, history, kept_in, provider}`
+  (`provider` is the provider's `info`, `provider_error` instead when it fails); `POST /api/figure/set {slide, figure?,
+  set: {...}}` redraws through `figs.redraw` without the control draw or the diff sheet and returns `{report}`;
+  `POST /api/figure/undo {slide, figure?}`; `GET /api/figure/before?slide=&figure=` the file the last redraw replaced
+  (404 when there is none). One redraw at a time (409 while one runs); each pushes the deck with a message.
 - A group with `anchor` (the agenda asides) is placed by `render.js settle()`: after fonts and images load, the block
   is padded so that it centres on the anchor and stays inside its box.
 - Requests must come from localhost; POSTs carry the header `X-Livedeck: 1`.
@@ -135,8 +142,15 @@ Two optional top-level keys of `deck.yaml`:
 
 ```yaml
 protect: [../live]          # folders (relative to the deck) that livedeck never writes into, through a link or not
-figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600}
+figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600, settings: recipe}
 ```
+
+`settings` says where a figure's settings are kept: `recipe` (default) in the figure's `recipe.set` in deck.yaml,
+`code` in the code that draws it, through the provider's `set` (which the provider must then answer). In code mode
+`fig --set` draws with `recipe.set` + the new values, writes the new values with `set` (after the draws in the CLI,
+so the control still draws the old code; while the figure draws in the editor, which has no control) and removes
+those keys from `recipe.set`; a failed draw or swap puts the code back. `--unset` and `--reset` are refused there.
+The history entry keeps `code: {set, before, file}`; `--undo` calls `set --set BEFORE --unset NEW_KEYS`.
 
 `protect` is enforced on every file livedeck writes outside `.livedeck/` and `deck.yaml`: `fig` (its swap and undo),
 a dropped image (`POST /api/upload`, HTTP 409), an export target and a `shot -o`. A write is refused when the folder
@@ -155,6 +169,10 @@ is a failure whose last stderr lines livedeck shows. `NAME` is the figure's file
 | `info NAME` | `{"name", "entry": {"file", "line", "code"}, "functions": [{"name", "file", "line"}, ...] (outermost first), "data": folder or null, "settings": [{"name", "value", "default"?, "in"?}], "overlay"?: folder, "overrides"?: [relative paths], "python"?}`; every key but `name` is optional |
 | `draw NAME OUT [--set JSON] [--box W_IN H_IN]` | draws the figure into `OUT` with the settings (a JSON object; absent = none); `--box` is the figure's box on the slide in inches, for providers that size text by its printed size |
 | `edit NAME [FILE]` | copies the file that draws `NAME` (or `FILE`) into the deck's overlay so it can be changed without touching the original: `{"path", "line"?, "copied_from": path or null when it was already there}` |
+| `set NAME [--set JSON] [--unset JSON_LIST]` | (code mode) writes the settings into the code that draws `NAME` and removes the unset keys: `{"file", "line"?, "code"?, "before": {key: value it had, for keys that were written}}` |
+
+A setting in `info` may carry hints for the editor's controls: `min`, `max`, `step` (a slider), `choices` (a menu),
+`label`; a `#rrggbb` string value gets a colour picker, a boolean a checkbox. Settings with hints are shown first.
 
 `livedeck fig` works in the figure's folder `.livedeck/figs/<stem>-<first 6 hex of sha1(src)>/` (one per `src`, so
 `a/x.png` and `x.jpg` never share one). It draws the figure with the settings of `recipe.set` updated by

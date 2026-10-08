@@ -334,24 +334,22 @@ def _journal(deck: Deck, items: list[dict], summaries: list[str]) -> None:
 
 
 def cmd_fig(a):
-    """Redraw one figure through the deck's figure provider (figs.py), or copy its code to edit, or undo a redraw."""
+    """Redraw one figure through the deck's figure provider (figs.redraw), or copy its code to edit, or undo a redraw."""
     from . import figs, ops
     deck = _deck(a.dir)
     slide = _slide(deck, a.target)
     try:
         el = figs.pick_figure(slide, a.target, a.figure)
-        roots = figs.protected_roots(deck)
         if a.undo:
-            return _fig_undo(deck, slide, el, roots, a)
+            return _fig_undo(deck, slide, el, a)
         prov = figs.provider(deck)
         if prov is None:
             raise figs.FigError("this deck has no `figure_provider` in deck.yaml, so livedeck cannot redraw its figures "
                                 "(docs/CONTRACT.md §8 in the livedeck repo)")
-        name = figs.provider_name(el)
         if a.edit is not None:
             if a.set or a.unset or a.reset or a.dry:
                 raise figs.FigError("--edit only copies the drawing code; change it, then run fig again with --set")
-            result = figs.call(prov, deck.dir, "edit", name, *([a.edit] if a.edit else []))
+            result = figs.call(prov, deck.dir, "edit", figs.provider_name(el), *([a.edit] if a.edit else []))
             if a.json:
                 print(json.dumps(result, ensure_ascii=False))
                 return
@@ -359,80 +357,13 @@ def cmd_fig(a):
             origin = f" (copied from {_rel(deck, result['copied_from'])})" if result.get("copied_from") else " (already in the overlay)"
             print(f"edit {where}{origin}\nthen: livedeck fig {'' if a.dir == '.' else a.dir + ' '}{slide['number'] or slide['id']} --set KEY=VALUE")
             return
-        recipe_seen = el.get("recipe") or None                  # as it is in deck.yaml: the op's expect, what undo restores
-        recipe_before = recipe_seen if isinstance(recipe_seen, dict) else ({"note": recipe_seen} if recipe_seen else None)
-        set_before = figs.recipe_settings(el)
-        settings = {} if a.reset else dict(set_before)
-        for key in a.unset:
-            settings.pop(key, None)
-        settings.update(figs.parse_settings(a.set))
-        address = f"{slide['id']}/{el['id']}"
-        if settings != set_before and not a.dry and ops.Target(deck, address).figure() is None:
-            raise figs.FigError(f"figure {el['id']} comes from the slide {slide['id']} extends ({slide.get('extends')}); "
-                                f"redraw it there, so its recipe can be kept")
-        src = deck.dir / str(el["src"])
-        work = figs.history_dir(deck.dir, el)
-        work.mkdir(parents=True, exist_ok=True)
-        box = figs.box_inches(el)
-
-        def draw(values: dict, tag: str) -> Path:
-            out = work / f".{tag}-{os.getpid()}{src.suffix}"
-            figs.call(prov, deck.dir, "draw", name, str(out.resolve()), *(["--set", json.dumps(values)] if values else []),
-                      *(["--box", *map(str, box)] if box else []))
-            if not out.exists():
-                raise figs.FigError(f"the provider reported success but wrote no file at {out}")
-            return out
-
-        started = time.time()
-        drawn = draw(settings, "draw")
-        seconds = round(time.time() - started, 1)
-        current = src if src.exists() else None
-        diff = figs.compare(current, drawn)
-        # a control drawn here with the old settings separates what the settings changed from what this python, these
-        # fonts or edited code change anyway (a figure drawn on another machine differs in its text antialiasing)
-        control = draw(set_before, "control") if settings != set_before and not a.no_control else None
-        effect = figs.compare(control, drawn) if control else None
-        drift = figs.compare(current, control) if control and current else None
-        shown = (control, effect) if control else (current, diff)
-        sheet = figs.before_after(shown[0], drawn, shown[1].get("bbox"), work / "diff.png")
-        report = {"slide": slide["id"], "page": slide["number"], "figure": el["id"], "src": el["src"], "name": name,
-                  "seconds": seconds, "set": settings, "set_before": set_before, "diff": diff, "effect": effect,
-                  "drift": drift, "before_after": str(sheet)}
-        if a.dry:
-            kept = work / f"dry{src.suffix}"
-            os.replace(drawn, kept)
-            report.update(dry=True, drawn=str(kept))
-            return _fig_report(deck, report, a)
-        recipe = dict(recipe_before or {})
-        if settings:
-            recipe["set"] = settings
-        else:
-            recipe.pop("set", None)
-        changes = []
-        if (recipe or None) != (recipe_before or None):
-            changes = [{"op": "set_recipe", "at": address, "recipe": recipe or None, "expect": recipe_seen}]
-        # deck.yaml as it is now, not as it was before the draw: an edit made meanwhile (the editor, an op, a hand
-        # edit) is kept, and a recipe changed meanwhile makes `expect` refuse before the file moves
-        deck = _deck(str(deck.dir)) if changes else deck
-        summaries = ops.apply_all(deck, changes)
-        record = figs.swap_in(deck, el, drawn, {"set": settings, "recipe_before": recipe_seen, "seconds": seconds,
-                                                "changed": diff.get("changed")}, roots)
-        if changes:
-            try:
-                deck.save()
-            except Exception:
-                figs.undo(deck, el, roots, force=True)          # deck.yaml unchanged, so the file goes back too
-                raise
-            _journal(deck, changes, summaries)
-        report.update(replaced={"link": record["link"], "kept": record["n"]}, recipe=recipe or None)
+        report = figs.redraw(deck.dir, slide["id"], el["id"], settings_given=figs.parse_settings(a.set), unset=a.unset,
+                             reset=a.reset, dry=a.dry, control=not a.no_control)
         _fig_report(deck, report, a)
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
     except (figs.FigError, DeckError, OSError) as error:
         raise SystemExit(f"livedeck: {error}") from None
-    finally:
-        for tmp in (deck.dir / ".livedeck" / figs.HISTORY).glob(f"*/.*-{os.getpid()}.*"):
-            tmp.unlink(missing_ok=True)
 
 
 def _change(d: dict | None) -> str:
@@ -455,7 +386,8 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return
     what = ", ".join(f"{k}={json.dumps(v)}" for k, v in r["set"].items()) or "no settings"
-    before = ", ".join(f"{k}={json.dumps(v)}" for k, v in r["set_before"].items()) or "none"
+    was = (r.get("code") or {}).get("before") if r.get("kept_in") == "code" else r["set_before"]
+    before = ", ".join(f"{k}={json.dumps(v)}" for k, v in (was or {}).items()) or ("defaults" if r.get("code") else "none")
     print(f"p{r['page'] or '-'} {r['slide']} / {r['figure']}  {r['src']}" + ("   (dry run: nothing replaced)" if r.get("dry") else ""))
     print(f"  drawn in {r['seconds']} s with {what} (before: {before})")
     if r.get("effect") is not None:
@@ -467,7 +399,8 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
         print(f"  against the current file: {_change(r['diff'])}")
     else:
         print(f"  against the current file: {_change(r['diff'])}")
-    print(f"  before | after: {_rel(deck, r['before_after'])}")
+    if r.get("before_after"):
+        print(f"  before | after: {_rel(deck, r['before_after'])}")
     if r.get("dry"):
         print(f"  drawn file: {_rel(deck, r['drawn'])}")
         return
@@ -475,32 +408,24 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
     kind = f"a link to {replaced['link']}" if replaced["link"] else "the previous file"
     here = "" if a.dir == "." else f"{a.dir} "
     print(f"  replaced {kind} (livedeck fig {here}{r['page'] or r['slide']} --undo puts it back)")
-    print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
+    if r.get("code"):
+        c = r["code"]
+        print(f"  code: {_rel(deck, c.get('file'))}:{c.get('line', '?')}  {' '.join(str(c.get('code', '')).split())[:160]}")
+    if r.get("recipe") or r.get("kept_in") != "code":
+        print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
 
 
-def _fig_undo(deck: Deck, slide: dict, el: dict, roots, a) -> None:
-    from . import figs, ops
-    current = el.get("recipe") or None
-    folder = figs.history_dir(deck.dir, el)
-    records = sorted(folder.glob("[0-9][0-9][0-9].json")) if folder.is_dir() else []
-    restore = json.loads(records[-1].read_text(encoding="utf-8")).get("recipe_before") if records else None
-    changes = []
-    if records and (restore or None) != (current or None):
-        changes = [{"op": "set_recipe", "at": f"{slide['id']}/{el['id']}", "recipe": restore or None, "expect": current}]
-    summaries = ops.apply_all(deck, changes)
-    record = figs.undo(deck, el, roots, force=a.force)
-    if changes:
-        try:
-            deck.save()
-        except DeckError as error:
-            raise figs.FigError(f"{el['src']} is restored, but deck.yaml could not be written, so its recipe is still "
-                                f"{json.dumps(current)}: {error}") from None
-        _journal(deck, changes, summaries)
+def _fig_undo(deck: Deck, slide: dict, el: dict, a) -> None:
+    from . import figs
+    out = figs.undo_redraw(deck.dir, slide["id"], el["id"], force=a.force)
     if a.json:
-        print(json.dumps({"restored": record, "recipe": restore}, ensure_ascii=False, indent=1))
+        print(json.dumps(out, ensure_ascii=False, indent=1))
         return
+    record, restore = out["restored"], out["recipe"]
     kind = f"the link to {record['link']}" if record.get("link") else f"the file from before {record['at']}"
-    print(f"{el['src']}: restored {kind}; recipe: {json.dumps(restore, ensure_ascii=False) if restore else 'none'}")
+    code = out.get("code")
+    tail = f"; settings back in {_rel(deck, code.get('file'))}: {code.get('code', '').strip()[:120]}" if code else ""
+    print(f"{el['src']}: restored {kind}; recipe: {json.dumps(restore, ensure_ascii=False) if restore else 'none'}{tail}")
 
 
 def cmd_new(a):

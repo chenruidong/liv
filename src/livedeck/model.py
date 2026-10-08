@@ -263,7 +263,7 @@ class Deck:
             for k, (fig, (fbox, lbox)) in enumerate(zip(figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))):
                 fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
                 src = str(fig.get("src", ""))
-                add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src), crop=fig.get("crop"),
+                add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src), version=_image_version(self.dir / src), crop=fig.get("crop"),
                     step=int(fig.get("step") or 1), until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"),
                     sha=fig.get("sha"), path=["figures", k])
                 if lbox is not None:
@@ -422,6 +422,16 @@ def _image_size(path: Path) -> list | None:
         _size_cache[key] = _read_image_size(path)
     value = _size_cache[key]
     return list(value) if value else None
+
+
+def _image_version(path: Path) -> str | None:
+    """Changes whenever the file does (a redraw, a swapped link): the page asks for ``?v=`` this, so it never shows a
+    cached old drawing."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
 
 
 def _read_image_size(path: Path):

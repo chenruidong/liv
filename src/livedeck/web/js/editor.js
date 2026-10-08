@@ -142,6 +142,7 @@ function renderSlideView() {
   $("slide-head").style.visibility = "";
   S.step = Math.max(1, Math.min(S.step, slide.steps || 1));
   stage.innerHTML = "";
+  FIG.before = false;
   const section = renderSlide(slide, theme(), S.step, { editor: true });
   stage.appendChild(section);
   settle(section, slide);
@@ -228,6 +229,16 @@ function renderOverlay(slide) {
     dot.onclick = () => select(f.el);
     ov.appendChild(dot);
   }
+  // a figure being redrawn, or showing its previous drawing
+  for (const fel of slide.elements.filter(e => e.kind === "image" && e.box)) {
+    const key = figKey(slide, fel), sel = S.sel === fel.id;
+    if (FIG.busy !== key && !(FIG.before && sel)) continue;
+    const p = pxBox(drawnRect(fel));
+    const tag = document.createElement("div"); tag.className = "fig-tag" + (FIG.busy === key ? " busy" : " before");
+    tag.textContent = FIG.busy === key ? "drawing…" : "before (B: after)";
+    Object.assign(tag.style, { left: `${p.left + 6}px`, top: `${p.top + 6}px` });
+    ov.appendChild(tag);
+  }
   // selection
   const el = selected();
   if (el) {
@@ -280,7 +291,7 @@ function renderSide() {
 function renderInspector() {
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
-  if (!slide || !el) { box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
+  if (!slide || !el) { $("panel-figure").hidden = true; box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
   const b = elBox(el, slide) || [0, 0, 0, 0];
   const st = el.style || {};
   const geo = (el.kind === "line" || el.kind === "arrow") ? `<div class="row"><label>from</label>${el.start.map(v => Math.round(v)).join(", ")} <label>to</label>${el.end.map(v => Math.round(v)).join(", ")}</div>`
@@ -292,6 +303,8 @@ function renderInspector() {
   const img = el.kind === "image" ? `<div class="row"><span class="muted mono">${esc(el.src || "")}${el.natural ? ` · ${el.natural[0]}×${el.natural[1]} px` : ""}</span></div>
       <div class="row"><input type="text" class="wide" id="ins-source" placeholder="source (where this figure comes from; speaker layer)" value="${esc(el.source || "")}"></div>` : "";
   const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}</span></div>` : "";
+  const figpanel = el.kind === "image" && el.role === "figure";
+  $("panel-figure").hidden = !figpanel;
   box.innerHTML = geo + font + stepRow + img + text + `<div class="actions">
       ${el.pinned ? `<button class="btn small" id="ins-reset">Reset box (0)</button>` : `<span class="muted">template box</span>`}
       ${el.kind === "text" && el.role !== "takeaway" ? `<button class="btn small" id="ins-demote" title="N">To notes</button><button class="btn small" id="ins-promote" title="T">To takeaway</button>` : ""}
@@ -308,6 +321,131 @@ function renderInspector() {
   const dem = $("ins-demote"); if (dem) dem.onclick = () => demote();
   const pro = $("ins-promote"); if (pro) pro.onclick = () => promote();
   const rem = $("ins-remove"); if (rem) rem.onclick = () => removeSelected();
+  if (figpanel) renderFigurePanel(slide, el);
+}
+
+// ------------------------------------------------------------------------------------------ figure settings ---
+// The selected figure's settings, as the deck's figure provider reads them from the code that draws it. A change
+// redraws the figure on the server (which keeps the value in that code, or in the recipe) and the new file arrives with
+// the next deck push. B shows the drawing the last redraw replaced.
+const FIG = { info: {}, busy: null, pending: null, report: {}, before: false };
+const figKey = (slide, el) => `${slide.id}/${el.id}`;
+const figQuery = (slide, el) => `slide=${encodeURIComponent(slide.id)}&figure=${encodeURIComponent(el.id)}`;
+
+async function loadFigure(slide, el) {
+  const key = figKey(slide, el), version = el.version || "";
+  const have = FIG.info[key];
+  if (have && have.version === version) return;
+  FIG.info[key] = { version, data: have ? have.data : null, loading: true };
+  const data = await fetch(`/api/figure?${figQuery(slide, el)}`).then(r => r.json()).catch(e => ({ ok: false, error: String(e) }));
+  if (!FIG.info[key] || FIG.info[key].version !== version) return;          // a newer drawing arrived meanwhile
+  FIG.info[key] = { version, data };
+  const s = current(), sel = selected();
+  if (s && sel && figKey(s, sel) === key) renderFigurePanel(s, sel);
+}
+
+function figControl(s, i) {
+  const v = s.value, label = esc(s.label || s.name);
+  const title = esc(`${s.name}${"default" in s ? ` · default ${JSON.stringify(s.default)}` : ""}${s.in ? ` · ${s.in}` : ""}`);
+  const row = (inner) => `<div class="frow" title="${title}"><label>${label}</label>${inner}</div>`;
+  if (Array.isArray(s.choices)) return row(`<select data-fs="${i}" class="btn small">${s.choices.map(c => `<option value="${esc(JSON.stringify(c))}"${JSON.stringify(c) === JSON.stringify(v) ? " selected" : ""}>${esc(String(c))}</option>`).join("")}</select>`);
+  if (typeof v === "boolean") return row(`<input type="checkbox" data-fs="${i}"${v ? " checked" : ""}>`);
+  if (typeof v === "number" && s.min != null && s.max != null) return row(`<input type="range" data-fs="${i}" min="${s.min}" max="${s.max}" step="${s.step || "any"}" value="${v}"><input type="number" data-fs="${i}" step="${s.step || "any"}" value="${v}">`);
+  if (typeof v === "number") return row(`<input type="number" data-fs="${i}" step="${s.step || "any"}" value="${v}">`);
+  if (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v)) return row(`<input type="color" data-fs="${i}" value="${v}"><span class="mono muted">${esc(v)}</span>`);
+  if (typeof v === "string") return row(`<input type="text" data-fs="${i}" value="${esc(v)}">`);
+  return row(`<input type="text" class="json" data-fs="${i}" value="${esc(JSON.stringify(v))}">`);
+}
+
+function figValue(s, inp) {
+  if (inp.type === "checkbox") return inp.checked;
+  if (inp.tagName === "SELECT") return JSON.parse(inp.value);
+  if (inp.type === "range" || inp.type === "number") { const x = parseFloat(inp.value); return Number.isFinite(x) ? x : s.value; }
+  if (inp.classList.contains("json")) { try { return JSON.parse(inp.value); } catch { return inp.value; } }
+  return inp.value;
+}
+
+const relPath = (p) => { const d = S.payload.dir || ""; return p && p.startsWith(d + "/") ? p.slice(d.length + 1) : p && p.includes("/live/") ? "../live/" + p.split("/live/").pop() : p || "?"; };
+
+function renderFigurePanel(slide, el) {
+  const box = $("figpanel"); if (!box) return;
+  const key = figKey(slide, el), entry = FIG.info[key];
+  if (!entry || entry.version !== (el.version || "")) loadFigure(slide, el);
+  const data = entry && entry.data;
+  if (!data) { box.innerHTML = `<h4>Figure settings</h4><div class="muted">Reading the code that draws it…</div>`; return; }
+  const info = data.provider;
+  if (!info) { box.innerHTML = `<h4>Figure settings</h4><div class="muted">${esc(data.error || data.provider_error || "No figure_provider in deck.yaml, so livedeck cannot redraw this figure.")}</div>`; return; }
+  const settings = info.settings || [];
+  const declared = settings.map((s, i) => [s, i]).filter(([s]) => s.label || s.min != null || Array.isArray(s.choices));
+  const rest = settings.map((s, i) => [s, i]).filter(([s]) => !(s.label || s.min != null || Array.isArray(s.choices)));
+  const entryAt = info.entry ? `${relPath(info.entry.file)}:${info.entry.line}` : "";
+  const fns = (info.functions || []).map(f => `${f.name} ${relPath(f.file).split("/").pop()}:${f.line}`).join(" → ");
+  const rep = FIG.report[key];
+  const pct = (d) => d && d.changed != null && d.pixels ? `${(100 * d.changed / d.pixels).toFixed(1)}% of pixels changed` : d && d.size_before ? "size changed" : "";
+  const busy = FIG.busy === key;
+  box.innerHTML = `<h4>Figure settings <span class="muted">${data.kept_in === "code" ? "kept in the code" : "kept in deck.yaml recipe"}</span><button class="btn small ghost" id="fig-refresh" title="Read the settings from the code again">↻</button></h4>
+    <div class="fcode mono" title="${esc(info.entry ? info.entry.code : "")}">${esc(entryAt)}${fns ? `<br>${esc(fns)}` : ""}</div>
+    ${declared.map(([s, i]) => figControl(s, i)).join("") || `<div class="muted">No declared settings yet: ask Claude for one (it adds a keyword and a SETTINGS entry).</div>`}
+    ${rest.length ? `<details${FIG.open ? " open" : ""}><summary class="muted">${rest.length} more setting${rest.length > 1 ? "s" : ""}</summary>${rest.map(([s, i]) => figControl(s, i)).join("")}</details>` : ""}
+    <div class="fstatus${busy ? " busy" : ""}">${busy ? "drawing…" : rep ? `redrawn in ${rep.seconds} s · ${pct(rep.diff)}${rep.code ? ` · written into ${esc(relPath(rep.code.file).split("/").pop())}:${rep.code.line}` : ""}` : ""}</div>
+    <div class="actions">${data.history ? `<button class="btn small" id="fig-before" title="Show the drawing the last redraw replaced (B)">Before / after (B)</button><button class="btn small" id="fig-undo" title="Put back the previous drawing and its settings">Undo redraw</button>` : ""}</div>`;
+  const det = box.querySelector("details"); if (det) det.ontoggle = () => { FIG.open = det.open; };
+  box.querySelectorAll("[data-fs]").forEach(inp => {
+    const s = settings[+inp.dataset.fs];
+    if (inp.type === "range") inp.oninput = () => { const n = inp.parentElement.querySelector('input[type="number"]'); if (n) n.value = inp.value; };
+    if (inp.type === "color") inp.oninput = () => { const m = inp.parentElement.querySelector(".mono"); if (m) m.textContent = inp.value; };
+    inp.onchange = () => {
+      const value = figValue(s, inp);
+      if (JSON.stringify(value) === JSON.stringify(s.value)) return;
+      s.value = value;
+      setFigure(slide, el, { [s.name]: value });
+    };
+    inp.onkeydown = (e) => e.stopPropagation();
+  });
+  const rf = $("fig-refresh"); if (rf) rf.onclick = () => { delete FIG.info[key]; renderFigurePanel(slide, el); };
+  const bf = $("fig-before"); if (bf) bf.onclick = () => toggleBefore();
+  const un = $("fig-undo"); if (un) un.onclick = () => undoFigure(slide, el);
+}
+
+async function setFigure(slide, el, values) {
+  const key = figKey(slide, el);
+  if (FIG.busy) { FIG.pending = { slide, el, values: { ...(FIG.pending && FIG.pending.key === key ? FIG.pending.values : {}), ...values }, key }; return; }
+  FIG.busy = key; FIG.before = false;
+  renderOverlay(current() || slide); renderFigurePanel(slide, el);
+  const r = await post("/api/figure/set", { slide: slide.id, figure: el.id, set: values });
+  FIG.busy = null;
+  if (r.ok) FIG.report[key] = r.report; else { toast(r.error || "the redraw failed", "error"); delete FIG.info[key]; }
+  const s = current(), sel = selected();
+  if (s) renderOverlay(s);
+  if (s && sel && figKey(s, sel) === key) renderFigurePanel(s, sel);
+  if (FIG.pending) { const p = FIG.pending; FIG.pending = null; setFigure(p.slide, p.el, p.values); }
+}
+
+async function undoFigure(slide, el) {
+  const key = figKey(slide, el);
+  if (FIG.busy) return toast("A redraw is still running");
+  FIG.busy = key; renderOverlay(slide);
+  const r = await post("/api/figure/undo", { slide: slide.id, figure: el.id });
+  FIG.busy = null; delete FIG.report[key];
+  if (!r.ok) toast(r.error || "undo failed", "error");
+  const s = current(); if (s) renderOverlay(s);
+}
+
+function toggleBefore() {
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "image") return;
+  const node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`); const img = node && node.querySelector("img"); if (!img) return;
+  if (FIG.before) { FIG.before = false; return renderSlideView(); }
+  const probe = new Image();
+  probe.onload = () => {
+    FIG.before = true;
+    const clip = node.querySelector(".clip");
+    if (clip) Object.assign(clip.style, { left: "0", top: "0", width: "100%", height: "100%" });
+    Object.assign(img.style, { left: "0", top: "0", width: "100%", height: "100%", objectFit: "contain" });
+    img.src = probe.src;
+    renderOverlay(slide);
+  };
+  probe.onerror = () => toast("No earlier drawing of this figure yet: change a setting first");
+  probe.src = `/api/figure/before?${figQuery(slide, el)}&t=${Date.now()}`;
 }
 
 // ------------------------------------------------------------------------------------------------- editing ---
@@ -655,6 +793,7 @@ document.addEventListener("keydown", async (e) => {
     case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
     case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
     case "p": case "P": if (!mod) { e.preventDefault(); return $("present").onclick(); } return;
+    case "b": case "B": if (!mod && el && el.kind === "image") { e.preventDefault(); return toggleBefore(); } return;
     case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:
