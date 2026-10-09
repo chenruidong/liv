@@ -110,3 +110,24 @@ body.talk #side, body.talk #film, body.talk #slide-head, body.talk #steps { disp
 body.talk #stage-wrap { padding: 24px; }
 body.talk #layout { background: #15191e; }
 .drop-target #stage-box { outline: 3px dashed var(--ui-accent); outline-offset: 4px; }
+
+/* figure settings (inspector) and the tags on a figure being redrawn */
+#panel-figure { flex: none; max-height: 55vh; }
+#figpanel h4 { margin: 0 0 6px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ui-muted); display: flex; gap: 8px; align-items: baseline; }
+#figpanel h4 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+#figpanel h4 .btn { margin-left: auto; padding: 0 6px; }
+#figpanel .fcode { font-size: 11px; color: var(--ui-muted); margin-bottom: 6px; overflow-wrap: anywhere; }
+#figpanel .fcache { font-size: 11px; margin-bottom: 4px; overflow-wrap: anywhere; }
+#figpanel .frow { display: flex; gap: 6px; align-items: center; margin: 3px 0; }
+#figpanel .frow label { flex: 0 0 112px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#figpanel .frow input[type="range"] { flex: 1; min-width: 60px; }
+#figpanel .frow input[type="number"] { width: 64px; }
+#figpanel .frow input[type="text"] { flex: 1; min-width: 0; font-size: 12px; }
+#figpanel details { margin-top: 4px; }
+#figpanel details summary { cursor: pointer; font-size: 12px; }
+#figpanel .fstatus { min-height: 16px; margin-top: 6px; font-size: 12px; color: var(--ui-muted); }
+#figpanel .fstatus.busy { color: #0b7285; font-weight: 600; }
+.fig-tag { position: absolute; z-index: 6; padding: 3px 9px; border-radius: 6px; font: 600 13px/1.3 system-ui, sans-serif; pointer-events: none; }
+.fig-tag.busy { background: #0b7285; color: #fff; animation: figpulse 1s ease-in-out infinite; }
+.fig-tag.before { background: #f59f00; color: #1f2933; }
+@keyframes figpulse { 50% { opacity: .55; } }

@@ -1,0 +1,275 @@
+"""Weekly decks (`kind: weekly`): the template's look and slides, sections and points, their ops, the lint profile,
+and `livedeck new --weekly` with last week carried over."""
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from livedeck import cli, lint, ops, theme, weekly, yamlio
+from livedeck.model import Deck
+
+DECK = """livedeck: 1
+kind: weekly
+meta: {title: Weekly, date: '2026-10-15'}
+sections:
+  - id: neural
+    title: Neural analysis
+    points:
+      - {id: decoding, label: World decoding, text: ACC tells PP from PM before the outcome.}
+      - {id: geometry, label: Geometry}
+  - id: psy
+    title: Human psychophysics
+    points: []
+slides:
+  - {id: last-week, template: last-week}
+  - {id: this-week, template: this-week}
+  - {id: neural-overview, template: overview, section: neural}
+  - id: neural-decoding
+    template: point
+    section: neural
+    point: decoding
+    body:
+      - What we did and what we expected.
+      - {text: The result and what it means., step: 2}
+    figures:
+      - {id: auc, src: figures/a.png, step: 2}
+  - {id: neural-summary, template: summary, section: neural, body: [Found it, 'Next: more sessions']}
+"""
+
+
+@pytest.fixture
+def deck_dir(tmp_path: Path) -> Path:
+    (tmp_path / "figures").mkdir()
+    for name in ("a.png", "b.png", "c.png"):
+        Image.new("RGB", (800, 400), "white").save(tmp_path / "figures" / name, dpi=(200, 200))
+    (tmp_path / "deck.yaml").write_text(DECK, encoding="utf-8")
+    return tmp_path
+
+
+def resolved(deck_dir: Path) -> dict:
+    return Deck.load(deck_dir).resolved()
+
+
+def slide(r: dict, sid: str) -> dict:
+    return next(s for s in r["slides"] if s["id"] == sid)
+
+
+def els(s: dict) -> dict:
+    return {e["id"]: e for e in s["elements"]}
+
+
+def apply(deck_dir: Path, *items: dict) -> list[str]:
+    deck = Deck.load(deck_dir)
+    out = ops.apply_all(deck, list(items))
+    deck.save()
+    return out
+
+
+# ------------------------------------------------------------------------------------------------- the look ---
+def test_weekly_theme_is_the_templates(deck_dir):
+    th = Deck.load(deck_dir).theme
+    assert th["colors"]["paper"] == "#d5d5d5" and th["fonts"]["sans"] == "Helvetica Neue"
+    assert th["roles"]["title"]["size"] == 42.5 and th["roles"]["title"]["align"] == "left"
+    assert th["roles"]["body"]["size"] == 24 and th["roles"]["body"]["italic"] is True
+    assert th["page_numbers"] is False and th["budgets"]["max_figures"] == 2
+    assert theme.load_theme(deck_dir, None)["colors"]["paper"] == "#ffffff"        # a talk deck keeps its own
+
+
+def test_titles_and_bullets_come_from_the_sections(deck_dir):
+    r = resolved(deck_dir)
+    assert r["kind"] == "weekly" and [s["id"] for s in r["sections"]] == ["neural", "psy"]
+    point = els(slide(r, "neural-decoding"))
+    assert point["title"]["text"] == "Neural analysis" and point["title"]["path"] == ["sections", 0, "title"]
+    assert point["title"]["deck_level"] is True
+    assert point["subtitle"]["text"] == "World decoding" and point["subtitle"]["path"] == ["sections", 0, "points", 0, "label"]
+    assert point["body.1"]["bullet"] is True and point["body.1"]["step"] == 2
+    this = els(slide(r, "this-week"))
+    lines = [e["text"] for e in slide(r, "this-week")["elements"] if e.get("bullet")]
+    assert lines == ["Neural analysis", "World decoding", "Geometry", "Human psychophysics"]
+    assert this["items.neural.decoding"]["level"] == 2 and this["items.neural"]["level"] == 1
+    overview = els(slide(r, "neural-overview"))
+    assert overview["subtitle"]["text"] == "Overview"
+    assert overview["points.decoding"]["text"] == "ACC tells PP from PM before the outcome."
+    assert overview["points.geometry"]["text"] == "Geometry"                         # no sentence yet: its label
+    assert els(slide(r, "neural-summary"))["subtitle"]["text"] == "Summary"
+    assert els(slide(r, "last-week"))["title"]["text"] == "Last week"
+    assert not any(e["id"] == "number" for s in r["slides"] for e in s["elements"])  # no page numbers
+
+
+def test_figures_go_in_the_right_column(deck_dir):
+    one = els(slide(resolved(deck_dir), "neural-decoding"))
+    g = theme.WEEKLY["weekly"]
+    assert one["auc"]["box"] == [g["figure_left"], g["figure_top"], g["figure_right"] - g["figure_left"], g["figure_bottom"] - g["figure_top"]]
+    assert one["body"]["box"][0] == g["column_left"] and one["body"]["box"][0] + one["body"]["box"][2] == g["column_right"]
+    apply(deck_dir, {"op": "add_figure", "slide": "neural-decoding", "src": "figures/b.png", "id": "time", "step": 3})
+    two = els(slide(resolved(deck_dir), "neural-decoding"))
+    top, bottom = two["auc"]["box"], two["time"]["box"]
+    assert top[1] == g["figure_top"] and bottom[1] + bottom[3] == pytest.approx(g["figure_bottom"])
+    assert bottom[1] == pytest.approx(top[1] + top[3] + g["figure_gap"])
+    assert slide(resolved(deck_dir), "neural-decoding")["template"] == "point"       # adding a figure keeps it weekly
+    text_only = els(slide(resolved(deck_dir), "neural-summary"))
+    assert text_only["body"]["box"][0] == g["left"]                                    # no figure: full width
+
+
+def test_hints_only_while_a_slide_is_empty(deck_dir):
+    r = resolved(deck_dir)
+    assert els(slide(r, "last-week"))["hint"]["hint"] is True
+    assert "hint" not in els(slide(r, "neural-decoding"))
+    assert "hint" not in els(slide(r, "this-week"))                                   # drawn from the sections
+    apply(deck_dir, {"op": "set_sections", "sections": []})
+    assert "hint" in els(slide(resolved(deck_dir), "this-week"))
+
+
+# --------------------------------------------------------------------------------------------------- ops ---
+def test_editing_a_derived_title_renames_the_section(deck_dir):
+    apply(deck_dir, {"op": "set_text", "at": "neural-decoding/title", "text": "Neural data", "expect": "Neural analysis"})
+    r = resolved(deck_dir)
+    assert els(slide(r, "neural-summary"))["title"]["text"] == "Neural data"
+    assert els(slide(r, "this-week"))["items.neural"]["text"] == "Neural data"
+    apply(deck_dir, {"op": "set_text", "at": "this-week/items.neural.geometry", "text": "Population geometry"},
+          {"op": "set_text", "at": "neural-overview/points.geometry", "text": "PM sits between PP and MM."})
+    sec = Deck.load(deck_dir).plain()["sections"][0]
+    assert sec["points"][1] == {"id": "geometry", "label": "Population geometry", "text": "PM sits between PP and MM."}
+    with pytest.raises(ops.OpError, match="changed since"):
+        apply(deck_dir, {"op": "set_text", "at": "neural-decoding/title", "text": "x", "expect": "Neural analysis"})
+    with pytest.raises(ops.OpError, match="the deck's text"):
+        apply(deck_dir, {"op": "remove_element", "at": "neural-decoding/subtitle"})
+
+
+def test_add_section_and_point_put_slides_in_order(deck_dir):
+    apply(deck_dir, {"op": "add_section", "title": "Modeling"})
+    apply(deck_dir, {"op": "add_point", "section": "psy", "label": "Speed and accuracy", "slide": {"body": ["What we did"]}})
+    apply(deck_dir, {"op": "add_point", "section": "neural", "label": "Second look", "after": "decoding"})
+    order = [s["id"] for s in resolved(deck_dir)["slides"]]
+    assert order.index("neural-second-look") == order.index("neural-decoding") + 1
+    assert order.index("neural-second-look") < order.index("neural-summary")
+    assert order[-3:] == ["psy-speed-and-accuracy", "modeling-overview", "modeling-summary"]
+    psy = slide(resolved(deck_dir), "psy-speed-and-accuracy")
+    assert els(psy)["title"]["text"] == "Human psychophysics" and els(psy)["subtitle"]["text"] == "Speed and accuracy"
+    with pytest.raises(ops.OpError, match="no section"):
+        apply(deck_dir, {"op": "add_point", "section": "nope", "label": "x"})
+    apply(deck_dir, {"op": "remove_section", "section": "modeling"})
+    assert "modeling-overview" not in [s["id"] for s in resolved(deck_dir)["slides"]]
+
+
+def test_add_line_and_no_takeaway(deck_dir):
+    summary = apply(deck_dir, {"op": "add_line", "slide": "neural-decoding", "text": "One more thing", "step": 3})
+    assert "body.2" in summary[0]
+    body = Deck.load(deck_dir).plain()["slides"][3]["body"]
+    assert body[-1] == {"text": "One more thing", "step": 3}
+    with pytest.raises(ops.OpError, match="no takeaway"):
+        apply(deck_dir, {"op": "promote_to_takeaway", "at": "neural-decoding/body.0"})
+    with pytest.raises(ops.OpError, match="no takeaway"):
+        apply(deck_dir, {"op": "set_takeaway", "slide": "neural-decoding", "text": "So what"})
+
+
+def test_set_sections_checks_ids_and_expect(deck_dir):
+    current = Deck.load(deck_dir).plain()["sections"]
+    with pytest.raises(ops.OpError, match="duplicate point"):
+        apply(deck_dir, {"op": "set_sections", "sections": [{"id": "a", "title": "A", "points": [{"id": "p", "label": "x"}]},
+                                                              {"id": "b", "title": "B", "points": [{"id": "p", "label": "y"}]}]})
+    with pytest.raises(ops.OpError, match="changed since"):
+        apply(deck_dir, {"op": "set_sections", "sections": [], "expect": []})
+    apply(deck_dir, {"op": "set_sections", "sections": current[:1], "expect": current})
+    assert [s["id"] for s in Deck.load(deck_dir).plain()["sections"]] == ["neural"]
+
+
+def test_check_flags_unknown_sections_and_points(deck_dir):
+    text = (deck_dir / "deck.yaml").read_text().replace("point: decoding", "point: nope")
+    (deck_dir / "deck.yaml").write_text(text + "  - {id: stray, template: overview, section: ghost}\n")
+    messages = [f.message for f in Deck.load(deck_dir).findings]
+    assert any("point 'nope'" in m for m in messages) and any("section 'ghost'" in m for m in messages)
+
+
+# -------------------------------------------------------------------------------------------------- lint ---
+def rules(deck_dir: Path, sid: str | None = None) -> dict:
+    found = lint.lint(resolved(deck_dir))
+    return {f["rule"]: f for f in found if sid is None or f["slide"] == sid}
+
+
+def test_weekly_lint_follows_the_template(deck_dir):
+    long = " ".join(["word"] * 40)
+    apply(deck_dir, {"op": "add_line", "slide": "neural-summary", "text": long})
+    found = rules(deck_dir)
+    assert "words" not in found and "label_not_claim" not in found and "figure_area" not in found
+    assert found["bullet_words"]["slide"] == "neural-summary" and found["bullet_words"]["fix"]["op"] == "demote_to_notes"
+    apply(deck_dir, {"op": "add_figure", "slide": "neural-decoding", "src": "figures/b.png", "id": "b", "step": 2},
+          {"op": "add_line", "slide": "neural-decoding", "text": "Another", "step": 2})
+    found = rules(deck_dir, "neural-decoding")
+    assert found["one_new_thing"]["value"] == 2
+    apply(deck_dir, {"op": "add_figure", "slide": "neural-decoding", "src": "figures/c.png", "id": "c"})
+    found = rules(deck_dir, "neural-decoding")
+    assert found["too_many"]["value"] == 3
+    assert found["first_build_text"]["fix"] == {"op": "set_step", "at": "neural-decoding/c", "step": 2}
+
+
+def test_annotations_have_their_own_floor(deck_dir):
+    apply(deck_dir, {"op": "add_element", "slide": "neural-decoding",
+                     "element": {"id": "note", "type": "text", "text": "callout", "box": [700, 300, 120, 40], "style": "annotation"}})
+    note = els(slide(resolved(deck_dir), "neural-decoding"))["note"]
+    assert note["role"] == "annotation" and note["style"]["size"] == 15.5
+    assert "min_pt" not in rules(deck_dir, "neural-decoding")                        # 15.5 pt: above the 14 floor
+    text = re.sub(r"(\n\s+)style: annotation", r"\1role: annotation\1style: {size: 12}", (deck_dir / "deck.yaml").read_text())
+    (deck_dir / "deck.yaml").write_text(text)
+    found = rules(deck_dir, "neural-decoding")["min_pt"]
+    assert found["value"] == 12 and "14 pt floor" in found["message"]
+
+
+# --------------------------------------------------------------------------------------------- new deck ---
+def test_new_weekly_deck_holds_only_the_template(tmp_path):
+    r = weekly.new_deck(tmp_path / "2026-10-15")
+    folder = Path(r["dir"])
+    deck = Deck.load(folder)
+    assert deck.findings == [] and r["date"] == "2026-10-15" and r["previous"] is None
+    res = deck.resolved()
+    assert [s["id"] for s in res["slides"] if not s["hidden"]] == ["last-week", "this-week"]
+    assert all(s["hidden"] for s in res["slides"] if s["section"] == "example")
+    assert els(slide(res, "example-review"))["hint"]["text"] == weekly.REVIEW_HINT
+    assert (folder / "CLAUDE.md").read_text().startswith("# This folder is a weekly-meeting deck")
+    assert os.access(folder / "ld", os.X_OK)
+    launch = json.loads((folder / ".claude" / "launch.json").read_text())
+    assert launch["configurations"][0]["runtimeArgs"][:3] == ["-m", "livedeck", "serve"]
+    with pytest.raises(weekly.WeeklyError):
+        weekly.new_deck(folder)
+
+
+def test_last_week_is_carried_over(tmp_path):
+    prev = tmp_path / "2026-10-08"
+    prev.mkdir()
+    (prev / "figures").mkdir()
+    Image.new("RGB", (800, 400), "white").save(prev / "figures" / "a.png")
+    (prev / "deck.yaml").write_text(DECK, encoding="utf-8")
+    r = weekly.new_deck(tmp_path / "2026-10-15")
+    assert r["previous"] == str(prev) and r["carried"] == 4
+    doc = Deck.load(Path(r["dir"])).plain()
+    last = doc["slides"][0]
+    assert last["body"][:2] == ["Neural analysis", {"text": "World decoding", "level": 2}]
+    assert "Found it" in last["notes"] and doc["meta"]["previous"] == "../2026-10-08"
+    lines = [e["text"] for e in slide(Deck.load(Path(r["dir"])).resolved(), "last-week")["elements"] if e.get("bullet")]
+    assert lines == ["Neural analysis", "World decoding", "Geometry", "Human psychophysics"]
+    alone = weekly.new_deck(tmp_path / "2026-10-22", previous=False)
+    assert alone["previous"] is None
+
+
+def test_cli_new_weekly(tmp_path, capsys):
+    cli.main(["new", str(tmp_path / "2026-10-15"), "--weekly"])
+    out = capsys.readouterr().out
+    assert "weekly template" in out and (tmp_path / "2026-10-15" / "deck.yaml").is_file()
+    assert yamlio.plain(yamlio.load(tmp_path / "2026-10-15" / "deck.yaml"))["kind"] == "weekly"
+
+
+def test_a_figure_drawn_for_another_slot_is_flagged():
+    from livedeck.lint import _Slide, _rule_figure_fit, figure_printed_pt
+    th = theme.merge(theme.DEFAULTS, theme.WEEKLY)
+    fitted = {"id": "f", "kind": "image", "role": "figure", "natural": [1233, 1377, 200.0], "box": [508, 26, 444, 496],
+              "cache": {"id": "f", "min_font": 20}}
+    slide = {"id": "s", "template": "point", "elements": [fitted]}
+    assert _rule_figure_fit(_Slide(slide, th, th["budgets"], {})) == []
+    assert figure_printed_pt(fitted) == pytest.approx(20, abs=0.1)
+    halved = dict(fitted, box=[508, 26, 444, 245])                     # a second figure joined the slide
+    [found] = _rule_figure_fit(_Slide(dict(slide, elements=[halved]), th, th["budgets"], {}))
+    assert found["rule"] == "figure_fit" and found["value"] == pytest.approx(0.49, abs=0.01)
+    assert figure_printed_pt(halved) == pytest.approx(9.9, abs=0.1)    # and its text no longer prints at 20 pt

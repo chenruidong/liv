@@ -1,5 +1,8 @@
 # This folder is a livedeck deck
 
+(A weekly-meeting deck, `kind: weekly`, has its own guide: livedeck's `web/CLAUDE_WEEKLY.md`, copied by
+`livedeck new --weekly`.)
+
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
 a second and shows a banner (with the line number) if the YAML does not parse. Never write into `.livedeck/`
@@ -15,12 +18,15 @@ a second and shows a banner (with the line number) if the YAML does not parse. N
 3. **The inside of a figure** (tick width, colours, bin, window, panel height): never edit the figure's code or data
    in place, and never write into a folder listed under `protect:` in deck.yaml.
    - If the setting is listed: `livedeck fig . N --set KEY=VALUE` (several allowed; JSON values, e.g. `state.win=[-2,1]`).
+     With `figure_provider: {..., settings: code}` the value is written into the figure's code, not deck.yaml.
    - If it is not: `livedeck fig . N --edit` copies the drawing module into the deck's overlay and prints `file:line`.
-     Add a keyword argument there with a default that keeps the old drawing, then run `fig --set`.
+     Add a keyword argument there with a default that keeps the old drawing, then run `fig --set`. The editor's
+     "Figure settings" panel shows it as a control once the provider reports it (hints: `min max step choices label`).
    - Read the report. "the settings: ... all inside x .., y .." is what the change touched. A note that a redraw with
      the old settings already differs means this machine draws the figure differently from the one that made the file.
      Read the `diff.png` it names (old | new) before saying it worked. `--dry` draws without replacing,
-     `--undo` puts the previous file or link back, and `recipe.set` in deck.yaml keeps what the figure was drawn with.
+     `--undo` puts the previous file or link back, and `recipe.set` in deck.yaml (or, in code mode, the code) keeps what
+     the figure was drawn with.
 4. Look at the slide: `livedeck shot . N -o /tmp/pN.png`. A running editor reloads by itself.
 
 ## The slide format
@@ -88,7 +94,8 @@ livedeck save . -m "message"        # git commit of the deck files
 Ops (docs/CONTRACT.md §2 in the livedeck repo): set_text, set_box, reset_box, set_style, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
-promote_to_takeaway, spill_to_appendix, split_steps. Pass `expect` (the text or box you saw) so a stale edit is
+promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
+add_section, remove_section, add_point. Pass `expect` (the text or box you saw) so a stale edit is
 refused instead of overwriting someone else's change.
 
 `.livedeck/state.json` holds the slide, step and selection currently open in the editor ("this slide" means that

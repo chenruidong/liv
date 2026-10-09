@@ -45,6 +45,50 @@ DEFAULTS: dict = {
     "takeaway_bar": "hug",       # hug: the dark bar fits the text; full: the bar spans the content width
 }
 
+#: ``kind: weekly`` (the lab's weekly-meeting template, reference/weekly_template.pdf): merged over DEFAULTS before
+#: the deck's own theme.  Measured on the template's pages (Keynote, 1920 x 1080 pt, so every value is half of it):
+#: Helvetica Neue Bold title 42.5 pt (tracking -2.2%) with its baseline at 85.5, Bold subtitle 27.5 at 122.5, Italic
+#: bullets 24 pt on a 25.72 pt line pitch with the first baseline at 192 and 22.5 pt between bullets, the glyph
+#: (29.5 pt, 2.5 pt below the baseline) at x 49.5 and the text at 73.5 (41.5 and 65.5 beside figures), figures in the
+#: right column x 508-952, axis labels and legends Italic 15.5, callouts Italic 12, paper #d5d5d5 (0.836 grey).
+WEEKLY: dict = {
+    "fonts": {"serif": "Helvetica Neue", "sans": "Helvetica Neue"},
+    "colors": {"ink": "#000000", "paper": "#d5d5d5", "muted": "#6e6e6e", "accent": "#0f8fdc", "callout": "#8c8c8c",
+               "bar": "#5a5a5a", "bar_ink": "#ffffff"},
+    "roles": {
+        "display":    {"size": 42.5, "leading": 1.17, "family": "sans", "weight": "bold", "align": "left"},
+        "title":      {"size": 42.5, "leading": 1.17, "family": "sans", "weight": "bold", "align": "left", "tracking": -0.022},
+        "subtitle":   {"size": 27.5, "leading": 1.17, "family": "sans", "weight": "bold", "align": "left"},
+        "byline":     {"size": 20, "leading": 1.3, "family": "sans", "weight": "normal", "align": "left"},
+        "body":       {"size": 24, "leading": 1.0717, "family": "sans", "weight": "normal", "italic": True, "align": "left"},
+        "body2":      {"size": 21, "leading": 1.0717, "family": "sans", "weight": "normal", "italic": True, "align": "left"},
+        "label":      {"size": 18, "leading": 1.2, "family": "sans", "weight": "normal", "italic": True, "align": "center"},
+        "extra":      {"size": 20, "leading": 1.2, "family": "sans", "weight": "normal", "italic": True, "align": "left"},
+        "annotation": {"size": 15.5, "leading": 1.2, "family": "sans", "weight": "normal", "italic": True, "align": "center"},
+        "hint":       {"size": 18, "leading": 1.3, "family": "sans", "weight": "normal", "italic": True, "align": "left",
+                       "color": "muted"},
+        "cite":       {"size": 16, "leading": 1.25, "family": "sans", "weight": "normal", "italic": True, "align": "right", "color": "ink"},
+        "number":     {"size": 12, "leading": 1.2, "family": "sans", "weight": "normal", "align": "center", "color": "ink"},
+    },
+    "annotation_floor": 14,      # callouts beside a figure (the template's are 15.5 pt)
+    "page_numbers": False,
+    "budgets": {"max_figures": 2, "bullet_words_warn": 30, "words_warn": 1000, "words_error": 1000},
+    # geometry of the weekly templates (layout.py), pt from the page's top-left corner
+    "weekly": {
+        "left": 49.5, "right": 48,                  # titles and full-width bullets (the glyph sits at `left`)
+        "title_top": 45, "title_h": 50,
+        "subtitle_top": 95.5, "subtitle_h": 33,
+        "body_top": 170.5, "body_bottom": 518,
+        "column_left": 41.5, "column_right": 484,   # slides with figures: the text column
+        "figure_left": 508, "figure_right": 952, "figure_top": 26, "figure_bottom": 522, "figure_gap": 6,
+        "bullet_gap": 22.5,                         # space between two bullets
+        "indent": 24,                               # bullet glyph to text (1 em of body text)
+        "indent2": 24,                              # a level-2 bullet starts this much further right
+    },
+}
+
+KINDS = ("talk", "weekly")
+
 
 def merge(base: dict, override: dict | None) -> dict:
     out = copy.deepcopy(base)
@@ -56,8 +100,9 @@ def merge(base: dict, override: dict | None) -> dict:
     return out
 
 
-def load_theme(deck_dir: Path, spec) -> dict:
-    """``spec`` is the deck's ``theme`` value: None, a file name relative to the deck folder, or a mapping."""
+def load_theme(deck_dir: Path, spec, kind: str | None = None) -> dict:
+    """``spec`` is the deck's ``theme`` value: None, a file name relative to the deck folder, or a mapping.  ``kind``
+    is the deck's ``kind``: ``weekly`` starts from the weekly template's look (WEEKLY) instead of the talk's."""
     from . import yamlio
     if spec is None:
         override = {}
@@ -66,7 +111,7 @@ def load_theme(deck_dir: Path, spec) -> dict:
         override = yamlio.plain(yamlio.load(path)) or {} if path.exists() else {}
     else:
         override = yamlio.plain(spec)
-    theme = merge(DEFAULTS, override)
+    theme = merge(merge(DEFAULTS, WEEKLY) if kind == "weekly" else DEFAULTS, override)
     theme["page"] = list(PAGE)
     return theme
 

@@ -58,6 +58,7 @@ class Session:
         if not self.path.exists():
             raise DeckError(f"no deck.yaml in {self.dir}")
         self.lock = threading.RLock()
+        self.fig_lock = threading.Lock()                 # one figure redraw at a time
         self.rev = Revision()
         self.deck: Deck | None = None
         self.error: str | None = None
@@ -89,7 +90,7 @@ class Session:
         theme = self.dir / "theme.yaml"
         if theme.exists():
             paths.append(theme)
-        dirs = set()
+        dirs, files = set(), set()
         if self.deck is not None:
             for slide in self.deck.plain().get("slides") or []:
                 if not isinstance(slide, dict):
@@ -104,11 +105,16 @@ class Session:
                     if isinstance(extra, dict) and extra.get("src"):
                         srcs.append(extra["src"])
                 for src in srcs:
-                    if src:
-                        dirs.add((self.dir / str(src)).parent)
-        if not dirs and (self.dir / "figures").is_dir():
+                    if not src:
+                        continue
+                    folder = (self.dir / str(src)).parent
+                    if (folder / "figure.yaml").is_file():   # a figure cache folder: its image and card, not its data
+                        files.update({self.dir / str(src), folder / "figure.yaml", folder / "settings.json"})
+                    else:
+                        dirs.add(folder)
+        if not dirs and not files and (self.dir / "figures").is_dir():
             dirs.add(self.dir / "figures")
-        return paths + sorted(dirs)
+        return paths + sorted(dirs) + sorted(files)
 
     def file_text(self) -> str:
         return self.path.read_text(encoding="utf-8")
@@ -332,6 +338,82 @@ class Session:
         except figs.FigError as error:
             raise HttpError(409, str(error)) from None
 
+    # ------------------------------------------------------------------------------------------- figures ---
+    def _figure_el(self, key, figure) -> tuple[dict, dict]:
+        from . import figs
+        if self.deck is None:
+            raise HttpError(409, f"deck.yaml does not load: {self.error}")
+        try:
+            slide = figs.find_slide(self.deck.resolved(), str(key or ""))
+            return slide, figs.pick_figure(slide, str(key or ""), figure or None)
+        except figs.FigError as error:
+            raise HttpError(404, str(error)) from None
+
+    def figure_info(self, query: dict) -> dict:
+        """The selected figure's file, history and, from the deck's figure provider, its code and settings."""
+        from . import figs
+        with self.lock:
+            slide, el = self._figure_el(query.get("slide"), query.get("figure"))
+            deck = self.deck
+        out = {"slide": slide["id"], "page": slide["number"], "figure": el["id"], "src": el.get("src"),
+               "file": figs.file_info(deck, str(el.get("src") or "")), "history": figs.history_count(deck, el),
+               "kept_in": None, "provider": None}
+        try:
+            prov = figs.provider_for(deck, el)
+            if prov is not None:
+                out["kept_in"] = prov["settings"]
+                out["provider"] = figs.call(prov, deck.dir, "info", figs.provider_name(el))
+        except figs.FigError as error:
+            out["provider_error"] = str(error)
+        return out
+
+    def figure_set(self, body: dict) -> dict:
+        """Redraw a figure with settings changed (figs.redraw, no control draw: speed), swap it in, push the deck."""
+        from . import figs
+        settings = body.get("set") or {}
+        if not isinstance(settings, dict) or not settings:
+            raise HttpError(400, "set needs an object of settings")
+        report = self._figure_job(lambda: figs.redraw(self.dir, str(body.get("slide") or ""), body.get("figure") or None,
+                                                      settings_given=settings, control=False, sheet=False,
+                                                      via="editor"))
+        what = ", ".join(f"{k}={json.dumps(v)}" for k, v in settings.items())
+        self._after_figure(f"p{report['page']} {report['figure']}: {what} · redrawn in {report['seconds']} s")
+        return {"report": report}
+
+    def figure_undo(self, body: dict) -> dict:
+        from . import figs
+        out = self._figure_job(lambda: figs.undo_redraw(self.dir, str(body.get("slide") or ""), body.get("figure") or None,
+                                                        via="editor"))
+        self._after_figure(f"p{out['page']} {out['figure']}: redraw undone")
+        return {"undo": {k: out.get(k) for k in ("slide", "page", "figure", "recipe")}}
+
+    def _figure_job(self, job):
+        from . import figs
+        if not self.fig_lock.acquire(blocking=False):
+            raise HttpError(409, "a redraw is still running; try again when it is done")
+        try:
+            return job()
+        except (figs.FigError, ops_mod.OpError, DeckError, OSError) as error:
+            raise HttpError(409, str(error)) from None
+        finally:
+            self.fig_lock.release()
+
+    def _after_figure(self, message: str) -> None:
+        with self.lock:
+            self.reload(message)
+            self.watcher.resync()
+
+    def figure_before(self, query: dict):
+        """The file the last redraw of a figure replaced, for the before/after toggle."""
+        from . import figs
+        with self.lock:
+            _, el = self._figure_el(query.get("slide"), query.get("figure"))
+            path = figs.previous_file(self.deck, el)
+        if path is None:
+            return 404, b"no earlier drawing", "text/plain", {}
+        import mimetypes
+        return 200, path.read_bytes(), mimetypes.guess_type(str(path))[0] or "application/octet-stream", {}
+
     def _default_pdf_name(self, handout: bool) -> str:
         meta = (self.deck.plain().get("meta") or {}) if self.deck else {}
         title = str(meta.get("title") or self.dir.name)
@@ -390,6 +472,10 @@ def build_app(session: Session) -> App:
     app.post["/api/reload"] = lambda b: (session.reload("reloaded"), {})[1]
     app.get["/api/files"] = lambda q: session.list_files()
     app.post["/api/upload"] = session.upload
+    app.get["/api/figure"] = session.figure_info
+    app.post["/api/figure/set"] = session.figure_set
+    app.post["/api/figure/undo"] = session.figure_undo
+    app.raw["/api/figure/before"] = lambda rest, query: session.figure_before(query)
 
     def events(handler, query):
         handler.send_response(200)

@@ -80,12 +80,13 @@ other commands work without a running editor. `export --final` prints only the l
 | `1`-`9` | show the element from this step |
 | `N` `T` `A` | demote to notes; promote to takeaway; spill slide notes to an appendix |
 | `,` `.` | previous / next step (rolls over to the previous / next slide); Up / Down with nothing selected: slides |
-| Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free; add a slide |
+| Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free (weekly decks: last week, this week, overview, point, summary, free); add a slide (weekly: a point of this section) |
 | Shift-S | split the body lines into one step each |
 | Cmd-Z, Shift-Cmd-Z | undo, redo |
 | Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
 | Drag an arrow | moves it (arrow keys nudge it) |
 | `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
+| `B` | selected figure: the drawing before its last redraw, and back |
 | Backspace | remove the selected element |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
 
@@ -162,6 +163,32 @@ each other silently. `--dry-run` prints the YAML diff first; `op mydeck -` reads
 Good prompts are goal-shaped: "make every lint error on this deck go away without making any text smaller" or "turn
 slide `switching` into a three-step build".
 
+## Weekly decks
+
+The lab's weekly-meeting template (`projects/presentation/reference/weekly_template.pdf` in Dropbox) is a kind of deck
+of its own, built in one Claude conversation from figure paths:
+
+```bash
+livedeck new --weekly "$DROPBOX/projects/presentation/weekly/2026-10-15"   # only the template; Last week from last week's deck
+cd "$DROPBOX/projects/presentation/weekly/2026-10-15" && ./ld serve .     # or the browser pane: .claude/launch.json
+./ld add . PATH1 PATH2                    # each figure into figures/<id>/, with leads to its code, data and threads
+./ld cache check . ID                     # does the cached code redraw the original pixel for pixel?
+./ld fig . 6 --figure ID --set fit_slot=true   # redraw it for its slot in the presentation style
+./ld py . ID -c "..."                     # a quick analysis against the figure's cached data
+./ld callout . 6 --figure ID --frac 0.6 0.1 0.9 0.4 --text "this epoch" --step 3
+```
+
+The deck looks like the template (Helvetica Neue on grey, Section / Point headers, italic sentence bullets, figures on
+the right, builds of one new thing each) and lints by it instead of the talk's rules. Its sections and points are one
+list in `deck.yaml` (`sections:`) that This week, the overviews and every point slide draw from. Each figure's
+folder holds the original, the drawing code and the data it reads (copied from the analysis repository at a recorded
+commit, which is never written), its settings, and what it shows; livedeck redraws it from there, so a tweak, a
+redraw for the slide, the numbers in a bullet and next week's refresher never go back to the analysis. The deck's
+`CLAUDE.md` (from `src/livedeck/web/CLAUDE_WEEKLY.md`) is the procedure a Claude session follows, with the brief for
+the one subagent per figure that builds its cache. Slot redraws use the poster profile of
+[aidapiccato/figure-style](https://github.com/aidapiccato/figure-style) when it is installed in the figure's python,
+the same values otherwise.
+
 ## Examples
 
 - `examples/talk`: the conference style. Thirteen slides, an agenda that comes back three times with a different
@@ -204,8 +231,10 @@ src/livedeck/
   export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
   importer.py    converts a v0 slides.py deck into a livedeck folder
   figs.py        figures for agents: slides by page, `protect`, the figure provider, redraw, pixel diff, undo
+  cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
+  weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
   cli.py         the `livedeck` command
-  web/           index.html (editor), present.html, print.html, handout.html; js/render.js (the one
+  web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
                  renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md
 docs/            DESIGN.md (decisions), CONTRACT.md (shapes), DESIGN_BRIEF.md, DESIGN_PANEL.md
 examples/        talk, initial_neural_analysis          tests/   pytest, including Playwright UI tests
@@ -221,3 +250,5 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
   sources), and figure crop (`crop:` is in the format but has no editor tool).
 - **Phase 4, later:** PPTX export from the measured page model, multi-select align and distribute, a visual diff
   between commits, and a GUI for figure recipes.
+- **Weekly decks (2026-10-08):** the weekly template as `kind: weekly`, `new --weekly`, the figure cache (`add`,
+  `cache`, `py`, the built-in provider for `fig` and the editor's figure settings), `callout`, and the weekly lint.

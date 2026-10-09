@@ -3,7 +3,10 @@ import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PA
 
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
-const TEMPLATES = ["title", "figure", "agenda", "text", "appendix", "free"];
+const TALK_TEMPLATES = ["title", "figure", "agenda", "text", "appendix", "free"];
+const WEEKLY_TEMPLATES = ["last-week", "this-week", "overview", "point", "summary", "free"];
+const weekly = () => S.deck.kind === "weekly";
+const templates = () => weekly() ? WEEKLY_TEMPLATES : TALK_TEMPLATES;
 const PT = 0.75;                                         // px -> pt
 
 let S = {                                                 // editor state
@@ -48,7 +51,8 @@ function receive(payload) {
 const current = () => S.deck.slides.find(s => s.id === S.slideId) || null;
 const theme = () => S.deck.theme || {};
 const budgets = () => theme().budgets || {};
-const floorFor = (slide) => slide && slide.template === "appendix" ? (theme().appendix_floor || 14) : (theme().floor || 18);
+const floorFor = (slide, el) => el && el.role === "annotation" ? (theme().annotation_floor || 14)
+  : slide && slide.template === "appendix" ? (theme().appendix_floor || 14) : (theme().floor || 18);
 const lintFor = (sid) => (S.payload.lint || []).concat(S.lintLocal).filter(l => l.slide === sid);
 const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
 const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
@@ -142,13 +146,14 @@ function renderSlideView() {
   $("slide-head").style.visibility = "";
   S.step = Math.max(1, Math.min(S.step, slide.steps || 1));
   stage.innerHTML = "";
+  FIG.before = false;
   const section = renderSlide(slide, theme(), S.step, { editor: true });
   stage.appendChild(section);
   settle(section, slide);
   $("slide-no").textContent = slide.number != null ? `${slide.number}` : "hidden";
   $("slide-id").textContent = `${slide.id} · ${slide.template}${slide.extends ? ` ← ${slide.extends}` : ""}`;
   const tsel = $("template");
-  tsel.innerHTML = TEMPLATES.map(t => `<option value="${t}"${t === slide.template ? " selected" : ""}>${t}</option>`).join("");
+  tsel.innerHTML = templates().concat(templates().includes(slide.template) ? [] : [slide.template]).map(t => `<option value="${t}"${t === slide.template ? " selected" : ""}>${t}</option>`).join("");
   let fsel = $("focus");
   if (slide.template === "agenda") {
     if (!fsel) { fsel = document.createElement("select"); fsel.id = "focus"; fsel.className = "btn small"; fsel.title = "Agenda item in focus (⌥-click an item does the same)"; tsel.after(fsel); }
@@ -210,12 +215,15 @@ function renderOverlay(slide) {
   const ov = $("overlay"); ov.innerHTML = "";
   const map = elementMap(slide);
   // a placeholder for a missing title; a takeaway is optional, so it has none (the "+ takeaway" button adds it)
-  if (map.title && !map.title.text.trim()) {
-    const box = pxBox(map.title.box);
-    const ph = document.createElement("div"); ph.className = "placeholder"; ph.textContent = slide.template === "title" ? "Title" : "Claim: what should they remember? Double-click";
+  for (const eid of ["title", "subtitle"]) {
+    const el = map[eid];
+    if (!el || el.text.trim() || (eid === "subtitle" && !weekly())) continue;
+    const box = pxBox(el.box);
+    const ph = document.createElement("div"); ph.className = "placeholder";
+    ph.textContent = weekly() ? (eid === "title" ? "Section: double-click" : "Point: a few words, double-click") : slide.template === "title" ? "Title" : "Claim: what should they remember? Double-click";
     Object.assign(ph.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, fontSize: `${Math.max(11, 22 * S.scale)}px` });
-    ph.ondblclick = () => startEdit("title");
-    ph.onclick = () => select("title");
+    ph.ondblclick = () => startEdit(eid);
+    ph.onclick = () => select(eid);
     ov.appendChild(ph);
   }
   // lint dots
@@ -227,6 +235,16 @@ function renderOverlay(slide) {
     Object.assign(dot.style, { left: `${p.left + p.width}px`, top: `${p.top}px` });
     dot.onclick = () => select(f.el);
     ov.appendChild(dot);
+  }
+  // a figure being redrawn, or showing its previous drawing
+  for (const fel of slide.elements.filter(e => e.kind === "image" && e.box)) {
+    const key = figKey(slide, fel), sel = S.sel === fel.id;
+    if (FIG.busy !== key && !(FIG.before && sel)) continue;
+    const p = pxBox(drawnRect(fel));
+    const tag = document.createElement("div"); tag.className = "fig-tag" + (FIG.busy === key ? " busy" : " before");
+    tag.textContent = FIG.busy === key ? "drawing…" : "before (B: after)";
+    Object.assign(tag.style, { left: `${p.left + 6}px`, top: `${p.top + 6}px` });
+    ov.appendChild(tag);
   }
   // selection
   const el = selected();
@@ -263,16 +281,22 @@ function renderSide() {
   if (!slide) { $("notes").value = ""; $("sources").innerHTML = ""; return; }
   const lint = lintFor(slide.id);
   const takeaway = document.querySelector('#slide-head [data-act="insert-takeaway"]');      // only figure and free slides have one
-  const canTake = slide.template === "figure" || slide.template === "free", hasTake = !!elementMap(slide).takeaway;
+  const canTake = !weekly() && (slide.template === "figure" || slide.template === "free"), hasTake = !!elementMap(slide).takeaway;
+  takeaway.hidden = weekly();
   takeaway.disabled = !canTake || hasTake;
   takeaway.title = !canTake ? "Takeaways go on figure and free slides" : hasTake ? "This slide already has a takeaway" : "Add the takeaway bar (figure and free slides)";
+  const bullet = document.querySelector('#slide-head [data-act="insert-bullet"]');
+  const bulleted = WEEKLY_TEMPLATES.includes(slide.template) || slide.template === "text" || slide.template === "appendix";
+  bullet.hidden = !bulleted;
+  bullet.disabled = ["this-week", "overview"].includes(slide.template) && !(slide.elements || []).some(e => e.id.startsWith("body."));
+  bullet.title = bullet.disabled ? "This slide is drawn from the deck's sections: add a section or a point" : "Add a bullet at the current step";
   if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
   $("notes").dataset.expect = slide.notes || "";
   const src = slide.sources || [];
   $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc([s.source, s.recipe ? "recipe " + JSON.stringify(s.recipe) : ""].filter(Boolean).join(" · ") || "no source recorded")}</div>`).join("") : "";
   const badges = $("slide-badges");
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
-  const aud = slide.elements.filter(x => x.kind === "text" && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
+  const aud = slide.elements.filter(x => x.kind === "text" && !x.hint && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
   badges.innerHTML = `<span class="badge${aud > (budgets().words_error || 50) ? " error" : aud > (budgets().words_warn || 30) ? " warning" : ""}" title="words on the audience layer (warn above ${budgets().words_warn || 30}, error above ${budgets().words_error || 50})">${aud} words</span>`
     + (e ? `<span class="badge error">${e} error${e > 1 ? "s" : ""}</span>` : "") + (w ? `<span class="badge warning">${w} warning${w > 1 ? "s" : ""}</span>` : "");
 }
@@ -280,18 +304,20 @@ function renderSide() {
 function renderInspector() {
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
-  if (!slide || !el) { box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
+  if (!slide || !el) { $("panel-figure").hidden = true; box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
   const b = elBox(el, slide) || [0, 0, 0, 0];
   const st = el.style || {};
   const geo = (el.kind === "line" || el.kind === "arrow") ? `<div class="row"><label>from</label>${el.start.map(v => Math.round(v)).join(", ")} <label>to</label>${el.end.map(v => Math.round(v)).join(", ")}</div>`
     : `<div class="row"><label>x</label><input type="number" data-k="0" value="${Math.round(b[0])}"><label>y</label><input type="number" data-k="1" value="${Math.round(b[1])}"><label>w</label><input type="number" data-k="2" value="${Math.round(b[2])}"><label>h</label><input type="number" data-k="3" value="${Math.round(b[3])}"></div>`;
-  const font = el.kind === "text" ? `<div class="row"><label>size</label><input type="number" id="ins-size" value="${st.size}" min="${floorFor(slide)}" step="2"><span class="muted">pt (floor ${floorFor(slide)})</span>
+  const font = el.kind === "text" ? `<div class="row"><label>size</label><input type="number" id="ins-size" value="${st.size}" min="${floorFor(slide, el)}" step="2"><span class="muted">pt (floor ${floorFor(slide, el)})</span>
       <select id="ins-align" class="btn small"><option value="left"${st.align === "left" ? " selected" : ""}>left</option><option value="center"${st.align === "center" ? " selected" : ""}>center</option><option value="right"${st.align === "right" ? " selected" : ""}>right</option></select>
       <button class="btn small" id="ins-bold" title="bold">${st.weight === "bold" ? "Regular" : "Bold"}</button><button class="btn small" id="ins-italic">${st.italic ? "Upright" : "Italic"}</button></div>` : "";
   const stepRow = (el.id !== "number" && el.id !== "title" && el.role !== "agenda") ? `<div class="row"><label>step</label><input type="number" id="ins-step" value="${el.step || 1}" min="1" max="9"><label>until</label><input type="number" id="ins-until" value="${el.until || ""}" min="2" max="10" placeholder="–"><span class="muted">shows from step; hidden from until</span></div>` : "";
   const img = el.kind === "image" ? `<div class="row"><span class="muted mono">${esc(el.src || "")}${el.natural ? ` · ${el.natural[0]}×${el.natural[1]} px` : ""}</span></div>
       <div class="row"><input type="text" class="wide" id="ins-source" placeholder="source (where this figure comes from; speaker layer)" value="${esc(el.source || "")}"></div>` : "";
-  const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}</span></div>` : "";
+  const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}${el.deck_level ? " · the deck's sections: every slide that shows it changes" : ""}</span></div>` : "";
+  const figpanel = el.kind === "image" && el.role === "figure";
+  $("panel-figure").hidden = !figpanel;
   box.innerHTML = geo + font + stepRow + img + text + `<div class="actions">
       ${el.pinned ? `<button class="btn small" id="ins-reset">Reset box (0)</button>` : `<span class="muted">template box</span>`}
       ${el.kind === "text" && el.role !== "takeaway" ? `<button class="btn small" id="ins-demote" title="N">To notes</button><button class="btn small" id="ins-promote" title="T">To takeaway</button>` : ""}
@@ -308,6 +334,133 @@ function renderInspector() {
   const dem = $("ins-demote"); if (dem) dem.onclick = () => demote();
   const pro = $("ins-promote"); if (pro) pro.onclick = () => promote();
   const rem = $("ins-remove"); if (rem) rem.onclick = () => removeSelected();
+  if (figpanel) renderFigurePanel(slide, el);
+}
+
+// ------------------------------------------------------------------------------------------ figure settings ---
+// The selected figure's settings, as the deck's figure provider reads them from the code that draws it. A change
+// redraws the figure on the server (which keeps the value in that code, or in the recipe) and the new file arrives with
+// the next deck push. B shows the drawing the last redraw replaced.
+const FIG = { info: {}, busy: null, pending: null, report: {}, before: false };
+const figKey = (slide, el) => `${slide.id}/${el.id}`;
+const figQuery = (slide, el) => `slide=${encodeURIComponent(slide.id)}&figure=${encodeURIComponent(el.id)}`;
+
+async function loadFigure(slide, el) {
+  const key = figKey(slide, el), version = el.version || "";
+  const have = FIG.info[key];
+  if (have && have.version === version) return;
+  FIG.info[key] = { version, data: have ? have.data : null, loading: true };
+  const data = await fetch(`/api/figure?${figQuery(slide, el)}`).then(r => r.json()).catch(e => ({ ok: false, error: String(e) }));
+  if (!FIG.info[key] || FIG.info[key].version !== version) return;          // a newer drawing arrived meanwhile
+  FIG.info[key] = { version, data };
+  const s = current(), sel = selected();
+  if (s && sel && figKey(s, sel) === key) renderFigurePanel(s, sel);
+}
+
+function figControl(s, i) {
+  const v = s.value, label = esc(s.label || s.name);
+  const title = esc(`${s.name}${"default" in s ? ` · default ${JSON.stringify(s.default)}` : ""}${s.in ? ` · ${s.in}` : ""}`);
+  const row = (inner) => `<div class="frow" title="${title}"><label>${label}</label>${inner}</div>`;
+  if (Array.isArray(s.choices)) return row(`<select data-fs="${i}" class="btn small">${s.choices.map(c => `<option value="${esc(JSON.stringify(c))}"${JSON.stringify(c) === JSON.stringify(v) ? " selected" : ""}>${esc(String(c))}</option>`).join("")}</select>`);
+  if (typeof v === "boolean") return row(`<input type="checkbox" data-fs="${i}"${v ? " checked" : ""}>`);
+  if (typeof v === "number" && s.min != null && s.max != null) return row(`<input type="range" data-fs="${i}" min="${s.min}" max="${s.max}" step="${s.step || "any"}" value="${v}"><input type="number" data-fs="${i}" step="${s.step || "any"}" value="${v}">`);
+  if (typeof v === "number") return row(`<input type="number" data-fs="${i}" step="${s.step || "any"}" value="${v}">`);
+  if (typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v)) return row(`<input type="color" data-fs="${i}" value="${v}"><span class="mono muted">${esc(v)}</span>`);
+  if (typeof v === "string") return row(`<input type="text" data-fs="${i}" value="${esc(v)}">`);
+  return row(`<input type="text" class="json" data-fs="${i}" value="${esc(JSON.stringify(v))}">`);
+}
+
+function figValue(s, inp) {
+  if (inp.type === "checkbox") return inp.checked;
+  if (inp.tagName === "SELECT") return JSON.parse(inp.value);
+  if (inp.type === "range" || inp.type === "number") { const x = parseFloat(inp.value); return Number.isFinite(x) ? x : s.value; }
+  if (inp.classList.contains("json")) { try { return JSON.parse(inp.value); } catch { return inp.value; } }
+  return inp.value;
+}
+
+const relPath = (p) => { const d = S.payload.dir || ""; return p && p.startsWith(d + "/") ? p.slice(d.length + 1) : p && p.includes("/live/") ? "../live/" + p.split("/live/").pop() : p || "?"; };
+
+function renderFigurePanel(slide, el) {
+  const box = $("figpanel"); if (!box) return;
+  const key = figKey(slide, el), entry = FIG.info[key];
+  if (!entry || entry.version !== (el.version || "")) loadFigure(slide, el);
+  const data = entry && entry.data;
+  if (!data) { box.innerHTML = `<h4>Figure settings</h4><div class="muted">Reading the code that draws it…</div>`; return; }
+  const info = data.provider;
+  if (!info) { box.innerHTML = `<h4>Figure settings</h4><div class="muted">${esc(data.error || data.provider_error || "No figure_provider in deck.yaml, so livedeck cannot redraw this figure.")}</div>`; return; }
+  const settings = info.settings || [];
+  const declared = settings.map((s, i) => [s, i]).filter(([s]) => s.label || s.min != null || Array.isArray(s.choices));
+  const rest = settings.map((s, i) => [s, i]).filter(([s]) => !(s.label || s.min != null || Array.isArray(s.choices)));
+  const entryAt = info.entry ? `${relPath(info.entry.file)}:${info.entry.line}` : "";
+  const cache = info.cache, check = (cache && cache.check) || {};
+  const cacheRow = cache ? `<div class="fcache muted" title="${esc(cache.source || "")}">cache ${esc(cache.dir)} · ${cache.built ? (check.ok ? "redraws the original exactly" : check.pixels_changed != null ? `${check.pixels_changed} px differ from the original` : check.error ? "check failed" : "not checked") : "leads only: the drawing code is not cached yet"}${cache.commit ? ` · ${esc(cache.commit)}` : ""}</div>` : "";
+  const fns = (info.functions || []).map(f => `${f.name} ${relPath(f.file).split("/").pop()}:${f.line}`).join(" → ");
+  const rep = FIG.report[key];
+  const pct = (d) => d && d.changed != null && d.pixels ? `${(100 * d.changed / d.pixels).toFixed(1)}% of pixels changed` : d && d.size_before ? "size changed" : "";
+  const busy = FIG.busy === key;
+  box.innerHTML = `<h4>Figure settings <span class="muted">${data.kept_in === "code" ? "kept in the code" : "kept in deck.yaml recipe"}</span><button class="btn small ghost" id="fig-refresh" title="Read the settings from the code again">↻</button></h4>
+    ${cacheRow}<div class="fcode mono" title="${esc(info.entry ? info.entry.code : "")}">${esc(entryAt)}${fns ? `<br>${esc(fns)}` : ""}</div>
+    ${declared.map(([s, i]) => figControl(s, i)).join("") || `<div class="muted">No declared settings yet: ask Claude for one (it adds a keyword and a SETTINGS entry).</div>`}
+    ${rest.length ? `<details${FIG.open ? " open" : ""}><summary class="muted">${rest.length} more setting${rest.length > 1 ? "s" : ""}</summary>${rest.map(([s, i]) => figControl(s, i)).join("")}</details>` : ""}
+    <div class="fstatus${busy ? " busy" : ""}">${busy ? "drawing…" : rep ? `redrawn in ${rep.seconds} s · ${pct(rep.diff)}${rep.code ? ` · written into ${esc(relPath(rep.code.file).split("/").pop())}:${rep.code.line}` : ""}` : ""}</div>
+    <div class="actions">${data.history ? `<button class="btn small" id="fig-before" title="Show the drawing the last redraw replaced (B)">Before / after (B)</button><button class="btn small" id="fig-undo" title="Put back the previous drawing and its settings">Undo redraw</button>` : ""}</div>`;
+  const det = box.querySelector("details"); if (det) det.ontoggle = () => { FIG.open = det.open; };
+  box.querySelectorAll("[data-fs]").forEach(inp => {
+    const s = settings[+inp.dataset.fs];
+    if (inp.type === "range") inp.oninput = () => { const n = inp.parentElement.querySelector('input[type="number"]'); if (n) n.value = inp.value; };
+    if (inp.type === "color") inp.oninput = () => { const m = inp.parentElement.querySelector(".mono"); if (m) m.textContent = inp.value; };
+    inp.onchange = () => {
+      const value = figValue(s, inp);
+      if (JSON.stringify(value) === JSON.stringify(s.value)) return;
+      s.value = value;
+      setFigure(slide, el, { [s.name]: value });
+    };
+    inp.onkeydown = (e) => e.stopPropagation();
+  });
+  const rf = $("fig-refresh"); if (rf) rf.onclick = () => { delete FIG.info[key]; renderFigurePanel(slide, el); };
+  const bf = $("fig-before"); if (bf) bf.onclick = () => toggleBefore();
+  const un = $("fig-undo"); if (un) un.onclick = () => undoFigure(slide, el);
+}
+
+async function setFigure(slide, el, values) {
+  const key = figKey(slide, el);
+  if (FIG.busy) { FIG.pending = { slide, el, values: { ...(FIG.pending && FIG.pending.key === key ? FIG.pending.values : {}), ...values }, key }; return; }
+  FIG.busy = key; FIG.before = false;
+  renderOverlay(current() || slide); renderFigurePanel(slide, el);
+  const r = await post("/api/figure/set", { slide: slide.id, figure: el.id, set: values });
+  FIG.busy = null;
+  if (r.ok) FIG.report[key] = r.report; else { toast(r.error || "the redraw failed", "error"); delete FIG.info[key]; }
+  const s = current(), sel = selected();
+  if (s) renderOverlay(s);
+  if (s && sel && figKey(s, sel) === key) renderFigurePanel(s, sel);
+  if (FIG.pending) { const p = FIG.pending; FIG.pending = null; setFigure(p.slide, p.el, p.values); }
+}
+
+async function undoFigure(slide, el) {
+  const key = figKey(slide, el);
+  if (FIG.busy) return toast("A redraw is still running");
+  FIG.busy = key; renderOverlay(slide);
+  const r = await post("/api/figure/undo", { slide: slide.id, figure: el.id });
+  FIG.busy = null; delete FIG.report[key];
+  if (!r.ok) toast(r.error || "undo failed", "error");
+  const s = current(); if (s) renderOverlay(s);
+}
+
+function toggleBefore() {
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "image") return;
+  const node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`); const img = node && node.querySelector("img"); if (!img) return;
+  if (FIG.before) { FIG.before = false; return renderSlideView(); }
+  const probe = new Image();
+  probe.onload = () => {
+    FIG.before = true;
+    const clip = node.querySelector(".clip");
+    if (clip) Object.assign(clip.style, { left: "0", top: "0", width: "100%", height: "100%" });
+    Object.assign(img.style, { left: "0", top: "0", width: "100%", height: "100%", objectFit: "contain" });
+    img.src = probe.src;
+    renderOverlay(slide);
+  };
+  probe.onerror = () => toast("No earlier drawing of this figure yet: change a setting first");
+  probe.src = `/api/figure/before?${figQuery(slide, el)}&t=${Date.now()}`;
 }
 
 // ------------------------------------------------------------------------------------------------- editing ---
@@ -388,7 +541,7 @@ async function setPoints(el, start, end) {
 }
 async function setSize(el, size) {
   const slide = current(); if (!slide || !el) return;
-  const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide);
+  const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide, el);
   const v = Math.max(floor, Math.min(96, size));
   if (v !== size) toast(`The floor is ${floor} pt: smaller text is the thing we are fixing. Use N to move text to the notes instead.`, "info", null);
   if (el.style) el.style.size = v;                         // optimistic, so [ [ [ steps 24 -> 18
@@ -511,6 +664,10 @@ async function action(act) {
   else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
   else if (!slide) return;
   else if (act === "insert-text") { const r = await op({ op: "add_element", slide: slide.id, element: { type: "text", text: "Text", box: [360, 240, 240, 48], style: { size: 22 } } }); if (r.ok) { S.pendingEdit = r.summary.match(/text (\S+) added/)?.[1]; } }
+  else if (act === "insert-bullet") {
+    const r = await op({ op: "add_line", slide: slide.id, text: "…", step: S.step > 1 ? S.step : undefined }, { toastText: false });
+    const m = r.ok && r.summary.match(/bullet (body\.\d+) added/); if (m) { S.sel = m[1]; S.pendingEdit = m[1]; }
+  }
   else if (act === "insert-takeaway") {
     if (elementMap(slide).takeaway) return select("takeaway");
     const r = await op({ op: "set_takeaway", slide: slide.id, text: "So what…", expect: "" }, { toastText: false });
@@ -577,7 +734,17 @@ $("thumbs").addEventListener("drop", async (e) => {
   const slide = S.deck.slides[from]; if (!slide) return;
   await op({ op: "move_slide", slide: slide.id, to });
 });
-$("add-slide").onclick = async () => { const slide = current(); const r = await op({ op: "add_slide", after: slide ? slide.id : null }); if (r.ok) { const m = r.summary.match(/^p\d+ (\S+):/); if (m) { S.slideId = m[1]; S.step = 1; } } };
+$("add-slide").onclick = async () => {
+  const slide = current();
+  let o = { op: "add_slide", after: slide ? slide.id : null };
+  if (weekly()) {                                          // a weekly deck grows by points (and sections)
+    const real = (S.deck.sections || []).filter(x => !x.example);
+    const sec = (slide && real.find(x => x.id === slide.section)) || real[real.length - 1];
+    o = sec ? { op: "add_point", section: sec.id, label: "New point", ...(slide && slide.point && slide.section === sec.id ? { after: slide.point } : {}) } : { op: "add_section", title: "New section" };
+  }
+  const r = await op(o);
+  if (r.ok) { const m = r.summary.match(/^p\d+ (\S+):/); if (m) { S.slideId = m[1]; S.step = 1; } }
+};
 
 // ----------------------------------------------------------------------------------------------- notes ---
 let notesTimer = null;
@@ -628,7 +795,7 @@ document.addEventListener("keydown", async (e) => {
   if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); return action("duplicate"); }
   if (e.altKey && e.code === "KeyN" && !mod) { e.preventDefault(); return $("add-slide").onclick(); }
   const slide = current(), el = selected();
-  if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: TEMPLATES[+e.code.slice(5) - 1] }); }
+  if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: templates()[+e.code.slice(5) - 1] }); }
   switch (e.key) {
     case "Tab": e.preventDefault(); return toggleView();
     case "Escape": $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
@@ -655,6 +822,7 @@ document.addEventListener("keydown", async (e) => {
     case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
     case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
     case "p": case "P": if (!mod) { e.preventDefault(); return $("present").onclick(); } return;
+    case "b": case "B": if (!mod && el && el.kind === "image") { e.preventDefault(); return toggleBefore(); } return;
     case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:

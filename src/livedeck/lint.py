@@ -7,9 +7,13 @@ measured layout (CONTRACT §4), and returns one finding per problem (CONTRACT §
      "value": any, "message": str, "fix": {"op": ..., ...} | None}
 
 Thresholds come from the resolved theme: ``budgets`` (word budgets, figure text minimum, figure area, counts),
-``floor`` / ``appendix_floor`` / ``floor_exempt`` (smallest audience text).  Hidden slides are never linted.  Every
-rule works from the resolved deck alone except ``overflow`` (measured only) and ``title_lines`` (word count without a
-measurement, line count with one).  The rule table with its rationale is in docs/DESIGN.md.
+``floor`` / ``appendix_floor`` / ``annotation_floor`` / ``floor_exempt`` (smallest audience text).  Hidden slides are
+never linted.  Every rule works from the resolved deck alone except ``overflow`` (measured only) and ``title_lines``
+(word count without a measurement, line count with one).  The rule table with its rationale is in docs/DESIGN.md.
+
+A ``kind: weekly`` deck follows the weekly template instead of the talk's rules (the user's decision, 2026-10-08):
+no slide word budget, no claim titles, no takeaway; instead a bullet length, one new thing per build, a text-only first
+build, at most two figures, and the figure cache's checklist and staleness (WEEKLY_RULES).
 
 A ``fix`` is an op the GUI or ``livedeck op`` can post as is (CONTRACT §2).  Fixes that remove or replace text
 (``demote_to_notes``, ``set_takeaway``) carry ``expect``, the text the finding was computed from, so a finding that
@@ -28,6 +32,8 @@ Finding = dict[str, Any]
 
 RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "figure_text",
          "figure_area", "too_many", "missing_source", "stale_figure")
+WEEKLY_RULES = ("overflow", "min_pt", "title_lines", "figure_text", "too_many", "missing_source", "stale_figure",
+                "bullet_words", "one_new_thing", "first_build_text", "figure_fit", "figure_checklist")
 LEVELS = ("error", "warning", "info")
 
 #: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
@@ -52,13 +58,14 @@ def lint(resolved_deck: dict, measured: dict | None = None) -> list[Finding]:
     """
     theme = theme_mod.merge(theme_mod.DEFAULTS, resolved_deck.get("theme") or {})
     measured_slides = (measured or {}).get("slides") or {}
+    rules = _WEEKLY if resolved_deck.get("kind") == "weekly" else _RULES
     findings: list[Finding] = []
     for slide in resolved_deck.get("slides") or []:
         if not isinstance(slide, dict) or slide.get("hidden"):
             continue
         measured_elements = (measured_slides.get(str(slide.get("id"))) or {}).get("elements") or {}
         ctx = _Slide(slide, theme, theme["budgets"], measured_elements)
-        for rule in _RULES:
+        for rule in rules:
             findings.extend(rule(ctx))
     return findings
 
@@ -103,6 +110,11 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
     text_pt = default_pt
     recipe = element.get("recipe")
     stated = None
+    cache = element.get("cache") if isinstance(element.get("cache"), dict) else {}
+    if _number(cache.get("min_font")):
+        # redrawn for a slot by the figure cache, with this text size: it prints at it times the scale the box
+        # draws it at (1 while the box is the slot it was drawn for)
+        return float(cache["min_font"]) * (fit_scale(element) or 1.0)
     if isinstance(recipe, dict):
         min_font = _number(recipe.get("min_font"))
         if min_font and min_font > 0:
@@ -117,6 +129,20 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
     width_px *= _crop_fraction(element.get("crop"))
     width_in = width_px / dpi
     return text_pt * float(box[2]) / (width_in * POINTS_PER_INCH)
+
+
+def fit_scale(element: dict) -> float | None:
+    """How much an image is scaled to fit its box (object-fit: contain, after its crop), from its physical size (pixels
+    over its dpi); None without a dpi or a box."""
+    natural, box = element.get("natural"), element.get("box")
+    if not natural or not box or len(natural) < 3 or not _number(natural[2]) or not natural[2]:
+        return None
+    crop = element.get("crop") if isinstance(element.get("crop"), (list, tuple)) and len(element["crop"]) == 4 else [0, 0, 1, 1]
+    w_pt = float(natural[0]) * (crop[2] - crop[0]) / float(natural[2]) * POINTS_PER_INCH
+    h_pt = float(natural[1]) * (crop[3] - crop[1]) / float(natural[2]) * POINTS_PER_INCH
+    if w_pt <= 0 or h_pt <= 0:
+        return None
+    return min(float(box[2]) / w_pt, float(box[3]) / h_pt)
 
 
 # ====================================================================================================== context ===
@@ -210,13 +236,15 @@ def _rule_overflow(s: _Slide) -> list[Finding]:
 
 
 def _rule_min_pt(s: _Slide) -> list[Finding]:
-    """Audience text below the floor (14 on appendix slides, 18 elsewhere); cite and number are exempt."""
-    floor = s.theme["appendix_floor"] if s.template == "appendix" else s.theme["floor"]
+    """Audience text below the floor (14 on appendix slides, 18 elsewhere, ``annotation_floor`` for a callout beside a
+    figure); cite and number are exempt, and so is the editor's guidance (``hint``)."""
+    slide_floor = s.theme["appendix_floor"] if s.template == "appendix" else s.theme["floor"]
     exempt = set(s.theme.get("floor_exempt") or [])
     out: list[Finding] = []
     for e in s.elements:
-        if e.get("kind") not in ("text", "group") or e.get("role") in exempt:
+        if e.get("kind") not in ("text", "group") or e.get("role") in exempt or e.get("hint"):
             continue
+        floor = s.theme.get("annotation_floor", slide_floor) if e.get("role") == "annotation" else slide_floor
         size = _number((e.get("style") or {}).get("size"))
         if size is None or size >= floor:
             continue
@@ -334,12 +362,13 @@ def _rule_too_many(s: _Slide) -> list[Finding]:
 
 
 def _rule_missing_source(s: _Slide) -> list[Finding]:
-    """A figure with neither ``source`` nor ``recipe``: nobody will know where it came from."""
+    """A figure with neither ``source`` nor ``recipe`` nor a cache folder: nobody will know where it came from."""
     out: list[Finding] = []
     for f in s.figures():
-        if f.get("source") or f.get("recipe"):
+        if f.get("source") or f.get("recipe") or f.get("cache"):
             continue
-        message = "figure has neither source nor recipe; fill in where it came from"
+        message = ("figure is not in the figure cache: `livedeck add . <its path>` records where it came from"
+                   if s.theme.get("weekly") else "figure has neither source nor recipe; fill in where it came from")
         out.append(s.finding("missing_source", "info", None, message, el=str(f.get("id"))))
     return out
 
@@ -352,6 +381,13 @@ def _rule_stale_figure(s: _Slide) -> list[Finding]:
     """
     out: list[Finding] = []
     for f in s.figures():
+        cache = f.get("cache") if isinstance(f.get("cache"), dict) else None
+        if cache is not None:
+            if cache.get("stale"):
+                message = (f"the original figure changed since it was cached ({cache.get('source')}): add it again "
+                           f"(livedeck add) or rebuild its cache")
+                out.append(s.finding("stale_figure", "warning", cache.get("source"), message, el=str(f.get("id"))))
+            continue
         if not (f.get("recipe") and f.get("sha")):
             continue
         message = "staleness not checked: recipe inputs are not hashed yet (redraw to be sure)"
@@ -359,8 +395,88 @@ def _rule_stale_figure(s: _Slide) -> list[Finding]:
     return out
 
 
+# ------------------------------------------------------------------------------------------- weekly template ---
+def _bullets(s: _Slide) -> list[dict]:
+    return [e for e in s.elements if e.get("bullet") and str(e.get("text") or "").strip()]
+
+
+def _rule_bullet_words(s: _Slide) -> list[Finding]:
+    """A weekly bullet longer than ``bullet_words_warn`` words (the template's are sentences of about 20)."""
+    limit = s.budgets.get("bullet_words_warn", 30)
+    out: list[Finding] = []
+    for e in _bullets(s):
+        count = words(str(e.get("text")))
+        if count > limit:
+            message = f"bullet has {count} words (more than {limit}): one sentence per bullet; move detail to the notes"
+            fix = s.demote_fix(e) if not e.get("deck_level") else None
+            out.append(s.finding("bullet_words", "warning", count, message, el=str(e.get("id")), fix=fix))
+    return out
+
+
+def _rule_one_new_thing(s: _Slide) -> list[Finding]:
+    """Each build step adds one new thing (the template): at most one figure and one bullet appear at a step.
+    Callouts (extras) go with what they call out."""
+    out: list[Finding] = []
+    steps = int(s.data.get("steps") or 1)
+    for step in range(2, steps + 1):
+        figs = [e for e in s.figures() if int(e.get("step") or 1) == step]
+        lines = [e for e in _bullets(s) if int(e.get("step") or 1) == step]
+        if len(figs) > 1 or len(lines) > 1:
+            what = ", ".join(x for x in (f"{len(figs)} figures" if len(figs) > 1 else "", f"{len(lines)} bullets" if len(lines) > 1 else "") if x)
+            message = f"step {step} adds {what}: one new thing per build; give the next one its own step"
+            out.append(s.finding("one_new_thing", "warning", step, message, el=str((figs or lines)[-1].get("id"))))
+    return out
+
+
+def _rule_first_build_text(s: _Slide) -> list[Finding]:
+    """On a point slide that builds, the template keeps the first build text only: a figure shown from step 1 next to
+    bullets is noted, with a fix that shows it from step 2."""
+    if s.template != "point" or not _bullets(s):
+        return []
+    out: list[Finding] = []
+    for f in s.figures():
+        if int(f.get("step") or 1) == 1:
+            message = "the first build is text only in the template (what did you do, what would you expect?): show the figure from step 2"
+            fix = {"op": "set_step", "at": s.at(str(f.get("id"))), "step": 2}
+            out.append(s.finding("first_build_text", "info", 1, message, el=str(f.get("id")), fix=fix))
+    return out
+
+
+def _rule_figure_fit(s: _Slide) -> list[Finding]:
+    """A figure the cache drew for its slot (`fit_slot`) whose box has changed since (a second figure joined the
+    slide, a pinned box): it is scaled to fit, so its text no longer prints at the size it was drawn for."""
+    out: list[Finding] = []
+    for f in s.figures():
+        cache = f.get("cache") if isinstance(f.get("cache"), dict) else {}
+        scale = fit_scale(f) if cache.get("min_font") else None
+        if scale is None or abs(scale - 1) <= 0.08:
+            continue
+        box = f.get("box") or [0, 0, 0, 0]
+        message = (f"drawn for another slot (it is scaled by {scale:.2f} to fit its {box[2] / 72:.2f} x {box[3] / 72:.2f} in box): "
+                   f"redraw it for this one, `livedeck fig . {s.id} --figure {f.get('id')}`")
+        out.append(s.finding("figure_fit", "warning", round(scale, 2), message, el=str(f.get("id"))))
+    return out
+
+
+def _rule_figure_checklist(s: _Slide) -> list[Finding]:
+    """What the figure cache's ``checklist`` (figure.yaml) says a cached figure lacks: axis labels, a legend, units."""
+    out: list[Finding] = []
+    for f in s.figures():
+        checklist = (f.get("cache") or {}).get("checklist") if isinstance(f.get("cache"), dict) else None
+        if not isinstance(checklist, dict):
+            continue
+        missing = [str(k).replace("_", " ") for k, v in checklist.items() if v is False]
+        if missing:
+            message = f"figure checklist (figure.yaml): no {', no '.join(missing)}; label the axes and add the legend when it is redrawn"
+            out.append(s.finding("figure_checklist", "warning", missing, message, el=str(f.get("id"))))
+    return out
+
+
 _RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim,
           _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure)
+_WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _rule_too_many, _rule_missing_source,
+           _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_fit,
+           _rule_figure_checklist)
 
 
 # ====================================================================================================== helpers ===

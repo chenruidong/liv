@@ -5,10 +5,12 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
 ## 1. Resolved deck JSON (`Deck.resolved()` in `model.py`; served at `GET /api/deck` as `deck`)
 
 ```json
-{"livedeck": 1, "meta": {"title": "...", "author": "...", "date": "..."}, "agenda": [{"id": "acc", "text": "..."}],
- "theme": {... theme.DEFAULTS merged with theme.yaml; "page": [960, 540] ...}, "dir": "/abs/deck/dir", "sha1": "...",
+{"livedeck": 1, "kind": "talk", "meta": {"title": "...", "author": "...", "date": "..."}, "agenda": [{"id": "acc", "text": "..."}],
+ "sections": [{"id": "neural", "title": "...", "example": false, "points": [{"id": "decoding", "label": "...", "text": "...", "index": 0}]}],
+ "theme": {... theme.DEFAULTS (+ theme.WEEKLY for kind weekly) merged with theme.yaml; "page": [960, 540] ...},
+ "dir": "/abs/deck/dir", "sha1": "...",
  "slides": [ {
-   "id": "switching", "index": 3, "number": 4, "template": "figure", "hidden": false, "section": "acc", "focus": null,
+   "id": "switching", "index": 3, "number": 4, "template": "figure", "hidden": false, "section": "acc", "point": null, "focus": null,
    "title": "...", "notes": "markdown", "steps": 3, "extends": null,
    "sources": [{"id": "monkey", "source": "...", "recipe": null}],
    "elements": [
@@ -33,11 +35,28 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
 
 - `kind` is `text | image | group | rect | line | arrow`. `box` is `[x, y, w, h]` in pt (page 960 x 540), `null` for
   a line/arrow (use `start`/`end`) and for a body line (flows inside its `parent` group).
-- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72).
+- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72). `version` (figures)
+  changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
+  redrawn figure is never shown from the browser's cache.
 - `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS).
 - `steps` is the slide's step count; an element shows at step `s` when `step <= s` and (`until` is null or `s < until`).
 - Element ids per template: title `title subtitle hero byline`; figure/free `title <figure ids> label.<id> takeaway cite
   number <extra ids>`; agenda `title items.<agenda id> asides.<k> number`; text/appendix `title body body.<k> number`.
+- `cache` (figures): what the figure cache records when the file sits in a cache folder (§8): `{id, dir, source,
+  stale (true when the original changed since; null when unreachable), built, check, checklist, min_font, error}`;
+  null for a figure that is not cached.
+- **Weekly decks** (`kind: weekly`, theme `theme.WEEKLY`): templates `last-week this-week overview point summary`, each
+  with `title subtitle body body.<k> <figure ids> label.<id> <extra ids>` and no page number. `title` comes from the
+  slide's `section` (path `["sections", i, "title"]`, `deck_level: true`) unless the slide sets `title`; a point
+  slide's `subtitle` is its point's `label` (`["sections", i, "points", j, "label"]`); Overview and Summary say so.
+  `this-week` draws `items.<section>` (level 1) and `items.<section>.<point>` (level 2) from the sections, `overview`
+  draws `points.<point>` (the point's `text`, else its label); either draws the slide's own `body` instead when it
+  has one. Body lines carry `bullet: true`, `level` 1|2, `indent` and `margin` (pt); the body group carries `gap`.
+  With figures (at any step) the bullets take the left column and the figures stack in the right one
+  (`layout.weekly_*`). A weekly slide without bullets gets `{"id": "hint", "role": "hint", "hint": true, "text":
+  the template's guidance or the slide's `hint`}`, which render.js shows in the editor only and the measurer and
+  lint skip. An extra text with `style: annotation` (or `role: annotation`) has role `annotation`; `stroke` and
+  `fill` of rects, lines and arrows may name a theme colour (`callout`).
 
 ## 2. Ops (`ops.py`; `POST /api/op` with one op, or a list applied atomically)
 
@@ -74,6 +93,16 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | promote_to_takeaway | at, expect? | sets `takeaway` to the text, then `remove_element` |
 | spill_to_appendix | slide, at? | creates an appendix slide (after the last slide) with the element's text or the notes as body lines, removing the element |
 | split_steps | at | gives body lines / asides steps 1..n (at = slide/body or slide/asides) |
+| add_line | slide, text, step?, level?, after? | inserts a body line (a bullet) after index `after` (end when absent); the summary names `body.<k>` |
+| set_sections | sections, expect? | replaces the deck-level `sections` (weekly): `[{id, title, example?, points: [{id, label, text?}]}]`; point ids unique in the deck |
+| add_section | title, id?, after?, slides? | appends a section (after section `after`) and, unless `slides: false`, its overview and summary slides after the slides of the sections before it |
+| remove_section | section, slides? | removes the section and (unless `slides: false`) every slide with that `section` |
+| add_point | section, label, text?, id?, after?, slide? | adds a point to a section and a point slide (`slide`: more keys for it; `false`: none) after the point `after`'s slides, else the section's last point slide, its overview, or before its summary |
+
+On a weekly slide `set_text` on a derived text (`title`, a point slide's `subtitle`, `items.*`, `points.*`) writes
+the deck's `sections` (model.weekly_text_path), so every slide showing it changes; `remove_element` refuses those.
+`set_takeaway` and `promote_to_takeaway` refuse weekly slides (no takeaway bar). `add_slide` without a slide in a
+weekly deck adds `{template: point}`; `add_figure` keeps a weekly template.
 
 Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they refuse if the file changed since.
 
@@ -92,8 +121,15 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
   (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target).
+- Figures (§8): `GET /api/figure?slide=&figure=` → `{slide, page, figure, src, file, history, kept_in, provider}`
+  (`provider` is the provider's `info`, `provider_error` instead when it fails); `POST /api/figure/set {slide, figure?,
+  set: {...}}` redraws through `figs.redraw` without the control draw or the diff sheet and returns `{report}`;
+  `POST /api/figure/undo {slide, figure?}`; `GET /api/figure/before?slide=&figure=` the file the last redraw replaced
+  (404 when there is none). One redraw at a time (409 while one runs); each pushes the deck with a message.
 - A group with `anchor` (the agenda asides) is placed by `render.js settle()`: after fonts and images load, the block
   is padded so that it centres on the anchor and stays inside its box.
+- The watcher watches each figure's folder; for a figure cache folder (§8) only its image, `figure.yaml` and
+  `settings.json`, never its `data/`.
 - Requests must come from localhost; POSTs carry the header `X-Livedeck: 1`.
 
 ## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)
@@ -111,6 +147,11 @@ than the box; `drawn` is the image rectangle after `object-fit: contain`.
 `lint(resolved_deck, measured=None) -> list[dict]`, each `{"slide": id, "el": id|null, "rule": name, "level":
 "error"|"warning"|"info", "value": any, "message": str, "fix": {"op": ..., ...}|null}`. Rules and thresholds:
 docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck.
+A weekly deck (`kind: weekly`) runs `lint.WEEKLY_RULES` instead: overflow, min_pt (annotations: `annotation_floor`),
+title_lines, figure_text (a figure redrawn for its slot prints at its `cache.min_font`), too_many (2 figures),
+missing_source (a cached figure has one), stale_figure (the cached original changed), bullet_words, one_new_thing,
+first_build_text, figure_fit (a figure drawn for its slot whose box changed since: `lint.fit_scale`, its physical size
+from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `"n/a"` passes).
 
 ## 6. CLI (`cli.py`, entry point `livedeck`)
 
@@ -119,15 +160,20 @@ docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the 
 `lint [DIR] [--json] [--measure]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
 `op [DIR] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the YAML diff),
 `fig [DIR] SLIDE [--figure ID] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
-`new DIR --from FIGURES_DIR [--title T]`, `import SLIDES_PY -o DIR`, `save [DIR] [-m MSG]`, `verify [DIR]`.
+`new DIR --from FIGURES_DIR [--title T]`, `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]`,
+`add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure ID] [--json]`
+(`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
+FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure ID] (--frac | --px) X0 Y0 X1 Y1
+[--text T] [--step N] [--pad PT] [--id ID]`, `import SLIDES_PY -o DIR`, `save [DIR] [-m MSG]`, `verify [DIR]`.
+`FIGURE` (cache, py) is a cache id, a path inside a cache folder, or a slide id / page number (its figure).
 `DIR` defaults to the current folder; every command works without a running server. `SLIDE` (show, shot, fig) is a
 slide id, a page number (`8` or `p8`; hidden slides have none) or a figure (its id, file name, stem or src); an id
 wins over a page number. Give `DIR` and `SLIDE` before the options (`fig . 8 --set k=v`): `--set` takes every word
 after it.
 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
-`{id, src, recipe, source, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
-provider_error?}` (`provider` only when the deck has a figure provider and it answered).
+`{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
+provider_error?}` (`provider` only when the figure has a provider, its cache's or the deck's, and it answered).
 
 ## 8. Figures: `protect`, the figure provider and `fig` (`figs.py`)
 
@@ -135,8 +181,15 @@ Two optional top-level keys of `deck.yaml`:
 
 ```yaml
 protect: [../live]          # folders (relative to the deck) that livedeck never writes into, through a link or not
-figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600}
+figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600, settings: recipe}
 ```
+
+`settings` says where a figure's settings are kept: `recipe` (default) in the figure's `recipe.set` in deck.yaml,
+`code` in the code that draws it, through the provider's `set` (which the provider must then answer). In code mode
+`fig --set` draws with `recipe.set` + the new values, writes the new values with `set` (after the draws in the CLI,
+so the control still draws the old code; while the figure draws in the editor, which has no control) and removes
+those keys from `recipe.set`; a failed draw or swap puts the code back. `--unset` and `--reset` are refused there.
+The history entry keeps `code: {set, before, file}`; `--undo` calls `set --set BEFORE --unset NEW_KEYS`.
 
 `protect` is enforced on every file livedeck writes outside `.livedeck/` and `deck.yaml`: `fig` (its swap and undo),
 a dropped image (`POST /api/upload`, HTTP 409), an export target and a `shot -o`. A write is refused when the folder
@@ -155,6 +208,10 @@ is a failure whose last stderr lines livedeck shows. `NAME` is the figure's file
 | `info NAME` | `{"name", "entry": {"file", "line", "code"}, "functions": [{"name", "file", "line"}, ...] (outermost first), "data": folder or null, "settings": [{"name", "value", "default"?, "in"?}], "overlay"?: folder, "overrides"?: [relative paths], "python"?}`; every key but `name` is optional |
 | `draw NAME OUT [--set JSON] [--box W_IN H_IN]` | draws the figure into `OUT` with the settings (a JSON object; absent = none); `--box` is the figure's box on the slide in inches, for providers that size text by its printed size |
 | `edit NAME [FILE]` | copies the file that draws `NAME` (or `FILE`) into the deck's overlay so it can be changed without touching the original: `{"path", "line"?, "copied_from": path or null when it was already there}` |
+| `set NAME [--set JSON] [--unset JSON_LIST]` | (code mode) writes the settings into the code that draws `NAME` and removes the unset keys: `{"file", "line"?, "code"?, "before": {key: value it had, for keys that were written}}` |
+
+A setting in `info` may carry hints for the editor's controls: `min`, `max`, `step` (a slider), `choices` (a menu),
+`label`; a `#rrggbb` string value gets a colour picker, a boolean a checkbox. Settings with hints are shown first.
 
 `livedeck fig` works in the figure's folder `.livedeck/figs/<stem>-<first 6 hex of sha1(src)>/` (one per `src`, so
 `a/x.png` and `x.jpg` never share one). It draws the figure with the settings of `recipe.set` updated by
@@ -172,6 +229,48 @@ the other slide). `--edit` refuses `--set`, `--unset`, `--reset` and `--dry`. `-
 set_before, diff, effect, drift, before_after, replaced, recipe}` (a compare result is `{size, pixels, size_before?,
 changed, bbox}`; `before: null` for a new file).
 
+### The figure cache (`cache.py`)
+
+A cached figure lives in `figures/<id>/` of its deck: `original.<ext>` (as found; a PDF also gets `original.png`),
+`figure.<ext>` (what the slide's `src` names; redraws replace it), `figure.yaml` (the card), `settings.json`, `draw.py`,
+`code/`, `data/`, `analysis/`. The card: `id`, `added`, `source: {path (~ for home), sha256, bytes, mtime_ns, modified,
+size, dpi?, metadata?}`, `project`, `repo: {path, commit, branch, dirty, remote, figure_path}`, `python`, `leads: {code:
+[{file, line, text, ref?}], code_term, modules, readme: [{path, heading, mentions, commands}], missing_code, tables:
+[{path, bytes}], scripts: [{path, names_figure, lines}], threads: [{id, mentions, latest, entry, term}]}`, then what
+the cache builder fills: `code: {entry:
+{file, function, line} | null, reimplemented?, files: [{path, from, lines}], command}`, `data: [{file, from, sha256,
+rule}]`, `context: {what, expect, found, caveats}`, `numbers: {name: {value, from}}`, `checklist: {axis_labels, legend,
+units}`, `threads`, and `check: {at, python, seconds, ok, pixels_changed, of, bbox, size, size_original, diff_png?,
+error?, versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
+this python's), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`, `derived_from: {figure, folder,
+scripts}` (a plot added from another figure's `analysis/`).
+`settings.json` is `{name: {value, default?, min?, max?, step?, choices?, label?}}`; `fit_slot` (default false) and
+`font_pt` (20) are always there. `draw.py` is run as `PYTHON draw.py OUT [--set JSON] [--box W_IN H_IN]` in the folder
+(PYTHON = the card's `python`), with `MPLBACKEND=Agg` and `LIVEDECK_PAPER` (the slide's paper colour); it reads
+settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly. `livedeck py` runs a script
+through `runpy` from the folder (so `analysis/numbers.py` cannot shadow Python's `numbers` module) with `code/` on
+`PYTHONPATH`, `MPLBACKEND=Agg` and `LIVEDECK_FIG`.
+
+`add` (status `added`, `cached` for the same file again, `refreshed` when the file changed: original and figure
+replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied, `copied` for
+a figure already cached here asked for under another `--id`: a second view, the card's `view_of` names the first). The leads:
+the git repository holding the file, else the clone under `LIVEDECK_CODE` (default `~/code`, os.pathsep-separated)
+whose top-level link (e.g. `output -> <Dropbox>/projects/<p>/data/output`) holds it; `git grep -F` in its tree, then in
+every local and remote branch, for the file name, the stem, then shorter prefixes of the stem; `.py` files named like
+the stage folder (`output/<stage>/...`); `.py` scripts kept beside the outputs (the file's folder and the two above,
+those naming it first); READMEs from the file's folder up (at most 3) with lines naming it, command lines and the `.py`
+files they name (found next to the README: a script lead; else in no commit: `missing_code`); data files beside it
+(the figure's own first, then provenance files, then by the prefix they share with its name);
+threads of `<Dropbox>/projects/<p>/threads/` naming the file, else a long prefix of its stem, else its folder; the
+python of the repository's `environment.yml` conda env or `.venv`.
+
+Cached figures are redrawn by livedeck itself: `figs.provider_for(deck, el)` is the built-in provider (`figs.BUILTIN`,
+answered in-process by `cache.provider_command`, `settings: code`) for a figure whose file sits in a cache folder, else
+the deck's `figure_provider`. Its `NAME` is the cache id (`figs.provider_name`). `info` gives `entry` (draw.py's `def
+draw`), `functions` (the repository function, then code/*.py), `data`, `settings` (settings.json), `python` and `cache:
+{dir, source, repo, commit, built, check, threads, context}`; `draw` runs draw.py; `set` writes values into
+settings.json and returns what they were; `edit` names draw.py (or code/FILE).
+
 ## 7. Rendered DOM (`web/js/render.js`, used by editor, present, print and snapshot)
 
 ```html
@@ -185,4 +284,7 @@ changed, bbox}`; `before: null` for a new file).
 </section>
 ```
 Classes: `off` = not shown at the current step, `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
-measurer), `selected`, `editing`. The stage is 960 x 540 pt scaled by `transform: scale(k)` on `.stage`.
+measurer), `selected`, `editing`; weekly: `bullet lvl-1|lvl-2` (a dot drawn by `::before`, sized by the CSS variables
+`--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). Numbers joined by
+a hyphen or an en dash (`09-15`, `0.30-0.31`) sit in `<span class="nb">` (no line break inside). A text style may
+carry `tracking` (em, CSS `letter-spacing`). The stage is 960 x 540 pt scaled by `transform: scale(k)` on `.stage`.

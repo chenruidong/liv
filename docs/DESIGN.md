@@ -53,6 +53,30 @@ font too small, built for the author's own iteration rather than for an audience
     python, and it reads the project's existing figure registry and overlay (for the imported decks, `live/
     figure_specs.py` and a `layers.py` layer). Settings live in `recipe.set`; a redraw is compared against a control
     with the old settings, because a figure drawn on another machine already differs in its antialiasing.
+17. **Weekly decks follow the lab's template** *(2026-10-08)*. `kind: weekly` is a second kind of deck beside the
+    talk (the user: "add weekly beside talk"; the talk style and existing decks keep working). It reproduces
+    `projects/presentation/reference/weekly_template.pdf` (Keynote): Helvetica Neue, grey paper, a left-aligned
+    section title with the point as subtitle, italic sentence bullets, figures in the right column, builds of one
+    new thing each. Its geometry was measured from the PDF's text positions and checked by overlaying renders on
+    the template's pages (within a pixel at 2 px/pt). Where the template and the talk rules disagree, the template
+    wins (the user's call): no claim titles, no takeaway bar, no slide word budget; the 18 pt floor stays (14 for
+    callouts beside a figure). Sections and points are deck-level data (`sections:`), so This week, the overviews
+    and every point slide's title and subtitle are drawn from one list; renaming a point on its slide renames it
+    everywhere. An empty slide shows the template's guidance in the editor only. `livedeck new --weekly` starts
+    from the template alone and carries last week's This week over into Last week.
+18. **Every figure gets a code + data cache** *(2026-10-08)*. A weekly deck is built in one conversation from figure
+    paths, so the slow part, finding how a figure was made, happens once per figure and is kept: `livedeck add`
+    copies the figure into `figures/<id>/` and collects mechanical leads in about half a second (the clone whose
+    `output/` link holds it, its commit, code that names the file on any branch, READMEs and the code files they
+    name that no commit holds, tables beside it, the threads that mention it, the python), and one subagent per
+    figure, in parallel, copies the drawing code and the data it reads into the folder, fills `draw.py`, and proves
+    the cache by redrawing the original pixel for pixel (`livedeck cache check`). The cache serves the five uses
+    the user named: tweaks (livedeck's built-in provider: settings in `settings.json`, the figure's code, never in
+    deck.yaml), redraws for the slide (`fit_slot`: the slot's size in the presentation style of
+    aidapiccato/figure-style, one panel), exact numbers in bullets (`numbers`, computed from `data/`), quick analyses
+    in the chat (`livedeck py`, logged in `analysis/`), and the weekly archive (each deck is self-contained;
+    next week's `livedeck add` of a cached figure copies its folder). The analysis repository and its outputs are
+    only read.
 
 ## Spec: `deck.yaml`
 
@@ -117,6 +141,43 @@ Rules
 - `extends: <slide id>` copies that slide, then applies this slide's keys; a `null` value deletes a key.
 - `notes` is Markdown, the only unbounded field. `hidden: true` keeps a slide out of present and export.
 
+## Spec: a weekly deck (`kind: weekly`)
+
+```yaml
+livedeck: 1
+kind: weekly
+meta: {title: Weekly meeting 2026-10-15, date: '2026-10-15', previous: ../2026-10-08}
+sections:                              # This week, the overviews and the point slides' titles come from here
+  - id: neural
+    title: Neural analysis
+    points:
+      - {id: decoding, label: World decoding, text: ACC tells PP from PM before the outcome.}
+slides:
+  - {id: last-week, template: last-week, body: [Neural analysis, {text: World decoding, level: 2}]}
+  - {id: this-week, template: this-week}
+  - {id: neural-overview, template: overview, section: neural}
+  - id: neural-decoding
+    template: point                    # title: the section; subtitle: the point's label
+    section: neural
+    point: decoding
+    body:
+      - What we did, what we expected.
+      - {text: The result and what it means., step: 2}
+    figures:
+      - {id: auc, src: figures/decoding-auc/figure.png, step: 2}      # a figure cache folder (cache.py)
+    extras:
+      - {id: hl, type: rect, box: [760, 360, 70, 60], stroke: callout, step: 3}
+      - {id: hl-note, type: text, text: the epoch that matters, box: [830, 360, 120, 50], style: annotation, step: 3}
+  - {id: neural-summary, template: summary, section: neural, body: [What we found, 'Next: ...']}
+```
+
+Templates: `last-week`, `this-week` (drawn from `sections`), `overview` (one sentence per point, drawn from
+`sections`), `point` (builds; bullets left, at most two figures stacked right), `summary`; `free` and `title` work too.
+A slide may set `title`, `subtitle`, `body` (lines may carry `level: 2`) and `hint` (its guidance while empty).
+Geometry (theme `weekly`): title 42.5 pt at x 49.5 (baseline 85.5), subtitle 27.5 (baseline 122.5), bullets 24 pt from
+y 170.5 on a 25.72 pt pitch with 22.5 pt between bullets, column x 41.5-484 beside figures, figures x 508-952 in
+y 26-522 (one fills it, two split it with a 6 pt gap).
+
 ## Theme (`theme.yaml`, every value optional)
 
 Margins 48, content width 864. Bands: title 20-108; content 116-428 (116-500 without a takeaway); takeaway bar
@@ -136,7 +197,18 @@ bar `#5a5a5a`, bar_ink `#fff`. Fonts: serif Liberation Serif, sans Liberation Sa
 | figure_area | figures cover under 50% of the content band | reset boxes |
 | too_many | > 3 figures or > 5 agenda items | split |
 | missing_source | a figure with neither source nor recipe | fill source |
-| stale_figure | recipe or inputs newer than `sha` | redraw |
+| stale_figure | recipe or inputs newer than `sha`; a cached figure's original changed (warning) | redraw; `livedeck add` again |
+
+Weekly decks run overflow, min_pt (annotations 14), title_lines, figure_text, too_many (2 figures), missing_source,
+stale_figure and four rules of their own:
+
+| rule | threshold | fix |
+| --- | --- | --- |
+| bullet_words | a bullet over 30 words (warning) | demote to notes |
+| one_new_thing | a build step adding more than one figure or more than one bullet (warning) | give it its own step |
+| first_build_text | a point slide's figure shown at step 1 beside bullets (info) | show it from step 2 |
+| figure_fit | a figure drawn for its slot whose box changed since, scaled by more than 8% (warning) | redraw it (`livedeck fig`) |
+| figure_checklist | figure.yaml's checklist says no axis labels, legend or units (warning) | redraw with them |
 
 ## Phases
 

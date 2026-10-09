@@ -81,3 +81,45 @@ def text_body_box(theme: dict, has_title: bool) -> Box:
     m = theme["margin"]
     top, bottom = content_band(theme, has_title, False)
     return [m, top, W - 2 * m, bottom - top]
+
+
+# ------------------------------------------------------------------------------------------------- weekly kind ---
+# The weekly template (theme.WEEKLY["weekly"]): a left-aligned title and subtitle, bullets below them; a slide with
+# figures (at any of its steps) puts the bullets in a left column and stacks the figures in the right one, so a build
+# that adds a figure never moves the text.
+def weekly_title_box(theme: dict, two_column: bool) -> Box:
+    g = theme["weekly"]
+    right = g["column_right"] if two_column else W - g["right"]
+    return [g["left"], g["title_top"], right - g["left"], g["title_h"]]
+
+
+def weekly_subtitle_box(theme: dict, two_column: bool) -> Box:
+    g = theme["weekly"]
+    right = g["column_right"] if two_column else W - g["right"]
+    return [g["left"], g["subtitle_top"], right - g["left"], g["subtitle_h"]]
+
+
+def weekly_body_box(theme: dict, two_column: bool) -> Box:
+    g = theme["weekly"]
+    left = g["column_left"] if two_column else g["left"]
+    right = g["column_right"] if two_column else W - g["right"]
+    return [left, g["body_top"], right - left, g["body_bottom"] - g["body_top"]]
+
+
+def weekly_figure_boxes(theme: dict, n: int, labels: bool = False) -> list[tuple[Box, Box | None]]:
+    """n figures stacked in the right column: one fills it, two split it (the template's two builds), more split it
+    evenly.  (figure box, label box or None) each; a label takes the top of its slot."""
+    g = theme["weekly"]
+    x, w = g["figure_left"], g["figure_right"] - g["figure_left"]
+    top, bottom, gap = g["figure_top"], g["figure_bottom"], g["figure_gap"]
+    n = max(n, 1)
+    slot = (bottom - top - gap * (n - 1)) / n
+    label_h = theme["gaps"]["label"] if labels else 0
+    out = []
+    for k in range(n):
+        y = top + k * (slot + gap)
+        if labels:
+            out.append(([x, y + label_h, w, slot - label_h], [x, y, w, label_h]))
+        else:
+            out.append(([x, y, w, slot], None))
+    return out

@@ -8,16 +8,37 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import layout, theme as theme_mod, yamlio
 
-TEMPLATES = ("title", "figure", "agenda", "text", "appendix", "free")
+#: ``kind: weekly`` decks (the weekly-meeting template): their sections and points live in the deck-level
+#: ``sections:`` list; ``this-week`` and ``overview`` slides are drawn from it, ``point`` slides take their title and
+#: subtitle from it.
+WEEKLY_TEMPLATES = ("last-week", "this-week", "overview", "point", "summary")
+TEMPLATES = ("title", "figure", "agenda", "text", "appendix", "free") + WEEKLY_TEMPLATES
 EXTRA_TYPES = ("text", "image", "rect", "line", "arrow")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp")
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+WEEKLY_TITLES = {"last-week": "Last week", "this-week": "This week"}
+WEEKLY_SUBTITLES = {"overview": "Overview", "summary": "Summary"}
+#: The template's guidance, shown in the editor where a weekly slide has no bullets yet (never printed or presented).
+WEEKLY_HINTS = {
+    "last-week": "Review of what we discussed last meeting: last week's agenda, maybe with a couple of its figures.",
+    "this-week": "The items of this meeting by section (e.g. neural analysis, human psychophysics, modeling), with "
+                 "sub-points. Drawn from the deck's sections: add a section and its points.",
+    "overview": "Agenda for this section: each point is a sentence describing a specific result, attempt or question.",
+    "point": "Build the result one new thing at a time:\n"
+             "1. Text only: what did you do, what would you expect?\n"
+             "2. + the figure, and a bullet summarizing the result and interpreting the figure.\n"
+             "3. + the next figure or a callout (text and/or a highlight) with its bullet; what is there stays put.\n"
+             "A point's first slide may review what was covered, with last meeting's figures as refreshers.",
+    "summary": "Wrap up the section: what you found and the proposed next steps.",
+}
 
 
 class DeckError(Exception):
@@ -67,7 +88,8 @@ class Deck:
         if not hasattr(doc, "items"):
             raise DeckError(f"{path.name}: the document must be a mapping")
         deck_dir = path.parent
-        theme = theme_mod.load_theme(deck_dir, yamlio.plain(doc.get("theme")))
+        kind = doc.get("kind")
+        theme = theme_mod.load_theme(deck_dir, yamlio.plain(doc.get("theme")), str(kind) if kind else None)
         deck = cls(dir=deck_dir, path=path, doc=doc, theme=theme, text=text)
         deck.findings = deck.check()
         return deck
@@ -106,6 +128,11 @@ class Deck:
                 out.append(Finding("error", f"agenda item {k + 1} needs `id` and `text`", line=_line(item)))
             else:
                 agenda_ids.append(str(item["id"]))
+        kind = doc.get("kind")
+        if kind is not None and kind not in theme_mod.KINDS:
+            out.append(Finding("error", f"unknown kind {kind!r} (one of {', '.join(theme_mod.KINDS)})", line=_key_line(doc, "kind")))
+        out.extend(self._check_sections())
+        sections = {s["id"]: s for s in sections_of(self.plain())}
         ids: dict[str, int] = {}
         for k, slide in enumerate(slides):
             where = f"slide {k + 1}"
@@ -125,6 +152,17 @@ class Deck:
                 out.append(Finding("error", f"unknown template {tpl!r} (one of {', '.join(TEMPLATES)})", sid, _line(slide)))
             if "focus" in slide and str(slide["focus"]) not in agenda_ids:
                 out.append(Finding("error", f"focus {slide['focus']!r} is not an agenda id", sid, _line(slide)))
+            if tpl in WEEKLY_TEMPLATES:
+                section = sections.get(str(slide.get("section"))) if slide.get("section") is not None else None
+                if slide.get("section") is not None and section is None:
+                    out.append(Finding("error", f"section {slide['section']!r} is not in the deck's sections", sid, _line(slide)))
+                elif tpl in ("overview", "summary") and section is None and "title" not in slide:
+                    out.append(Finding("warning", f"a {tpl} slide needs `section:` (its title comes from the section)", sid, _line(slide)))
+                if slide.get("point") is not None:
+                    if section is None:
+                        out.append(Finding("error", "`point:` needs the slide's `section:`", sid, _line(slide)))
+                    elif str(slide["point"]) not in {p["id"] for p in section["points"]}:
+                        out.append(Finding("error", f"point {slide['point']!r} is not a point of section {section['id']!r}", sid, _line(slide)))
             for fig in _figures(slide):
                 src = fig.get("src")
                 if not src:
@@ -193,6 +231,40 @@ class Deck:
                 out.append(Finding("warning", f"figure_provider python {python} not found", line=_key_line(doc, "figure_provider")))
         return out
 
+    def _check_sections(self) -> list[Finding]:
+        """``sections:`` (weekly decks): ids unique (point ids across the whole deck, so ``points.<id>`` is one point),
+        every section a title, every point a label."""
+        out: list[Finding] = []
+        sections = self.doc.get("sections")
+        if sections is None:
+            return out
+        if not isinstance(sections, list):
+            return [Finding("error", "`sections` must be a list of {id, title, points}", line=_key_line(self.doc, "sections"))]
+        seen, points_seen = set(), set()
+        for k, section in enumerate(sections):
+            if not isinstance(section, dict) or not SLUG.match(str(section.get("id") or "")):
+                out.append(Finding("error", f"section {k + 1} needs an `id` (letters, digits, - _ .)", line=_line(section)))
+                continue
+            sid = str(section["id"])
+            if sid in seen:
+                out.append(Finding("error", f"duplicate section id {sid!r}", line=_line(section)))
+            seen.add(sid)
+            if not _text(section.get("title")).strip():
+                out.append(Finding("warning", f"section {sid!r} has no `title`", line=_line(section)))
+            points = section.get("points") or []
+            if not isinstance(points, list):
+                out.append(Finding("error", f"section {sid!r}: `points` must be a list of {{id, label, text}}", line=_line(section)))
+                continue
+            for j, point in enumerate(points):
+                if not isinstance(point, dict) or not SLUG.match(str(point.get("id") or "")):
+                    out.append(Finding("error", f"section {sid!r}: point {j + 1} needs an `id`", line=_line(point) or _line(section)))
+                    continue
+                pid = str(point["id"])
+                if pid in points_seen:
+                    out.append(Finding("error", f"duplicate point id {pid!r} (point ids are unique in the deck)", line=_line(point)))
+                points_seen.add(pid)
+        return out
+
     # --------------------------------------------------------------------------------------------- resolving ---
     def resolved(self) -> dict:
         """The deck as the browser and the lint read it."""
@@ -200,6 +272,7 @@ class Deck:
         slides_raw = [s for s in (plain.get("slides") or []) if isinstance(s, dict)]
         by_id = {str(s.get("id")): s for s in slides_raw}
         agenda = [{"id": str(a["id"]), "text": str(a.get("text", ""))} for a in (plain.get("agenda") or []) if isinstance(a, dict) and "id" in a]
+        sections = sections_of(plain)
         slides = []
         number = 0
         for index, raw in enumerate(slides_raw):
@@ -207,18 +280,21 @@ class Deck:
             hidden = bool(merged.get("hidden"))
             if not hidden:
                 number += 1
-            slides.append(self._resolve_slide(merged, index, number if not hidden else None, agenda))
+            slides.append(self._resolve_slide(merged, index, number if not hidden else None, agenda, sections))
         return {
             "livedeck": plain.get("livedeck", 1),
+            "kind": str(plain.get("kind") or "talk"),
             "meta": plain.get("meta") or {},
             "agenda": agenda,
+            "sections": [{k: v for k, v in s.items() if k != "index"} for s in sections],
             "theme": self.theme,
             "slides": slides,
             "dir": str(self.dir),
             "sha1": self.sha1(),
         }
 
-    def _resolve_slide(self, s: dict, index: int, number: int | None, agenda: list[dict]) -> dict:
+    def _resolve_slide(self, s: dict, index: int, number: int | None, agenda: list[dict],
+                       sections: list[dict] | None = None) -> dict:
         th = self.theme
         template = s.get("template") or ("figure" if _figures(s) else "text" if s.get("body") else "free")
         styles = s.get("styles") or {}
@@ -260,15 +336,7 @@ class Deck:
                 add("title", "title", text=title, box=layout.title_box(th), path=["title"])
             top, bottom = layout.content_band(th, has_title, take is not None)
             labels = any(f.get("label") for f in figs)
-            for k, (fig, (fbox, lbox)) in enumerate(zip(figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))):
-                fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
-                src = str(fig.get("src", ""))
-                add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src), crop=fig.get("crop"),
-                    step=int(fig.get("step") or 1), until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"),
-                    sha=fig.get("sha"), path=["figures", k])
-                if lbox is not None:
-                    add(f"label.{fid}", "label", text=_text(fig.get("label")), box=lbox, step=int(fig.get("step") or 1),
-                        until=fig.get("until"), path=["figures", k, "label"])
+            self._add_figures(add, figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))
             if take is not None:
                 add("takeaway", "takeaway", text=take["text"], box=layout.takeaway_box(th), tag=take.get("kind", "claim"),
                     step=int(take.get("step") or 1), until=take.get("until"), path=["takeaway"],
@@ -309,6 +377,9 @@ class Deck:
             for k, line in enumerate(body):
                 add(f"body.{k}", role_b, text=line["text"], parent="body", step=line["step"], until=line.get("until"),
                     path=["body", k])
+        elif template in WEEKLY_TEMPLATES:
+            self._resolve_weekly(s, template, add, sections or [])
+        colors = th.get("colors") or {}
         for k, extra in enumerate(s.get("extras") or []):
             if not isinstance(extra, dict):
                 continue
@@ -316,29 +387,97 @@ class Deck:
             et = extra.get("type", "text")
             common = dict(step=int(extra.get("step") or 1), until=extra.get("until"), path=["extras", k], extra=True)
             if et == "text":
-                add(eid, "extra", text=_text(extra.get("text")), box=_boxf(extra.get("box")), own_style=extra.get("style"), **common)
+                # `style: annotation` (or `role: annotation`): a callout beside a figure, with its own floor (lint)
+                role = "annotation" if "annotation" in (extra.get("style"), extra.get("role")) else "extra"
+                add(eid, role, text=_text(extra.get("text")), box=_boxf(extra.get("box")), own_style=extra.get("style"), **common)
             elif et == "image":
                 src = str(extra.get("src", ""))
                 add(eid, "extra_image", kind="image", box=_boxf(extra.get("box")), src=src, natural=_image_size(self.dir / src),
                     crop=extra.get("crop"), **common)
             elif et == "rect":
-                add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), fill=extra.get("fill"), stroke=extra.get("stroke"),
-                    own_style=extra.get("style"), **common)
+                add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), fill=_color(colors, extra.get("fill")),
+                    stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 2), own_style=extra.get("style"), **common)
             else:
                 add(eid, et, kind=et, box=None, start=[float(v) for v in extra["from"]], end=[float(v) for v in extra["to"]],
-                    stroke=extra.get("stroke"), width=extra.get("width", 3), **common)
+                    stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3), **common)
         if th.get("page_numbers") and number is not None and template != "title":
             add("number", "number", text=str(number), box=layout.number_box(th), path=None, computed=True)
         for el in elements:
             if el.get("pinned") is None:
                 el["pinned"] = False
+        title_el = next((e for e in elements if e["id"] == "title"), None)
         return {
             "id": str(s.get("id") or f"slide{index + 1}"), "index": index, "number": number, "template": template,
-            "hidden": bool(s.get("hidden")), "section": s.get("section"), "focus": s.get("focus"),
-            "title": title, "notes": _text(s.get("notes")), "steps": max(steps_seen),
+            "hidden": bool(s.get("hidden")), "section": s.get("section"), "point": s.get("point"), "focus": s.get("focus"),
+            "title": title_el["text"] if title_el is not None and template in WEEKLY_TEMPLATES else title,
+            "notes": _text(s.get("notes")), "steps": max(steps_seen),
             "sources": [{"id": str(f.get("id") or "figure"), "source": f.get("source"), "recipe": f.get("recipe")} for f in _figures(s)],
             "elements": elements, "extends": s.get("extends"),
         }
+
+    def _resolve_weekly(self, s: dict, template: str, add, sections: list[dict]) -> None:
+        """A weekly slide: title and subtitle (from its section and point unless the slide sets its own), bullets (its
+        own, or drawn from the sections on ``this-week`` and ``overview``), figures stacked in the right column, and the
+        template's guidance as a ``hint`` while it has no bullets."""
+        th = self.theme
+        g = th["weekly"]
+        section = next((x for x in sections if x["id"] == str(s.get("section"))), None) if s.get("section") is not None else None
+        point = next((p for p in section["points"] if p["id"] == str(s.get("point"))), None) if section and s.get("point") is not None else None
+        figs = list(_figures(s))
+        two = bool(figs)
+        for eid in ("title", "subtitle"):
+            path = weekly_text_path(sections, s, template, eid)
+            if path is not None:
+                text = section["title"] if eid == "title" else point["label"]
+                add(eid, eid, text=text, box=_weekly_box(th, eid, two), path=path, deck_level=True)
+            elif eid in s:
+                add(eid, eid, text=_text(s.get(eid)), box=_weekly_box(th, eid, two), path=[eid])
+            elif eid == "title" or template in WEEKLY_SUBTITLES or template == "point":
+                fallback = WEEKLY_TITLES.get(template, "") if eid == "title" else WEEKLY_SUBTITLES.get(template, "")
+                add(eid, eid, text=fallback, box=_weekly_box(th, eid, two), path=[eid])
+        lines: list[dict] = []
+        if template == "this-week" and s.get("body") is None:
+            for sec in sections:
+                if sec.get("example"):
+                    continue
+                lines.append({"id": f"items.{sec['id']}", "text": sec["title"], "level": 1, "step": 1,
+                              "path": ["sections", sec["index"], "title"], "deck_level": True})
+                for p in sec["points"]:
+                    lines.append({"id": f"items.{sec['id']}.{p['id']}", "text": p["label"], "level": 2, "step": 1,
+                                  "path": ["sections", sec["index"], "points", p["index"], "label"], "deck_level": True})
+        elif template == "overview" and s.get("body") is None and section is not None:
+            for p in section["points"]:
+                lines.append({"id": f"points.{p['id']}", "text": p["text"] or p["label"], "level": 1, "step": 1,
+                              "path": ["sections", section["index"], "points", p["index"], "text"], "deck_level": True})
+        else:
+            for k, line in enumerate(_lines(s.get("body"))):
+                lines.append(dict(line, id=f"body.{k}", path=["body", k]))
+        box = layout.weekly_body_box(th, two)
+        add("body", "body", kind="group", box=box, path=["body"], gap=g["bullet_gap"])
+        for line in lines:
+            level = 2 if int(line.get("level") or 1) >= 2 else 1
+            add(line["id"], "body" if level == 1 else "body2", text=line["text"], parent="body", step=line.get("step") or 1,
+                until=line.get("until"), path=line["path"], bullet=True, level=level, indent=g["indent"],
+                margin=g["indent2"] * (level - 1), **({"deck_level": True} if line.get("deck_level") else {}))
+        hint = _text(s.get("hint")) or WEEKLY_HINTS.get(template)       # a slide's own `hint:` replaces the template's
+        if not lines and hint:
+            add("hint", "hint", text=hint, box=[box[0], box[1], box[2], min(box[3], 200)], path=None, computed=True, hint=True)
+        labels = any(f.get("label") for f in figs)
+        self._add_figures(add, figs, layout.weekly_figure_boxes(th, len(figs), labels))
+
+    def _add_figures(self, add, figs: list[dict], boxes: list) -> None:
+        """The figures of a slide at their (figure box, label box or None), each with its file's size, version and
+        figure cache record, and its label."""
+        for k, (fig, (fbox, lbox)) in enumerate(zip(figs, boxes)):
+            fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
+            src = str(fig.get("src", ""))
+            add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src),
+                version=_image_version(self.dir / src), crop=fig.get("crop"), step=int(fig.get("step") or 1),
+                until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"), sha=fig.get("sha"),
+                path=["figures", k], cache=card_info(self.dir, src))
+            if lbox is not None:
+                add(f"label.{fid}", "label", text=_text(fig.get("label")), box=lbox, step=int(fig.get("step") or 1),
+                    until=fig.get("until"), path=["figures", k, "label"])
 
 
 # ------------------------------------------------------------------------------------------------------ helpers ---
@@ -363,7 +502,8 @@ def _text(value) -> str:
 
 
 def _lines(value) -> list[dict]:
-    """``body`` / ``asides``: a string (one line per newline), a list of strings or of {text, step, until}."""
+    """``body`` / ``asides``: a string (one line per newline), a list of strings or of {text, step, until, level}
+    (``level: 2`` is a sub-bullet on weekly slides)."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -371,10 +511,117 @@ def _lines(value) -> list[dict]:
     out = []
     for item in value if isinstance(value, list) else [value]:
         if isinstance(item, dict):
-            out.append({"text": str(item.get("text", "")), "step": int(item.get("step") or 1), "until": item.get("until")})
+            line = {"text": str(item.get("text", "")), "step": int(item.get("step") or 1), "until": item.get("until")}
+            if item.get("level") is not None:
+                line["level"] = int(item["level"])
+            out.append(line)
         else:
             out.append({"text": str(item), "step": 1})
     return out
+
+
+def sections_of(plain: dict) -> list[dict]:
+    """The deck-level ``sections`` of a weekly deck as plain records: {id, title, example, index, points: [{id,
+    label, text, index}]} (``index`` is the position in deck.yaml, for paths)."""
+    out = []
+    for i, section in enumerate(plain.get("sections") or []):
+        if not isinstance(section, dict) or section.get("id") is None:
+            continue
+        points = []
+        for j, point in enumerate(section.get("points") or []):
+            if isinstance(point, dict) and point.get("id") is not None:
+                points.append({"id": str(point["id"]), "label": _text(point.get("label")), "text": _text(point.get("text")), "index": j})
+        out.append({"id": str(section["id"]), "title": _text(section.get("title")), "example": bool(section.get("example")),
+                    "points": points, "index": i})
+    return out
+
+
+def weekly_text_path(sections: list[dict], slide: dict, template, eid: str) -> list | None:
+    """Where a weekly slide's text lives when it is the deck's, not the slide's: a title taken from the slide's section,
+    a point slide's subtitle taken from its point's label, a This week item (``items.<section>`` and
+    ``items.<section>.<point>``) and an Overview sentence (``points.<point>``).  None for the slide's own text.  The
+    resolver (paths in the resolved deck) and ops (where set_text writes) both ask here."""
+    if template not in WEEKLY_TEMPLATES:
+        return None
+    section = next((x for x in sections if x["id"] == str(slide.get("section"))), None) if slide.get("section") is not None else None
+
+    def point_of(sec, pid):
+        return next((p for p in sec["points"] if p["id"] == str(pid)), None) if sec else None
+
+    if eid == "title":
+        return ["sections", section["index"], "title"] if section is not None and "title" not in slide else None
+    if eid == "subtitle":
+        p = point_of(section, slide.get("point")) if template == "point" and "subtitle" not in slide else None
+        return ["sections", section["index"], "points", p["index"], "label"] if p else None
+    if eid.startswith("items."):
+        rest = eid[len("items."):]
+        for sec in sections:
+            if rest == sec["id"]:
+                return ["sections", sec["index"], "title"]
+            if rest.startswith(sec["id"] + ".") and (p := point_of(sec, rest[len(sec["id"]) + 1:])) is not None:
+                return ["sections", sec["index"], "points", p["index"], "label"]
+        return None
+    if eid.startswith("points."):
+        pid = eid[len("points."):]
+        for sec in ([section] if section is not None else []) + sections:
+            if (p := point_of(sec, pid)) is not None:
+                return ["sections", sec["index"], "points", p["index"], "text"]
+    return None
+
+
+def _weekly_box(theme: dict, eid: str, two_column: bool) -> list:
+    return layout.weekly_title_box(theme, two_column) if eid == "title" else layout.weekly_subtitle_box(theme, two_column)
+
+
+def _color(colors: dict, value):
+    """A colour token of the theme (``callout``, ``accent``, ``muted`` ...) as its CSS value; anything else as is."""
+    return colors.get(value, value) if isinstance(value, str) else value
+
+
+_card_cache: dict[tuple, dict] = {}
+
+
+def _cached_file(path: Path, read) -> dict | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _card_cache:
+        try:
+            _card_cache[key] = read(path) or {}
+        except Exception as error:                      # noqa: BLE001 - a broken card must not break the deck
+            _card_cache[key] = {"error": f"{path.name} does not parse: {error}"}
+    return _card_cache[key]
+
+
+def card_info(deck_dir: Path, src: str) -> dict | None:
+    """What the figure cache records about a figure whose file sits in a cache folder (``figures/<id>/`` with a
+    ``figure.yaml``; cache.py): its id and folder, where it came from and whether that file changed since it was
+    cached (None when it cannot be reached from here), whether its drawing code is in (``built``), the last check of a
+    redraw against the original, the checklist, and ``min_font`` when it was drawn for its slot.  None for a figure
+    that is not cached."""
+    if not src:
+        return None
+    folder = (Path(deck_dir) / src).parent
+    card = _cached_file(folder / "figure.yaml", lambda p: yamlio.plain(yamlio.load(p)))
+    if card is None:
+        return None
+    settings = _cached_file(folder / "settings.json", lambda p: json.loads(p.read_text(encoding="utf-8"))) or {}
+    value = lambda name: (settings.get(name) or {}).get("value") if isinstance(settings.get(name), dict) else settings.get(name)  # noqa: E731
+    source = card.get("source") if isinstance(card.get("source"), dict) else {}
+    stale = None
+    if source.get("path"):
+        try:
+            st = Path(os.path.expanduser(str(source["path"]))).stat()
+            stale = (source.get("bytes") is not None and st.st_size != source.get("bytes")) or \
+                (source.get("mtime_ns") is not None and st.st_mtime_ns != source.get("mtime_ns"))
+        except OSError:
+            stale = None
+    code = card.get("code") if isinstance(card.get("code"), dict) else {}
+    return {"id": folder.name, "dir": os.path.relpath(folder, deck_dir), "source": source.get("path"), "stale": stale,
+            "built": bool(code.get("entry") or code.get("reimplemented")), "check": card.get("check"), "checklist": card.get("checklist"),
+            "min_font": value("font_pt") if value("fit_slot") else None, "error": card.get("error")}
 
 
 def _takeaway(value) -> dict | None:
@@ -422,6 +669,16 @@ def _image_size(path: Path) -> list | None:
         _size_cache[key] = _read_image_size(path)
     value = _size_cache[key]
     return list(value) if value else None
+
+
+def _image_version(path: Path) -> str | None:
+    """Changes whenever the file does (a redraw, a swapped link): the page asks for ``?v=`` this, so it never shows a
+    cached old drawing."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
 
 
 def _read_image_size(path: Path):

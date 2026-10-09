@@ -30,7 +30,7 @@
 </header>
 <div id="layout">
   <nav id="film" aria-label="Slides">
-    <div class="film-head"><b>Slides</b><button id="add-slide" class="btn small" title="Add a figure slide after this one (⌥N)">+ slide</button></div>
+    <div class="film-head"><b>Slides</b><button id="add-slide" class="btn small" title="Add a slide after this one (⌥N; weekly decks: a point of this section)">+ slide</button></div>
     <div id="thumbs"></div>
   </nav>
   <main id="main">
@@ -43,6 +43,7 @@
       <span class="grow"></span>
       <button class="btn small" data-act="insert-text" title="Add a text box">+ text</button>
       <button class="btn small" data-act="insert-takeaway" title="Add the takeaway bar (figure and free slides)">+ takeaway</button>
+      <button class="btn small" data-act="insert-bullet" title="Add a bullet at the current step" hidden>+ bullet</button>
       <button class="btn small" data-act="insert-arrow" title="Add an arrow">+ arrow</button>
       <button class="btn small" data-act="insert-figure" title="Add a figure from the deck folder, or drop an image on the slide">+ figure</button>
       <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D)">Duplicate</button>
@@ -69,6 +70,9 @@
       <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
       <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
     </section>
+    <section class="panel" id="panel-figure" hidden>
+      <div id="figpanel"></div>
+    </section>
     <section class="panel grow" id="panel-notes">
       <h3>Speaker notes <span class="muted">never projected</span></h3>
       <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
@@ -88,11 +92,12 @@
     <tr><td>1–9</td><td>show the element from this step</td></tr>
     <tr><td>N · T · A</td><td>demote to notes · promote to takeaway · spill slide notes to an appendix</td></tr>
     <tr><td>, .</td><td>previous / next step · ↑ ↓ or PgUp PgDn: slides</td></tr>
-    <tr><td>⌥1–6 · ⌥N</td><td>template: title figure agenda text appendix free · add a slide</td></tr>
+    <tr><td>⌥1–6 · ⌥N</td><td>template: title figure agenda text appendix free (weekly decks: last week, this week, overview, point, summary, free) · add a slide (weekly: a point)</td></tr>
     <tr><td>⇧S · ⌥-click</td><td>split body lines into steps · focus an agenda item</td></tr>
     <tr><td>⌘Z ⇧⌘Z</td><td>undo redo</td></tr>
     <tr><td>⌘S ⌘E ⌘D</td><td>save (git) · export PDF · duplicate slide</td></tr>
     <tr><td>P · Tab · Z</td><td>projector window · talk view · back-row preview</td></tr>
+    <tr><td>B</td><td>selected figure: its drawing before the last redraw / after</td></tr>
     <tr><td>⌫</td><td>remove the selected element</td></tr>
   </table>
   <button class="btn" id="help-close">Close</button>

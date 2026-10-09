@@ -13,10 +13,11 @@ from typing import Any
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from .model import Deck, _figures as _plain_figures
+from .model import Deck, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
 
 TEXT_KEYS = ("title", "subtitle", "byline", "cite")
 DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
+DEFAULT_WEEKLY_SLIDE = {"template": "point"}
 
 
 class OpError(Exception):
@@ -131,9 +132,22 @@ class Target:
             raise OpError(f"no figure {m.group(1)!r} on slide {self.sid}")
         return sub
 
+    def deck_text(self) -> tuple[Any, Any] | None:
+        """(container, key) of a weekly slide's text that lives in the deck's ``sections`` (a title from its section,
+        a point slide's subtitle, a This week item, an Overview sentence: model.weekly_text_path), or None."""
+        path = weekly_text_path(sections_of(_plain(self.deck.doc)), _plain(self.slide), self.slide.get("template"), self.eid)
+        if path is None:
+            return None
+        node = self.deck.doc
+        for key in path[:-1]:
+            node = node[key]
+        return node, path[-1]
+
     # text access ----------------------------------------------------------------------------------------------
     def get_text(self) -> str:
         eid, slide = self.eid, self.slide
+        if (hit := self.deck_text()) is not None:
+            return _text(hit[0].get(hit[1]))
         if eid in TEXT_KEYS:
             return _text(slide.get(eid))
         if eid == "takeaway":
@@ -153,6 +167,9 @@ class Target:
     def set_text(self, text: str) -> None:
         eid, slide = self.eid, self.slide
         text = _clean(text)
+        if (hit := self.deck_text()) is not None:
+            hit[0][hit[1]] = text
+            return
         if eid in TEXT_KEYS:
             _set_ordered(slide, eid, text)
             return
@@ -259,6 +276,9 @@ class Target:
 
     def remove(self) -> str:
         eid, slide = self.eid, self.slide
+        if self.deck_text() is not None:
+            raise OpError(f"{self.sid}/{eid} is the deck's text (its sections): edit it here, or change the sections "
+                          "with set_sections or remove_section")
         if (hit := self.extra()) is not None:
             del hit[0][hit[1]]
             if not hit[0]:
@@ -364,7 +384,7 @@ def _lines_list(slide: CommentedMap, key: str) -> CommentedSeq:
     return seq
 
 
-KEY_ORDER = ["id", "template", "extends", "section", "hidden", "title", "subtitle", "hero", "byline", "figure", "figures",
+KEY_ORDER = ["id", "template", "extends", "section", "point", "hidden", "title", "subtitle", "hero", "byline", "figure", "figures",
              "takeaway", "cite", "focus", "asides", "body", "boxes", "styles", "extras", "notes"]
 
 
@@ -465,7 +485,7 @@ def op_set_text(deck, op):
     t = Target(deck, str(op.get("at", "")))
     _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
     text = _clean(op.get("text", ""))
-    if not text and t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.agenda_item() is None:
+    if not text and t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.deck_text() is None and t.agenda_item() is None:
         summary = t.remove()
         return f"{_page(deck, t.sid)}: {t.eid} {summary} (empty text)"
     t.set_text(text)
@@ -546,6 +566,7 @@ def op_set_notes(deck, op):
 def op_set_takeaway(deck, op):
     sid = str(op.get("slide", ""))
     slide = slide_node(deck, sid)
+    _no_takeaway(slide, sid)
     _expect(_text(slide.get("takeaway")), op.get("expect"), "takeaway")
     text = _clean(op.get("text", ""))
     if not text:
@@ -638,7 +659,7 @@ def op_add_figure(deck, op):
         if op.get(key) is not None:
             fig[key] = op[key]
     figs.append(fig)
-    if slide.get("template") not in ("figure", "free"):
+    if slide.get("template") not in ("figure", "free") + WEEKLY_TEMPLATES:
         _set_ordered(slide, "template", "figure")
     return f"{_page(deck, sid)}: figure {fid} added ({fig['src']})"
 
@@ -753,7 +774,8 @@ def op_set_hidden(deck, op):
 
 
 def _new_slide(deck: Deck, spec: dict | None, wanted_id: str | None) -> CommentedMap:
-    spec = dict(DEFAULT_SLIDE if spec is None else spec)
+    default = DEFAULT_WEEKLY_SLIDE if deck.doc.get("kind") == "weekly" else DEFAULT_SLIDE
+    spec = dict(default if spec is None else spec)
     ids = {str(s.get("id")) for s in slides_list(deck) if isinstance(s, dict)}
     sid = unique_id(ids, wanted_id or spec.get("id") or spec.get("template") or "slide")
     spec.pop("id", None)
@@ -847,6 +869,7 @@ def op_promote_to_takeaway(deck, op):
     if not text.strip():
         raise OpError("nothing to promote: the element is empty")
     slide = t.slide
+    _no_takeaway(slide, t.sid)
     current = slide.get("takeaway")
     if isinstance(current, dict):
         current["text"] = _clean(text)
@@ -899,6 +922,210 @@ def op_split_steps(deck, op):
     return f"{_page(deck, t.sid)}: {key} split into {len(lines)} steps"
 
 
+# ------------------------------------------------------------------------------------- weekly: sections, points ---
+def _no_takeaway(slide, sid: str) -> None:
+    if slide.get("template") in WEEKLY_TEMPLATES:
+        raise OpError(f"{sid} is a weekly slide, which has no takeaway bar: add a bullet instead (add_line)")
+
+
+def _slug(text: str, n: int = 32) -> str:
+    words = re.findall(r"[A-Za-z0-9]+", str(text or "").lower())
+    out = ""
+    for word in words:
+        if out and len(out) + len(word) + 1 > n:
+            break
+        out = f"{out}-{word}" if out else word[:n]
+    return out or "item"
+
+
+def _sections_seq(deck: Deck, create: bool = False) -> CommentedSeq | None:
+    seq = deck.doc.get("sections")
+    if isinstance(seq, list):
+        return seq
+    if not create:
+        return None
+    seq = CommentedSeq()
+    keys = list(deck.doc.keys())
+    deck.doc.insert(keys.index("slides") if "slides" in keys else len(keys), "sections", seq)
+    return seq
+
+
+def _section_node(deck: Deck, sid: str) -> CommentedMap:
+    for node in _sections_seq(deck) or []:
+        if isinstance(node, dict) and str(node.get("id")) == sid:
+            return node
+    names = ", ".join(str(n.get("id")) for n in _sections_seq(deck) or [] if isinstance(n, dict)) or "none"
+    raise OpError(f"no section {sid!r} (sections: {names})")
+
+
+def _point_node(values: dict) -> CommentedMap:
+    item = _cm({k: values[k] for k in ("id", "label", "text") if values.get(k) not in (None, "")})
+    item.fa.set_flow_style()
+    return item
+
+
+def _slide_rows(deck: Deck) -> list[dict]:
+    return [_plain(s) if isinstance(s, dict) else {} for s in slides_list(deck)]
+
+
+def _after_sections_before(deck: Deck, sid: str) -> int:
+    """The index of the slide after which section ``sid``'s slides belong: the last slide of a section listed before
+    it, else This week (or Last week), else the end."""
+    order = [str(n.get("id")) for n in _sections_seq(deck) or [] if isinstance(n, dict)]
+    before = set(order[: order.index(sid)]) if sid in order else set(order)
+    rows = _slide_rows(deck)
+    anchor = max((k for k, r in enumerate(rows) if str(r.get("section")) in before and not r.get("hidden")), default=None)
+    if anchor is None:
+        anchor = max((k for k, r in enumerate(rows) if r.get("template") in ("this-week", "last-week")), default=len(rows) - 1)
+    return anchor
+
+
+def op_set_sections(deck, op):
+    """Replace the deck's ``sections`` (weekly decks): [{id, title, example?, points: [{id, label, text?}]}];
+    ``expect`` is the list the caller saw."""
+    sections = op.get("sections")
+    if not isinstance(sections, list):
+        raise OpError("sections must be a list of {id, title, points}")
+    if "expect" in op and (_plain(deck.doc.get("sections")) or []) != (op["expect"] or []):
+        raise OpError("the sections changed since you saw them; reload and try again")
+    seq, seen, points_seen = CommentedSeq(), set(), set()
+    for s in sections:
+        if not isinstance(s, dict) or not s.get("id"):
+            raise OpError("every section needs an `id` and a `title`")
+        sid = str(s["id"])
+        if sid in seen:
+            raise OpError(f"duplicate section id {sid!r}")
+        seen.add(sid)
+        node = _cm({"id": sid, "title": _clean(s.get("title", ""))})
+        if s.get("example"):
+            node["example"] = True
+        points = CommentedSeq()
+        for p in s.get("points") or []:
+            if not isinstance(p, dict) or not p.get("id"):
+                raise OpError(f"section {sid}: every point needs an `id` and a `label`")
+            if str(p["id"]) in points_seen:
+                raise OpError(f"duplicate point id {p['id']!r} (point ids are unique in the deck)")
+            points_seen.add(str(p["id"]))
+            points.append(_point_node({"id": str(p["id"]), "label": _clean(p.get("label", "")), "text": _clean(p.get("text", ""))}))
+        node["points"] = points
+        seq.append(node)
+    _sections_seq(deck, create=True)
+    deck.doc["sections"] = seq
+    return f"sections -> {len(seq)} section(s), {len(points_seen)} point(s)"
+
+
+def op_add_section(deck, op):
+    """A section (weekly decks), after section ``after`` (default: the last one), with its overview and summary slides
+    after the slides of the sections before it (``slides: false`` adds none)."""
+    title = _clean(op.get("title", "")) or "New section"
+    seq = _sections_seq(deck, create=True)
+    existing = [str(n.get("id")) for n in seq if isinstance(n, dict)]
+    sid = unique_id(set(existing), str(op.get("id") or _slug(title)))
+    after = op.get("after")
+    if after is not None and str(after) not in existing:
+        raise OpError(f"no section {after!r}")
+    pos = existing.index(str(after)) + 1 if after is not None else len(seq)
+    node = _cm({"id": sid, "title": title})
+    node["points"] = CommentedSeq()
+    seq.insert(pos, node)
+    if op.get("slides") is False:
+        return f"section {sid} added"
+    anchor = _after_sections_before(deck, sid)
+    slides = slides_list(deck)
+    overview = _new_slide(deck, {"template": "overview", "section": sid}, f"{sid}-overview")
+    slides.insert(anchor + 1, overview)
+    summary = _new_slide(deck, {"template": "summary", "section": sid}, f"{sid}-summary")
+    slides.insert(anchor + 2, summary)
+    return f"p{anchor + 2} {overview['id']}: section {sid} added (with {overview['id']} and {summary['id']})"
+
+
+def op_remove_section(deck, op):
+    """Remove a section from ``sections`` and (unless ``slides: false``) every slide of it."""
+    sid = str(op.get("section", ""))
+    node = _section_node(deck, sid)
+    seq = _sections_seq(deck)
+    slides = slides_list(deck)
+    doomed = [k for k, s in enumerate(slides) if isinstance(s, dict) and str(s.get("section")) == sid] if op.get("slides") is not False else []
+    if doomed and len(doomed) == len(slides):
+        raise OpError("that would remove every slide of the deck")
+    for k in reversed(doomed):
+        del slides[k]
+    seq.remove(node)
+    return f"section {sid} removed" + (f" with {len(doomed)} slide(s)" if doomed else "")
+
+
+def op_add_point(deck, op):
+    """A point of a section (weekly decks): {section, label, text?, id?, after?} and its point slide (``slide``: keys
+    for it, e.g. body and figures; false for none), after the slides of the point ``after`` or of the section's last
+    point, else after its overview, else before its summary."""
+    sid = str(op.get("section", ""))
+    section = _section_node(deck, sid)
+    label = _clean(op.get("label", "")) or "New point"
+    points = section.get("points")
+    if not isinstance(points, list):
+        points = CommentedSeq()
+        section["points"] = points
+    taken = {str(p.get("id")) for s in _sections_seq(deck) or [] if isinstance(s, dict)
+             for p in (s.get("points") or []) if isinstance(p, dict)}
+    pid = unique_id(taken, str(op.get("id") or _slug(label)))
+    ids = [str(p.get("id")) for p in points if isinstance(p, dict)]
+    after = op.get("after")
+    if after is not None and str(after) not in ids:
+        raise OpError(f"section {sid} has no point {after!r}")
+    points.insert(ids.index(str(after)) + 1 if after is not None else len(points),
+                  _point_node({"id": pid, "label": label, "text": _clean(op.get("text", ""))}))
+    if op.get("slide") is False:
+        return f"point {pid} added to section {sid}"
+    extra = dict(op.get("slide") or {}) if isinstance(op.get("slide"), dict) else {}
+    node = _new_slide(deck, {"template": "point", "section": sid, "point": pid, **extra}, f"{sid}-{pid}")
+    rows = _slide_rows(deck)
+    mine = [k for k, r in enumerate(rows) if str(r.get("section")) == sid]
+    wanted = {str(after)} if after is not None else set(ids)
+    previous = [k for k in mine if str(rows[k].get("point")) in wanted]
+    overviews = [k for k in mine if rows[k].get("template") == "overview"]
+    summaries = [k for k in mine if rows[k].get("template") == "summary"]
+    if previous:
+        pos = max(previous) + 1
+    elif overviews:
+        pos = max(overviews) + 1
+    elif summaries:
+        pos = min(summaries)
+    elif mine:
+        pos = max(mine) + 1
+    else:
+        pos = _after_sections_before(deck, sid) + 1
+    slides_list(deck).insert(pos, node)
+    return f"p{pos + 1} {node['id']}: point {pid} added to section {sid}"
+
+
+def op_add_line(deck, op):
+    """A bullet (a ``body`` line) on a slide: {slide, text, step?, level?, after?} (``after``: the index it follows;
+    default: the end).  The summary names its element id, ``body.<k>``."""
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    text = _clean(op.get("text", "")) or "…"
+    body = slide.get("body")
+    if body is None:
+        body = CommentedSeq()
+        _set_ordered(slide, "body", body)
+    elif not isinstance(body, list):
+        body = _lines_list(slide, "body")
+    item = {"text": text}
+    if op.get("step") and int(op["step"]) > 1:
+        item["step"] = int(op["step"])
+    if op.get("level") and int(op["level"]) > 1:
+        item["level"] = int(op["level"])
+    after = op.get("after")
+    k = len(body) if after is None else max(0, min(len(body), int(after) + 1))
+    if len(item) == 1:
+        body.insert(k, text)
+    else:
+        node = _cm(item)
+        node.fa.set_flow_style()
+        body.insert(k, node)
+    return f"{_page(deck, sid)}: bullet body.{k} added ({_short(text, 40)})"
+
+
 OPS = {
     "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
@@ -908,4 +1135,6 @@ OPS = {
     "duplicate_slide": op_duplicate_slide, "remove_slide": op_remove_slide, "move_slide": op_move_slide,
     "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
+    "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
+    "add_point": op_add_point, "add_line": op_add_line,
 }

@@ -1,9 +1,12 @@
-"""Command line: ``livedeck serve | export | shot | show | fig | outline | lint | check | fmt | op | new | import | save | verify``.
+"""Command line: ``livedeck serve | export | shot | show | fig | add | cache | py | outline | lint | check | fmt | op | new |
+import | save | verify``.
 
 Every command works on a deck folder (default: the current folder) and without a running editor; ``export`` and
 ``shot`` start a temporary server when none is running.  ``lint --json``, ``show --json`` and ``op`` are the
 machine-readable surface for agents (docs/CONTRACT.md §6).  ``show``, ``shot`` and ``fig`` take a slide id or a page
-number (``8``); ``fig`` redraws a figure through the deck's figure provider (figs.py, CONTRACT.md §8).
+number (``8``); ``fig`` redraws a figure through the deck's figure provider (figs.py, CONTRACT.md §8).  ``add`` puts
+figures into the deck's figure cache, ``cache`` checks and lists it, ``py`` runs a quick analysis against a cached
+figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.
 """
 from __future__ import annotations
 
@@ -116,16 +119,16 @@ def _figure_details(deck: Deck, slide: dict, use_provider: bool = True) -> list[
     the code that draws it and the settings it takes."""
     from . import figs
     roots = figs.protected_roots(deck)
-    prov, prov_error = None, None
-    if use_provider:
-        try:
-            prov = figs.provider(deck)
-        except figs.FigError as error:
-            prov_error = str(error)
     out = []
     for el in figs.figures_of(slide):
+        prov, prov_error = None, None
+        if use_provider:
+            try:
+                prov = figs.provider_for(deck, el)
+            except figs.FigError as error:
+                prov_error = str(error)
         item = {"id": el["id"], "src": el.get("src"), "file": figs.file_info(deck, str(el.get("src") or ""), roots),
-                "recipe": el.get("recipe"), "source": el.get("source")}
+                "recipe": el.get("recipe"), "source": el.get("source"), "cache": el.get("cache")}
         if prov is not None:
             try:
                 item["provider"] = figs.call(prov, deck.dir, "info", figs.provider_name(el))
@@ -160,6 +163,14 @@ def _print_figure(deck: Deck, slide: dict, fig: dict, dir_arg: str) -> None:
         print(f"    source    {str(fig['source'])[:150]}")
     if fig.get("provider_error"):
         print(f"    provider  {fig['provider_error'].splitlines()[0][:200]}")
+    cache = fig.get("cache")
+    if cache:
+        check = cache.get("check") or {}
+        state = ("redraws the original exactly" if check.get("ok") else f"redraw differs: {check.get('pixels_changed')} px"
+                 if check.get("pixels_changed") is not None else f"check failed: {str(check.get('error', ''))[:80]}"
+                 if check.get("error") else "not checked yet (livedeck cache check)")
+        print(f"    cache     {cache.get('dir')}/  from {cache.get('source')}  ({'built' if cache.get('built') else 'leads only'}; {state})"
+              + ("  [STALE: the original changed]" if cache.get("stale") else ""))
     info = fig.get("provider")
     if not info:
         return
@@ -215,7 +226,10 @@ def cmd_outline(a):
     rows = []
     for s in resolved["slides"]:
         els = {e["id"]: e for e in s["elements"]}
-        rows.append({"n": s["number"], "id": s["id"], "template": s["template"], "steps": s["steps"], "title": s["title"],
+        title = s["title"]
+        if els.get("subtitle") and els["subtitle"].get("text") and s["template"] in ("overview", "point", "summary"):
+            title = f"{title} / {els['subtitle']['text']}"
+        rows.append({"n": s["number"], "id": s["id"], "template": s["template"], "steps": s["steps"], "title": title,
                      "takeaway": els.get("takeaway", {}).get("text", ""), "hidden": s["hidden"],
                      "lint": [f["rule"] for f in findings if f["slide"] == s["id"]]})
     if a.json:
@@ -334,24 +348,22 @@ def _journal(deck: Deck, items: list[dict], summaries: list[str]) -> None:
 
 
 def cmd_fig(a):
-    """Redraw one figure through the deck's figure provider (figs.py), or copy its code to edit, or undo a redraw."""
+    """Redraw one figure through the deck's figure provider (figs.redraw), or copy its code to edit, or undo a redraw."""
     from . import figs, ops
     deck = _deck(a.dir)
     slide = _slide(deck, a.target)
     try:
         el = figs.pick_figure(slide, a.target, a.figure)
-        roots = figs.protected_roots(deck)
         if a.undo:
-            return _fig_undo(deck, slide, el, roots, a)
-        prov = figs.provider(deck)
+            return _fig_undo(deck, slide, el, a)
+        prov = figs.provider_for(deck, el)
         if prov is None:
-            raise figs.FigError("this deck has no `figure_provider` in deck.yaml, so livedeck cannot redraw its figures "
-                                "(docs/CONTRACT.md §8 in the livedeck repo)")
-        name = figs.provider_name(el)
+            raise figs.FigError("this figure is not in the figure cache (livedeck add) and the deck has no `figure_provider` "
+                                "in deck.yaml, so livedeck cannot redraw it (docs/CONTRACT.md §8 in the livedeck repo)")
         if a.edit is not None:
             if a.set or a.unset or a.reset or a.dry:
                 raise figs.FigError("--edit only copies the drawing code; change it, then run fig again with --set")
-            result = figs.call(prov, deck.dir, "edit", name, *([a.edit] if a.edit else []))
+            result = figs.call(prov, deck.dir, "edit", figs.provider_name(el), *([a.edit] if a.edit else []))
             if a.json:
                 print(json.dumps(result, ensure_ascii=False))
                 return
@@ -359,80 +371,68 @@ def cmd_fig(a):
             origin = f" (copied from {_rel(deck, result['copied_from'])})" if result.get("copied_from") else " (already in the overlay)"
             print(f"edit {where}{origin}\nthen: livedeck fig {'' if a.dir == '.' else a.dir + ' '}{slide['number'] or slide['id']} --set KEY=VALUE")
             return
-        recipe_seen = el.get("recipe") or None                  # as it is in deck.yaml: the op's expect, what undo restores
-        recipe_before = recipe_seen if isinstance(recipe_seen, dict) else ({"note": recipe_seen} if recipe_seen else None)
-        set_before = figs.recipe_settings(el)
-        settings = {} if a.reset else dict(set_before)
-        for key in a.unset:
-            settings.pop(key, None)
-        settings.update(figs.parse_settings(a.set))
-        address = f"{slide['id']}/{el['id']}"
-        if settings != set_before and not a.dry and ops.Target(deck, address).figure() is None:
-            raise figs.FigError(f"figure {el['id']} comes from the slide {slide['id']} extends ({slide.get('extends')}); "
-                                f"redraw it there, so its recipe can be kept")
-        src = deck.dir / str(el["src"])
-        work = figs.history_dir(deck.dir, el)
-        work.mkdir(parents=True, exist_ok=True)
-        box = figs.box_inches(el)
-
-        def draw(values: dict, tag: str) -> Path:
-            out = work / f".{tag}-{os.getpid()}{src.suffix}"
-            figs.call(prov, deck.dir, "draw", name, str(out.resolve()), *(["--set", json.dumps(values)] if values else []),
-                      *(["--box", *map(str, box)] if box else []))
-            if not out.exists():
-                raise figs.FigError(f"the provider reported success but wrote no file at {out}")
-            return out
-
-        started = time.time()
-        drawn = draw(settings, "draw")
-        seconds = round(time.time() - started, 1)
-        current = src if src.exists() else None
-        diff = figs.compare(current, drawn)
-        # a control drawn here with the old settings separates what the settings changed from what this python, these
-        # fonts or edited code change anyway (a figure drawn on another machine differs in its text antialiasing)
-        control = draw(set_before, "control") if settings != set_before and not a.no_control else None
-        effect = figs.compare(control, drawn) if control else None
-        drift = figs.compare(current, control) if control and current else None
-        shown = (control, effect) if control else (current, diff)
-        sheet = figs.before_after(shown[0], drawn, shown[1].get("bbox"), work / "diff.png")
-        report = {"slide": slide["id"], "page": slide["number"], "figure": el["id"], "src": el["src"], "name": name,
-                  "seconds": seconds, "set": settings, "set_before": set_before, "diff": diff, "effect": effect,
-                  "drift": drift, "before_after": str(sheet)}
-        if a.dry:
-            kept = work / f"dry{src.suffix}"
-            os.replace(drawn, kept)
-            report.update(dry=True, drawn=str(kept))
-            return _fig_report(deck, report, a)
-        recipe = dict(recipe_before or {})
-        if settings:
-            recipe["set"] = settings
-        else:
-            recipe.pop("set", None)
-        changes = []
-        if (recipe or None) != (recipe_before or None):
-            changes = [{"op": "set_recipe", "at": address, "recipe": recipe or None, "expect": recipe_seen}]
-        # deck.yaml as it is now, not as it was before the draw: an edit made meanwhile (the editor, an op, a hand
-        # edit) is kept, and a recipe changed meanwhile makes `expect` refuse before the file moves
-        deck = _deck(str(deck.dir)) if changes else deck
-        summaries = ops.apply_all(deck, changes)
-        record = figs.swap_in(deck, el, drawn, {"set": settings, "recipe_before": recipe_seen, "seconds": seconds,
-                                                "changed": diff.get("changed")}, roots)
-        if changes:
-            try:
-                deck.save()
-            except Exception:
-                figs.undo(deck, el, roots, force=True)          # deck.yaml unchanged, so the file goes back too
-                raise
-            _journal(deck, changes, summaries)
-        report.update(replaced={"link": record["link"], "kept": record["n"]}, recipe=recipe or None)
+        report = figs.redraw(deck.dir, slide["id"], el["id"], settings_given=figs.parse_settings(a.set), unset=a.unset,
+                             reset=a.reset, dry=a.dry, control=not a.no_control)
         _fig_report(deck, report, a)
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
     except (figs.FigError, DeckError, OSError) as error:
         raise SystemExit(f"livedeck: {error}") from None
-    finally:
-        for tmp in (deck.dir / ".livedeck" / figs.HISTORY).glob(f"*/.*-{os.getpid()}.*"):
-            tmp.unlink(missing_ok=True)
+
+
+def drawn_rect(el: dict) -> list[float]:
+    """Where an image element draws inside its box (object-fit: contain, after its crop), in pt: render.js drawnRect."""
+    x, y, w, h = el["box"]
+    nat = el.get("natural")
+    if not nat:
+        return [x, y, w, h]
+    crop = el.get("crop") if isinstance(el.get("crop"), list) and len(el["crop"]) == 4 else [0, 0, 1, 1]
+    cw, ch = nat[0] * (crop[2] - crop[0]), nat[1] * (crop[3] - crop[1])
+    if not (cw > 0 and ch > 0):
+        return [x, y, w, h]
+    s = min(w / cw, h / ch)
+    return [x + (w - cw * s) / 2, y + (h - ch * s) / 2, cw * s, ch * s]
+
+
+def cmd_callout(a):
+    """A highlight over part of a figure, and a short annotation beside it (the template: call out the part of a
+    figure you want to draw attention to), as extras of the slide."""
+    from . import figs, ops
+    deck = _deck(a.dir)
+    slide = _slide(deck, a.target)
+    try:
+        el = figs.pick_figure(slide, a.target, a.figure)
+    except figs.FigError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    if bool(a.frac) == bool(a.px):
+        raise SystemExit("livedeck callout: give the region as --frac X0 Y0 X1 Y1 (fractions of the image) or --px X0 Y0 X1 Y1")
+    nat = el.get("natural") or [1, 1]
+    x0, y0, x1, y1 = a.frac if a.frac else [a.px[0] / nat[0], a.px[1] / nat[1], a.px[2] / nat[0], a.px[3] / nat[1]]
+    crop = el.get("crop") if isinstance(el.get("crop"), list) and len(el["crop"]) == 4 else [0, 0, 1, 1]
+    fx = lambda v: (v - crop[0]) / (crop[2] - crop[0])          # noqa: E731 - fractions of the whole file, then of the crop
+    fy = lambda v: (v - crop[1]) / (crop[3] - crop[1])          # noqa: E731
+    dx, dy, dw, dh = drawn_rect(el)
+    pad = a.pad
+    box = [round(dx + fx(x0) * dw - pad, 1), round(dy + fy(y0) * dh - pad, 1),
+           round((fx(x1) - fx(x0)) * dw + 2 * pad, 1), round((fy(y1) - fy(y0)) * dh + 2 * pad, 1)]
+    step = a.step or int(el.get("step") or 1)
+    base = a.id or f"{el['id']}-callout"
+    items = [{"op": "add_element", "slide": slide["id"], "element": {"id": base, "type": "rect", "box": box, "stroke": "callout",
+                                                                    "width": 2, **({"step": step} if step > 1 else {})}}]
+    if a.text:
+        w, h = 132, 58
+        x = box[0] + box[2] + 8 if box[0] + box[2] + 8 + w <= 952 else box[0] - 8 - w
+        y = min(max(box[1] + box[3] / 2 - h / 2, 8), 532 - h)
+        items.append({"op": "add_element", "slide": slide["id"], "element": {"id": f"{base}-note", "type": "text", "text": a.text,
+                      "box": [round(x, 1), round(y, 1), w, h], "style": "annotation", **({"step": step} if step > 1 else {})}})
+    try:
+        summaries = ops.apply_all(deck, items)
+    except ops.OpError as error:
+        raise SystemExit(f"livedeck: refused: {error}") from None
+    deck.save()
+    _journal(deck, items, summaries)
+    print("\n".join(summaries) + f"\n  highlight {box} pt" + (f"; note at {items[-1]['element']['box']}" if a.text else "")
+          + "  (move or resize them in the editor, or set_box)")
 
 
 def _change(d: dict | None) -> str:
@@ -455,7 +455,8 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return
     what = ", ".join(f"{k}={json.dumps(v)}" for k, v in r["set"].items()) or "no settings"
-    before = ", ".join(f"{k}={json.dumps(v)}" for k, v in r["set_before"].items()) or "none"
+    was = (r.get("code") or {}).get("before") if r.get("kept_in") == "code" else r["set_before"]
+    before = ", ".join(f"{k}={json.dumps(v)}" for k, v in (was or {}).items()) or ("defaults" if r.get("code") else "none")
     print(f"p{r['page'] or '-'} {r['slide']} / {r['figure']}  {r['src']}" + ("   (dry run: nothing replaced)" if r.get("dry") else ""))
     print(f"  drawn in {r['seconds']} s with {what} (before: {before})")
     if r.get("effect") is not None:
@@ -467,7 +468,8 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
         print(f"  against the current file: {_change(r['diff'])}")
     else:
         print(f"  against the current file: {_change(r['diff'])}")
-    print(f"  before | after: {_rel(deck, r['before_after'])}")
+    if r.get("before_after"):
+        print(f"  before | after: {_rel(deck, r['before_after'])}")
     if r.get("dry"):
         print(f"  drawn file: {_rel(deck, r['drawn'])}")
         return
@@ -475,35 +477,30 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
     kind = f"a link to {replaced['link']}" if replaced["link"] else "the previous file"
     here = "" if a.dir == "." else f"{a.dir} "
     print(f"  replaced {kind} (livedeck fig {here}{r['page'] or r['slide']} --undo puts it back)")
-    print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
+    if r.get("code"):
+        c = r["code"]
+        at = f":{c['line']}" if c.get("line") else ""
+        print(f"  code: {_rel(deck, c.get('file'))}{at}  {' '.join(str(c.get('code', '')).split())[:160]}")
+    if r.get("recipe") or r.get("kept_in") != "code":
+        print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
 
 
-def _fig_undo(deck: Deck, slide: dict, el: dict, roots, a) -> None:
-    from . import figs, ops
-    current = el.get("recipe") or None
-    folder = figs.history_dir(deck.dir, el)
-    records = sorted(folder.glob("[0-9][0-9][0-9].json")) if folder.is_dir() else []
-    restore = json.loads(records[-1].read_text(encoding="utf-8")).get("recipe_before") if records else None
-    changes = []
-    if records and (restore or None) != (current or None):
-        changes = [{"op": "set_recipe", "at": f"{slide['id']}/{el['id']}", "recipe": restore or None, "expect": current}]
-    summaries = ops.apply_all(deck, changes)
-    record = figs.undo(deck, el, roots, force=a.force)
-    if changes:
-        try:
-            deck.save()
-        except DeckError as error:
-            raise figs.FigError(f"{el['src']} is restored, but deck.yaml could not be written, so its recipe is still "
-                                f"{json.dumps(current)}: {error}") from None
-        _journal(deck, changes, summaries)
+def _fig_undo(deck: Deck, slide: dict, el: dict, a) -> None:
+    from . import figs
+    out = figs.undo_redraw(deck.dir, slide["id"], el["id"], force=a.force)
     if a.json:
-        print(json.dumps({"restored": record, "recipe": restore}, ensure_ascii=False, indent=1))
+        print(json.dumps(out, ensure_ascii=False, indent=1))
         return
+    record, restore = out["restored"], out["recipe"]
     kind = f"the link to {record['link']}" if record.get("link") else f"the file from before {record['at']}"
-    print(f"{el['src']}: restored {kind}; recipe: {json.dumps(restore, ensure_ascii=False) if restore else 'none'}")
+    code = out.get("code")
+    tail = f"; settings back in {_rel(deck, code.get('file'))}: {code.get('code', '').strip()[:120]}" if code else ""
+    print(f"{el['src']}: restored {kind}; recipe: {json.dumps(restore, ensure_ascii=False) if restore else 'none'}{tail}")
 
 
 def cmd_new(a):
+    if a.weekly:
+        return _new_weekly(a)
     from .model import IMAGE_SUFFIXES
     out = Path(a.dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -532,6 +529,155 @@ def cmd_new(a):
     (out / "deck.yaml").write_text(text, encoding="utf-8")
     (out / "CLAUDE.md").write_text(_claude_md(), encoding="utf-8")
     print(f"created {out / 'deck.yaml'} with {len(slides)} slides; edit it, or run: livedeck serve {out}")
+
+
+def _new_weekly(a):
+    from . import weekly
+    if a.from_dir:
+        raise SystemExit("livedeck new --weekly starts from the template; add figures with `livedeck add` afterwards")
+    previous = False if a.previous == "none" else a.previous
+    try:
+        r = weekly.new_deck(Path(a.dir), date=a.date, previous=previous, title=a.title, port=a.port)
+    except (weekly.WeeklyError, DeckError) as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    carried = f"; Last week carries {r['carried']} line(s) from {r['previous']}" if r["previous"] else "; no earlier weekly deck beside it"
+    print(f"created {r['dir']}/deck.yaml (weekly template, {r['date']}){carried}")
+    print(f"  serve it:  livedeck serve {r['dir']}" + (f"   (browser pane: {r['launch']})" if r["launch"] else ""))
+    print(f"  add figures: livedeck add {r['dir']} PATH...   (CLAUDE.md there has the procedure)")
+
+
+def cmd_add(a):
+    """Put figures into the deck's figure cache and print the leads to their code and data (cache.py)."""
+    from . import cache
+    items = list(a.items)
+    deck_dir = "."
+    if items and Path(items[0]).is_dir() and (Path(items[0]) / "deck.yaml").is_file():
+        deck_dir = items.pop(0)
+    if not items:
+        raise SystemExit("livedeck add [DIR] PATH...: give the figure files")
+    if a.id and len(items) > 1:
+        raise SystemExit("livedeck add: --id names one figure")
+    try:
+        results = cache.add(Path(deck_dir), items, ids=[a.id] if a.id else None, leads=not a.no_leads)
+    except cache.CacheError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    if a.json:
+        print(json.dumps(results, ensure_ascii=False, indent=1))
+        return
+    for r in results:
+        _print_added(r, deck_dir)
+
+
+def _print_added(r: dict, deck_dir: str) -> None:
+    src = r.get("source") or {}
+    size = "x".join(str(v) for v in src.get("size") or []) + " px" if src.get("size") else ""
+    dpi = f", {src['dpi']:g} dpi" if src.get("dpi") else ""
+    print(f"{r['status']:<9} {r['dir']}/   from {src.get('path')}  ({size}{dpi})")
+    print(f"  slide src  {r['src']}")
+    repo = r.get("repo") or {}
+    if repo:
+        state = f"{repo.get('branch')}, {'dirty' if repo.get('dirty') else 'clean'}"
+        print(f"  repo       {repo.get('path')} @ {str(repo.get('commit'))[:10]} ({state}); the figure is {repo.get('figure_path')}")
+    if r.get("python"):
+        print(f"  python     {r['python']}")
+    leads = r.get("leads") or {}
+    code = leads.get("code") or []
+    for k, hit in enumerate(code[:4]):
+        head = "code      " if k == 0 else "          "
+        on = f" [{hit['ref']}]" if hit.get("ref") else ""
+        print(f"  {head} {hit['file']}:{hit['line']}{on}  {hit['text'][:110]}")
+    if not code and r.get("repo"):
+        print("  code       nothing in the clone names it (all branches searched)")
+    for s in (leads.get("scripts") or [])[:3]:
+        mark = f" (names it: lines {', '.join(map(str, s['lines']))})" if s.get("names_figure") else ""
+        print(f"  script     {s['path']}{mark}")
+    if leads.get("missing_code"):
+        print(f"  missing    named by a README but in no commit here: {', '.join(leads['missing_code'][:4])} (another machine or an unpushed branch?)")
+    if len(code) > 4:
+        print(f"             ... {len(code) - 4} more (git grep {leads.get('code_term')!r})")
+    if leads.get("modules"):
+        print(f"  modules    {', '.join(leads['modules'][:5])}")
+    for readme in (leads.get("readme") or [])[:2]:
+        print(f"  readme     {readme['path']}: {readme.get('heading', '')[:90]}")
+        for line in (readme.get("commands") or [])[:2]:
+            print(f"             $ {line[:120]}")
+    tables = leads.get("tables") or []
+    if tables:
+        names = ", ".join(Path(t["path"]).name for t in tables[:5])
+        print(f"  tables     {len(tables)} beside it: {names}{' ...' if len(tables) > 5 else ''}")
+    for th in (leads.get("threads") or [])[:3]:
+        print(f"  thread     {th['id']} ({th['mentions']} x {th.get('term')!r}): {str(th.get('latest') or '')[:90]}")
+    if r["status"] in ("added", "refreshed"):
+        here = "" if deck_dir in (".", "") else f"{deck_dir} "
+        print(f"  next       build the cache (CLAUDE.md, 'Figure cache'), then: livedeck cache check {here}{r['id']}")
+
+
+def _deck_and_key(first: str | None, second: str | None) -> tuple[str, str | None]:
+    """(deck folder, figure key) from `[DIR] KEY`: the first word is the folder when it holds a deck.yaml."""
+    if first is not None and second is None and not (Path(first).is_dir() and (Path(first) / "deck.yaml").is_file()):
+        return ".", first
+    return first or ".", second
+
+
+def cmd_cache(a):
+    """The figure cache: ``list`` the cached figures, ``check`` that one redraws its original, ``show`` its card."""
+    from . import cache
+    deck_dir, key = _deck_and_key(a.dir, a.figure)
+    try:
+        if a.action == "list":
+            rows = cache.listing(Path(deck_dir))
+            if a.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=1))
+                return
+            for r in rows:
+                check = r.get("check") or {}
+                state = "ok" if check.get("ok") else (f"{check.get('pixels_changed')} px differ" if check.get("pixels_changed") is not None
+                                                     else "failed" if check.get("error") else "unchecked")
+                entry = r.get("entry") or {}
+                where = f"{entry.get('file')}:{entry.get('line')}" if entry else "not built"
+                print(f"{r['id']:<34} {state:<12} {', '.join(r.get('slides') or ['(on no slide)'])[:40]:<40} {where}")
+            print(f"{len(rows)} cached figure(s)")
+            return
+        if key is None:
+            raise SystemExit(f"livedeck cache {a.action} [DIR] FIGURE (a cache id, slide id or page)")
+        if a.action == "check":
+            r = cache.check(Path(deck_dir), key, a.which)
+            if a.json:
+                print(json.dumps(r, ensure_ascii=False, indent=1))
+            elif r.get("error"):
+                print(f"{r['id']}: the redraw failed: {r['error']}")
+            elif r.get("ok"):
+                print(f"{r['id']}: redraws the original exactly ({r['of']:,} px, {r['seconds']} s, {r.get('python')})")
+            else:
+                print(f"{r['id']}: {r.get('pixels_changed')} of {r.get('of')} px differ (sizes {r.get('size')} vs {r.get('size_original')}, "
+                      f"inside {r.get('bbox')}); old | new: {r.get('diff_png')}")
+            if r.get("note"):
+                print(f"  note: {r['note']}")
+            sys.exit(0 if r.get("ok") else 1)
+        if a.action == "show":
+            folder = cache.resolve(Path(deck_dir), key, a.which)
+            print((folder / cache.CARD).read_text(encoding="utf-8"))
+            settings = cache.read_settings(folder)
+            if settings:
+                print("# settings.json\n" + json.dumps(settings, indent=1))
+            return
+    except cache.CacheError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+
+
+def cmd_py(a):
+    """Run python against a cached figure's data, in its folder and with its python (a quick analysis in the chat)."""
+    from . import cache
+    deck_dir, key = _deck_and_key(a.dir, a.figure)
+    if key is None:
+        raise SystemExit("livedeck py [DIR] FIGURE (-c CODE [--save NAME] | --script FILE) [--arg A ...]")
+    if (a.code is None) == (a.script is None):
+        raise SystemExit("livedeck py: give either -c CODE or --script FILE")
+    try:
+        code = cache.run_python(Path(deck_dir), key, code=a.code, script=a.script, args=a.arg, save=a.save, figure=a.which)
+    except cache.CacheError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    sys.exit(code)
 
 
 def _claude_md() -> str:
@@ -615,6 +761,12 @@ def main(argv=None) -> None:
     s.add_argument("--undo", action="store_true", help="put back what the last redraw replaced")
     s.add_argument("--force", action="store_true", help="with --undo: even if the file changed since the redraw")
     s.add_argument("--json", action="store_true")
+    s = add("callout", cmd_callout, "highlight part of a figure on a slide, with an annotation beside it")
+    s.add_argument("target", help="page number, slide id or figure"); s.add_argument("--figure", help="which figure, when the slide has several")
+    s.add_argument("--frac", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"), help="the region in fractions of the image")
+    s.add_argument("--px", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"), help="the region in pixels of the image file")
+    s.add_argument("--text", help="the annotation (15.5 pt italic, beside the highlight)"); s.add_argument("--step", type=int)
+    s.add_argument("--pad", type=float, default=3.0, help="pt around the region (default 3)"); s.add_argument("--id")
     s = add("outline", cmd_outline, "titles, takeaways and lint per slide"); s.add_argument("--json", action="store_true")
     s = add("lint", cmd_lint, "communication lint (exit 1 on errors)")
     s.add_argument("--json", action="store_true"); s.add_argument("--measure", action="store_true", help="measure text in headless Chrome first"); s.add_argument("--slide")
@@ -622,8 +774,26 @@ def main(argv=None) -> None:
     s = add("fmt", cmd_fmt, "rewrite deck.yaml in canonical form"); s.add_argument("--check", action="store_true")
     s = add("op", cmd_op, "apply one op, a JSON list, or JSON lines from stdin (-)")
     s.add_argument("json_or_dash", nargs="?"); s.add_argument("--dry-run", action="store_true")
-    s = add("new", cmd_new, "start a deck, one figure slide per image in --from")
+    s = add("new", cmd_new, "start a deck, one figure slide per image in --from; --weekly: the weekly-meeting template")
     s.add_argument("--from", dest="from_dir"); s.add_argument("--title")
+    s.add_argument("--weekly", action="store_true", help="a weekly-meeting deck holding only the template")
+    s.add_argument("--date", help="--weekly: the meeting date (default: the folder name when it is a date, else today)")
+    s.add_argument("--previous", help="--weekly: last week's deck folder (default: the newest weekly deck beside it; none: no carry-over)")
+    s.add_argument("--port", type=int, default=8780, help="--weekly: the port in .claude/launch.json")
+    s = add("add", cmd_add, "put figures into the deck's figure cache, with leads to their code and data", dir_positional=False)
+    s.add_argument("items", nargs="+", metavar="[DIR] PATH", help="deck folder (optional), then the figure files")
+    s.add_argument("--id", help="the cache id for one figure (default: from its file name)")
+    s.add_argument("--no-leads", action="store_true", help="only copy; do not look for code, data and threads")
+    s.add_argument("--json", action="store_true")
+    s = add("cache", cmd_cache, "the figure cache: list | check FIGURE | show FIGURE", dir_positional=False)
+    s.add_argument("action", choices=("list", "check", "show"))
+    s.add_argument("dir", nargs="?", help="deck folder (default: current)"); s.add_argument("figure", nargs="?")
+    s.add_argument("--figure", dest="which", help="which figure, when the slide has several"); s.add_argument("--json", action="store_true")
+    s = add("py", cmd_py, "run python against a cached figure's data (in its folder, with its python)", dir_positional=False)
+    s.add_argument("dir", nargs="?", help="deck folder (default: current)"); s.add_argument("figure", nargs="?")
+    s.add_argument("-c", "--code"); s.add_argument("--script"); s.add_argument("--save", help="keep the code as analysis/NAME.py with its output")
+    s.add_argument("--arg", action="append", default=[], help="an argument for the script (repeatable)")
+    s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
     s = add("import", cmd_import, "convert an old slides.py deck", dir_positional=False)
     s.add_argument("slides_py"); s.add_argument("-o", "--out", required=True); s.add_argument("--figures")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")
