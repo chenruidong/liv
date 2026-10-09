@@ -254,7 +254,7 @@ function renderOverlay(slide) {
     const sel = document.createElement("div"); sel.className = "sel" + (el.kind === "image" ? " image" : "");
     Object.assign(sel.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
     ov.appendChild(sel);
-    if (el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number") {
+    if (el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number" && !el.hint) {
       for (const h of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
         const hd = document.createElement("div"); hd.className = "handle"; hd.dataset.h = h;
         const cx = h.includes("w") ? 0 : h.includes("e") ? 1 : 0.5, cy = h.includes("n") ? 0 : h.includes("s") ? 1 : 0.5;
@@ -305,6 +305,13 @@ function renderInspector() {
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
   if (!slide || !el) { $("panel-figure").hidden = true; box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
+  if (el.hint) {
+    $("panel-figure").hidden = true;
+    box.innerHTML = `<div class="muted">The template's guidance: shown in the editor only, never printed or presented. It goes away when the slide has bullets.</div>
+      <div class="actions"><button class="btn small danger" id="ins-remove" title="⌫">Remove</button></div>`;
+    $("ins-remove").onclick = () => removeSelected();
+    return;
+  }
   const b = elBox(el, slide) || [0, 0, 0, 0];
   const st = el.style || {};
   const geo = (el.kind === "line" || el.kind === "arrow") ? `<div class="row"><label>from</label>${el.start.map(v => Math.round(v)).join(", ")} <label>to</label>${el.end.map(v => Math.round(v)).join(", ")}</div>`
@@ -466,7 +473,7 @@ function toggleBefore() {
 // ------------------------------------------------------------------------------------------------- editing ---
 function startEdit(eid) {
   const slide = current(); if (!slide) return;
-  const el = elementMap(slide)[eid]; if (!el || el.kind !== "text" || el.id === "number") return;
+  const el = elementMap(slide)[eid]; if (!el || el.kind !== "text" || el.id === "number" || el.hint) return;
   const node = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (!node) return;
   if (node.classList.contains("off") || node.closest(".off")) return;        // hidden at this step: nothing to edit
   const txt = node.querySelector(".txt"); if (!txt) return;
@@ -561,7 +568,7 @@ async function spill() {
 }
 async function removeSelected() {
   const slide = current(), el = selected(); if (!slide || !el || el.id === "number") return;
-  await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" ? el.text : undefined }); S.sel = null;
+  await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" && !el.hint ? el.text : undefined }); S.sel = null;
 }
 
 // ------------------------------------------------------------------------------------------- drag and resize ---
@@ -631,7 +638,7 @@ $("stage").addEventListener("pointerdown", (e) => {
   const group = node.closest(".el-group"); if (group && node !== group && e.detail < 2 && !node.matches(".el-text")) eid = group.dataset.el;
   const el = elementMap(slide)[eid];
   select(eid);
-  if (el && el.id !== "number" && !el.parent && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
+  if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
   else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
 });
 function startLineDrag(e, el) {

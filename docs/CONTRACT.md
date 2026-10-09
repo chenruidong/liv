@@ -55,7 +55,7 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
   With figures (at any step) the bullets take the left column and the figures stack in the right one
   (`layout.weekly_*`). A weekly slide without bullets gets `{"id": "hint", "role": "hint", "hint": true, "text":
   the template's guidance or the slide's `hint`}`, which render.js shows in the editor only and the measurer and
-  lint skip. An extra text with `style: annotation` (or `role: annotation`) has role `annotation`; `stroke` and
+  lint skip; `hint: false` turns it off (`remove_element` on `hint` writes that, as the editor's Delete does). An extra text with `style: annotation` (or `role: annotation`) has role `annotation`; `stroke` and
   `fill` of rects, lines and arrows may name a theme colour (`callout`).
 
 ## 2. Ops (`ops.py`; `POST /api/op` with one op, or a list applied atomically)

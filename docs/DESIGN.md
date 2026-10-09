@@ -173,7 +173,7 @@ slides:
 
 Templates: `last-week`, `this-week` (drawn from `sections`), `overview` (one sentence per point, drawn from
 `sections`), `point` (builds; bullets left, at most two figures stacked right), `summary`; `free` and `title` work too.
-A slide may set `title`, `subtitle`, `body` (lines may carry `level: 2`) and `hint` (its guidance while empty).
+A slide may set `title`, `subtitle`, `body` (lines may carry `level: 2`) and `hint` (its guidance while empty; `false` for none).
 Geometry (theme `weekly`): title 42.5 pt at x 49.5 (baseline 85.5), subtitle 27.5 (baseline 122.5), bullets 24 pt from
 y 170.5 on a 25.72 pt pitch with 22.5 pt between bullets, column x 41.5-484 beside figures, figures x 508-952 in
 y 26-522 (one fills it, two split it with a 6 pt gap).
