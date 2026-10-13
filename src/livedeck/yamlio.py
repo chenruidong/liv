@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -34,9 +35,10 @@ def dumps(doc) -> str:
 
 
 def write_atomic(path: Path, data: str | bytes) -> None:
-    """Write through a temporary file in the same folder, so no reader (the watcher, Claude, git) sees half a file."""
+    """Write through a temporary file in the same folder, so no reader (the watcher, Claude, git) sees half a file.
+    The temporary name is this writer's own, so two writers of one file never write into each other's."""
     path = Path(path)
-    tmp = path.with_name(f".{path.name}.livedeck-tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.livedeck-tmp")
     if isinstance(data, str):
         tmp.write_text(data, encoding="utf-8")
     else:

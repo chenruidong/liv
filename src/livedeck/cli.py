@@ -1,5 +1,5 @@
 """Command line: ``livedeck serve | export | shot | show | fig | add | cache | py | outline | lint | check | fmt | op | new |
-import | save | verify``.
+import | guide | save | verify``.
 
 Every command works on a deck folder (default: the current folder) and without a running editor; ``export`` and
 ``shot`` start a temporary server when none is running.  ``lint --json``, ``show --json`` and ``op`` are the
@@ -301,7 +301,10 @@ def cmd_fmt(a):
         print("deck.yaml is formatted")
         return
     if before != after:
-        deck.save()
+        try:
+            deck.save()
+        except DeckError as error:
+            raise SystemExit(f"livedeck: {error}") from None
         print("deck.yaml reformatted")
     else:
         print("deck.yaml unchanged")
@@ -326,14 +329,16 @@ def cmd_op(a):
     before = deck.text
     try:
         summaries = ops.apply_all(deck, items)
+        if a.dry_run:
+            after = deck.dumps()
+            sys.stdout.writelines(difflib.unified_diff(before.splitlines(True), after.splitlines(True), "deck.yaml", "deck.yaml (after)"))
+            print("\n".join(summaries))
+            return
+        deck, summaries = ops.commit(deck, items, summaries)      # another writer meanwhile: applied again to theirs
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
-    after = deck.dumps()
-    if a.dry_run:
-        sys.stdout.writelines(difflib.unified_diff(before.splitlines(True), after.splitlines(True), "deck.yaml", "deck.yaml (after)"))
-        print("\n".join(summaries))
-        return
-    deck.save()
+    except DeckError as error:
+        raise SystemExit(f"livedeck: {error}") from None
     _journal(deck, items, summaries)
     print("\n".join(summaries))
 
@@ -426,10 +431,11 @@ def cmd_callout(a):
         items.append({"op": "add_element", "slide": slide["id"], "element": {"id": f"{base}-note", "type": "text", "text": a.text,
                       "box": [round(x, 1), round(y, 1), w, h], "style": "annotation", **({"step": step} if step > 1 else {})}})
     try:
-        summaries = ops.apply_all(deck, items)
+        deck, summaries = ops.commit(deck, items)
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
-    deck.save()
+    except DeckError as error:
+        raise SystemExit(f"livedeck: {error}") from None
     _journal(deck, items, summaries)
     print("\n".join(summaries) + f"\n  highlight {box} pt" + (f"; note at {items[-1]['element']['box']}" if a.text else "")
           + "  (move or resize them in the editor, or set_box)")
@@ -527,7 +533,8 @@ def cmd_new(a):
     doc = {"livedeck": 1, "meta": {"title": a.title or out.name}, "slides": slides}
     text = yamlio.dumps(doc)
     (out / "deck.yaml").write_text(text, encoding="utf-8")
-    (out / "CLAUDE.md").write_text(_claude_md(), encoding="utf-8")
+    from . import guide
+    guide.install(out, weekly=False)
     print(f"created {out / 'deck.yaml'} with {len(slides)} slides; edit it, or run: livedeck serve {out}")
 
 
@@ -680,21 +687,25 @@ def cmd_py(a):
     sys.exit(code)
 
 
-def _claude_md() -> str:
-    return (Path(__file__).parent / "web" / "CLAUDE_DECK.md").read_text(encoding="utf-8") if (Path(__file__).parent / "web" / "CLAUDE_DECK.md").exists() else "# Deck\n\nEdited with livedeck (`livedeck serve .`).\n"
-
-
 def cmd_import(a):
     from . import importer
     out = Path(a.out).resolve()
     figures_dir = Path(a.figures) if a.figures else Path(a.slides_py).resolve().parent / "figures"
     path = importer.import_slides_py(Path(a.slides_py), out, figures_dir if figures_dir.exists() else None)
-    if not (out / "CLAUDE.md").exists():
-        (out / "CLAUDE.md").write_text(_claude_md(), encoding="utf-8")
+    from . import guide
+    guide.install(out, weekly=False, replace=False)
     deck = Deck.load(out)
     print(f"wrote {path} with {len(deck.plain().get('slides') or [])} slides; {len(deck.findings)} finding(s)")
     for f in deck.findings:
         print(f"  {f.level}: {f.message}")
+
+
+def cmd_guide(a):
+    """Bring a deck's agent guides (CLAUDE.md, .claude/orchestrator.md, .claude/agents/) up to this livedeck's (guide.py)."""
+    from . import guide
+    deck = _deck(a.dir)
+    for rel, what in guide.install(deck.dir, weekly=deck.doc.get("kind") == "weekly"):
+        print(f"{rel}: {what}")
 
 
 def cmd_save(a):
@@ -796,6 +807,7 @@ def main(argv=None) -> None:
     s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
     s = add("import", cmd_import, "convert an old slides.py deck", dir_positional=False)
     s.add_argument("slides_py"); s.add_argument("-o", "--out", required=True); s.add_argument("--figures")
+    add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")
     add("verify", cmd_verify, "export twice and compare bytes")
     a = p.parse_args(argv)

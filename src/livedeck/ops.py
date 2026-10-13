@@ -13,7 +13,7 @@ from typing import Any
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from .model import Deck, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
+from .model import Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
 
 TEXT_KEYS = ("title", "subtitle", "byline", "cite")
 DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
@@ -477,6 +477,22 @@ def apply_all(deck: Deck, ops: list[dict]) -> list[str]:
         deck.doc = snapshot
         raise
     return out
+
+
+def commit(deck: Deck, ops: list[dict], summaries: list[str] | None = None, tries: int = 20) -> tuple[Deck, list[str]]:
+    """Apply ``ops`` to ``deck`` (unless ``summaries`` says they are applied already) and write deck.yaml.  When another
+    writer changed the file since ``deck`` was read (several agents on one deck, the editor), read it again and apply
+    the ops to that: they carry ``expect``, so an edit of the same text still refuses (OpError).  Returns the deck as
+    written and the summaries."""
+    for _ in range(tries):
+        if summaries is None:
+            summaries = apply_all(deck, ops)
+        try:
+            deck.save()
+            return deck, summaries
+        except DeckChanged:
+            deck, summaries = Deck.load(deck.path), None
+    raise DeckChanged(f"{deck.path.name} kept changing while this edit was written ({tries} tries): run it again")
 
 
 def _page(deck: Deck, sid: str) -> str:

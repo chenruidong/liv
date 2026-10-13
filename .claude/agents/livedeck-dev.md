@@ -1,0 +1,1 @@
+../../src/livedeck/web/agents/livedeck-dev.md

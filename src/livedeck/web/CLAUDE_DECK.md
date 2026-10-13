@@ -3,6 +3,12 @@
 (A weekly-meeting deck, `kind: weekly`, has its own guide: livedeck's `web/CLAUDE_WEEKLY.md`, copied by
 `livedeck new --weekly`.)
 
+In Claude Code the main conversation sends every request to a background subagent (`.claude/agents/`: `deck-edit`,
+`figure-cache`, `livedeck-dev`) and stays free for the next one; the subagent follows the rest of this guide.
+`livedeck guide .` brings these files up to date in a deck made before them.
+
+@.claude/orchestrator.md
+
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
 a second and shows a banner (with the line number) if the YAML does not parse. Never write into `.livedeck/`

@@ -11,6 +11,12 @@ week, then per section an Overview, its points (each a slide that builds), and a
   without a running editor.
 - **Never write into an analysis repository, its output folders or any data folder outside this deck.** Read
   anything; write only here.
+- In Claude Code the main conversation sends every request to a background subagent (`.claude/agents/`: `deck-edit`,
+  `figure-cache`, `livedeck-dev`) and stays free for the next one; "you" below is the agent doing the request, and
+  a batch of figure paths is one `deck-edit` agent that runs "When the user gives figure paths" whole.
+  `./ld guide .` brings these files up to date in a deck made before them.
+
+@.claude/orchestrator.md
 
 ## Start
 
@@ -27,8 +33,9 @@ Do these in order, without asking, then report in 3 to 6 lines:
    whose `output/` link holds it, code lines that name it, modules named like its stage folder, READMEs above it,
    tables beside it, the threads (`projects/<p>/threads/`) that mention it, and the repo's python.
 2. **Build every cache in parallel:** one subagent per figure the add reported as `added` or `refreshed` (Agent tool,
-   general-purpose, in one message), each with the brief at the end of this file, filled in. Last week's figures
-   (`reused`) are already built. While they run, read the leads and threads yourself and draft the outline.
+   `subagent_type: figure-cache`, or general-purpose with the brief at the end of this file filled in; all in one
+   message). Last week's figures (`reused`) are already built. While they run, read the leads and threads yourself
+   and draft the outline.
 3. **Place them** when the subagents report: decide each figure's section and point, then write the slides (ops or
    a direct edit of deck.yaml):
    - a new section: `{"op": "add_section", "title": "Neural analysis"}` (adds its overview and summary slides);

@@ -25,7 +25,7 @@ from pathlib import Path
 from . import export as export_mod
 from . import ops as ops_mod
 from .httpbase import App, HttpError, Revision, serve
-from .model import Deck, DeckError
+from .model import Deck, DeckChanged, DeckError, deck_lock
 from .watch import Watcher
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -65,6 +65,7 @@ class Session:
         self.undo: list[dict] = []
         self.redo: list[dict] = []
         self.written_sha: str | None = None
+        self.bad_text: str | None = None                # the file text behind `error`, so catch_up reads it once
         self.state_dir = self.dir / STATE_DIR
         self.state_dir.mkdir(exist_ok=True)
         self.state = self._read_json("state.json") or {}
@@ -128,7 +129,7 @@ class Session:
                 if self.measured is None:                   # the lint before any measurement: the first layout post
                     self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)   # bumps only if it adds
             except DeckError as error:
-                self.error = str(error)
+                self.error, self.bad_text = str(error), text
             except OSError as error:
                 self.error = f"cannot read deck.yaml: {error}"
             self.rev.bump(None if reason == "start" else reason)
@@ -184,21 +185,40 @@ class Session:
             return []
 
     # ------------------------------------------------------------------------------------------------- ops ---
+    def catch_up(self) -> None:
+        """Read deck.yaml again when it is not the text in memory: another writer (an agent's `livedeck op`, a redraw)
+        wrote it less than one watcher poll ago, and an op applied to the old copy would undo their edit."""
+        try:
+            text = self.file_text()
+        except OSError:
+            return
+        if text == (self.deck.text if self.deck is not None and not self.error else self.bad_text):
+            return
+        self.reload("deck.yaml changed on disk")
+        self.watcher.resync()
+
     def apply(self, body) -> dict:
         ops_list = body if isinstance(body, list) else [body]
         with self.lock:
-            if self.deck is None or self.error:
-                raise HttpError(409, f"deck.yaml does not load, so nothing is written until it is fixed: {self.error}")
-            before = self.deck.text
-            try:
-                summaries = ops_mod.apply_all(self.deck, ops_list)
-            except ops_mod.OpError as error:
-                raise HttpError(409, str(error)) from None
-            try:
-                after = self.deck.save()
-            except DeckError as error:
-                self.deck = Deck.from_text(before, self.path)
-                raise HttpError(500, str(error)) from None
+            for _ in range(20):
+                self.catch_up()
+                if self.deck is None or self.error:
+                    raise HttpError(409, f"deck.yaml does not load, so nothing is written until it is fixed: {self.error}")
+                before = self.deck.text
+                try:
+                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                except ops_mod.OpError as error:
+                    raise HttpError(409, str(error)) from None
+                try:
+                    after = self.deck.save()
+                    break
+                except DeckChanged:                           # written between the read and the write: again on theirs
+                    continue
+                except DeckError as error:
+                    self.deck = Deck.from_text(before, self.path)
+                    raise HttpError(500, str(error)) from None
+            else:
+                raise HttpError(409, "deck.yaml kept changing while this edit was written: try again")
             self.deck.findings = self.deck.check()
             self.written_sha = hashlib.sha1(after.encode("utf-8")).hexdigest()
             self.undo.append({"before": before, "after": after, "summary": "; ".join(summaries)})
@@ -225,12 +245,12 @@ class Session:
             if not stack:
                 raise HttpError(409, f"nothing to {direction}")
             entry = stack[-1]
-            current = self.file_text()
             expected, restore = (entry["after"], entry["before"]) if direction == "undo" else (entry["before"], entry["after"])
-            if current != expected:
-                raise HttpError(409, f"deck.yaml changed outside the editor since that edit, so {direction} would overwrite it")
             from .yamlio import write_atomic
-            write_atomic(self.path, restore)
+            with deck_lock(self.dir):                          # the check and the write as one step
+                if self.file_text() != expected:
+                    raise HttpError(409, f"deck.yaml changed outside the editor since that edit, so {direction} would overwrite it")
+                write_atomic(self.path, restore)
             self.written_sha = hashlib.sha1(restore.encode("utf-8")).hexdigest()
             other.append(stack.pop())
             self.deck = Deck.from_text(restore, self.path)

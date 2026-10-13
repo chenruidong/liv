@@ -6,7 +6,8 @@ The deck starts with Last week (last week's This week items, when the folder nex
 This week (drawn from ``sections``, empty until the first section is added) and the template's example section,
 hidden: an overview, a point slide that builds, a summary, each showing the template's guidance in the editor.  The
 first real section replaces it (``remove_section example``).  The folder gets the weekly CLAUDE.md (the procedure
-for a Claude session: figure paths in, cached, placed, written) and a .claude/launch.json for the browser pane.
+for a Claude session: figure paths in, cached, placed, written) with the orchestrator guide and the subagents
+(guide.py), and a .claude/launch.json for the browser pane.
 """
 from __future__ import annotations
 
@@ -108,8 +109,8 @@ def new_deck(folder: Path, date: str | None = None, previous=None, title: str | 
     }
     (folder / "deck.yaml").write_text(HEADER + yamlio.dumps(doc), encoding="utf-8")
     (folder / "figures").mkdir(exist_ok=True)
-    guide = Path(__file__).parent / "web" / "CLAUDE_WEEKLY.md"
-    (folder / "CLAUDE.md").write_text(guide.read_text(encoding="utf-8"), encoding="utf-8")
+    from . import guide
+    guide.install(folder, weekly=True)
     launch = write_launch(folder, port)
     write_wrapper(folder)
     Deck.load(folder)                                    # what was written loads
