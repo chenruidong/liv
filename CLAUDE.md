@@ -8,6 +8,15 @@ decks (`kind: weekly`, the lab's template; `livedeck new --weekly`) get `src/liv
 the procedure for building one in a conversation from figure paths through the figure cache (`cache.py`). Do not
 duplicate them here. User-facing overview: `README.md`; decisions: `docs/DESIGN.md` (17 and 18 for weekly decks).
 
+## The main conversation routes, subagents work
+
+A session here or in a deck runs as one orchestrator and many background subagents (DESIGN 21). The subagents are
+`src/livedeck/web/agents/*.md` (this repo's `.claude/agents/` links to them; `livedeck new` and `livedeck guide` copy
+them into a deck with the orchestrator guide below). Here most requests go to `livedeck-dev`; requests about a deck
+under `examples/` go to `deck-edit`.
+
+@src/livedeck/web/CLAUDE_ORCHESTRATOR.md
+
 ## Run it
 
 ```bash
@@ -63,11 +72,17 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
 - The watcher polls `deck.yaml`, `theme.yaml` and the figure folders every 0.3 s; the server's own writes are
   recognised by their SHA and not reloaded. A YAML error keeps the last good deck and sends `error` with the line.
 - Ops are applied atomically as a list; each is journalled to `.livedeck/journal.jsonl`.
+- Several writers share a deck (parallel agents, the editor, a redraw). `Deck.save()` refuses (`DeckChanged`) when
+  deck.yaml is no longer the text it was read from, checking and writing under the deck lock (`model.deck_lock`:
+  threads, and an flock on `.livedeck/lock` across processes). A writer holding ops goes through `ops.commit`, which
+  reads the file again and re-applies them (`expect` refuses a real conflict); the server reads the file before each
+  op (`Session.catch_up`) instead of waiting for the watcher. Every new writer of deck.yaml goes through these.
 
 ## Where state lives
 
 Per deck, in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` (slide, step, selection open in the
-editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `figs/<stem>-<hash>/` (what each `livedeck fig`
+editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `lock` (the deck's write lock), `guide-<time>/`
+(guide files `livedeck guide` replaced), `figs/<stem>-<hash>/` (what each `livedeck fig`
 replaced, for `--undo`, and the last `diff.png`). Exports go to `<deck>/build/` (PDFs are
 gitignored except `tests/golden/*.pdf`). In server memory only: the undo and redo stacks, the revision counter, the
 SSE subscribers. Browser-only: the projector's last slide in `localStorage`.

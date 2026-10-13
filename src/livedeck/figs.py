@@ -360,7 +360,7 @@ def replace_entry(tmp: Path, dest: Path) -> None:
     except OSError as error:
         if error.errno != errno.EXDEV:                  # another volume
             raise
-        near = dest.with_name(f".{dest.name}.livedeck-tmp")
+        near = dest.with_name(f".{dest.name}.{os.getpid()}-{threading.get_ident()}.livedeck-tmp")
         shutil.copy2(tmp, near)
         os.replace(near, dest)
         Path(tmp).unlink(missing_ok=True)
@@ -590,7 +590,7 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
         swapped = True
         if changes:
             try:
-                deck.save()
+                deck, summaries = ops.commit(deck, changes, summaries)    # an edit meanwhile: the recipe goes onto it
             except Exception:
                 undo_redraw(deck.dir, slide["id"], el["id"], force=True, via=via)   # file and code go back too
                 raise
@@ -631,8 +631,8 @@ def undo_redraw(deck_dir: Path, key: str, figure: str | None = None, force: bool
     out = {"restored": record, "recipe": restore, "slide": slide["id"], "page": slide["number"], "figure": el["id"]}
     if changes:
         try:
-            deck.save()
-        except Exception as error:                      # noqa: BLE001 - DeckError or OSError
+            deck, summaries = ops.commit(deck, changes, summaries)
+        except Exception as error:                      # noqa: BLE001 - DeckError, OpError or OSError
             raise FigError(f"{el['src']} is restored, but deck.yaml could not be written, so its recipe is still "
                            f"{json.dumps(current)}: {error}") from None
         journal(deck.dir, changes, summaries, via)

@@ -119,6 +119,12 @@ weekly deck adds `{template: point}`; `add_figure` keeps a weekly template.
 
 Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they refuse if the file changed since.
 
+Every write of deck.yaml (the server, `op`, `callout`, `fig`, `fmt`) goes through `Deck.save()`, which refuses with
+`DeckChanged` when the file is no longer the text it was read from; the check and the write hold the deck lock
+(`model.deck_lock`: threads, and an flock on `.livedeck/lock`). `ops.commit(deck, ops)` then reads the file again and
+applies the ops to it (up to 20 tries), so parallel writers (agents, the editor, a redraw) keep each other's edits and
+only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread>.livedeck-tmp`).
+
 ## 3. Server (`server.py`)
 
 - `GET /` editor, `GET /present` projector, `GET /print?steps=all|final&appendix=1|0&slides=a,b` print view,
@@ -128,6 +134,8 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
   `deck` is the last good deck and `error` the message with its line.
 - `GET /events` server-sent events: `event: deck` with the same payload as `/api/deck` whenever `rev` moves;
   `event: ping` every 15 s.
+- Before each op the server reads deck.yaml and reloads when it is not the deck in memory (an agent wrote it less than
+  one watcher poll ago: `Session.catch_up`), so an op is never applied to an old copy.
 - `POST /api/op`, `/api/undo`, `/api/redo`, `/api/state {slide, step, selection}` (→ `.livedeck/state.json`),
   `/api/layout {measured}` (→ `.livedeck/layout.json`), `/api/save {message}` (git commit), `/api/export {final, out?}`.
 - `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
@@ -180,7 +188,9 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 `add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure ID] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
 FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure ID] (--frac | --px) X0 Y0 X1 Y1
-[--text T] [--step N] [--pad PT] [--id ID]`, `import SLIDES_PY -o DIR`, `save [DIR] [-m MSG]`, `verify [DIR]`.
+[--text T] [--step N] [--pad PT] [--id ID]`, `import SLIDES_PY -o DIR`, `guide [DIR]` (writes this livedeck's
+`CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
+`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`.
 `FIGURE` (cache, py) is a cache id, a path inside a cache folder, or a slide id / page number (its figure).
 `DIR` defaults to the current folder; every command works without a running server. `SLIDE` (show, shot, fig) is a
 slide id, a page number (`8` or `p8`; hidden slides have none) or a figure (its id, file name, stem or src); an id

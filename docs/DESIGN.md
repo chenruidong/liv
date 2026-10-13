@@ -95,6 +95,18 @@ font too small, built for the author's own iteration rather than for an audience
     slide. Renaming for every slide happens on This week, where a label made equal to its neighbour's merges the
     two. Titles still rename their section: a section is the heading of many slides by design. Removing a
     point's last slide removes the point (the user's call), and its neighbours merge when their labels match.
+21. **The main conversation routes, subagents work, and the deck takes parallel writers** *(2026-10-13)*. The user:
+    in one conversation changes happen one at a time. So the main conversation of a Claude Code session (a deck or
+    this repo) does no work itself; every request, even a one-word edit, goes to a background subagent in the same
+    response (the user chose that over quick edits done inline). It keeps a ledger, relays reports and questions,
+    and keeps the thread record. The subagents (`deck-edit`, `figure-cache`, `livedeck-dev`) ship in `web/agents/`
+    with `web/CLAUDE_ORCHESTRATOR.md` and are copied into each deck (`livedeck new`, `livedeck guide`). One agent at a
+    time per slide, per figure and for the outline; livedeck changes run each on its own task branch and worktree.
+    The deck was not ready for this: eight `livedeck op`s at once kept one or two of their eight edits, and an editor
+    op within one watcher poll of an agent's write undid it. Now deck.yaml is written by compare-and-swap under a
+    lock, and a writer that finds a newer file applies its ops again to that one (`expect` still refuses an edit of
+    the same text). The alternatives were worse: a lock held from load to save blocks every writer for a redraw's
+    seconds, and merging YAML texts would mean a second editing model.
 
 ## Spec: `deck.yaml`
 
