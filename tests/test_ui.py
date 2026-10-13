@@ -619,6 +619,34 @@ def test_weekly_deck_in_the_editor(wpage, wfx):
     expect(el(wpage, "hint")).to_have_count(0)
 
 
+def test_this_week_bullets_and_tab(wpage, wfx):
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "this-week")
+    button = wpage.locator('#slide-head [data-act="insert-bullet"]')
+    expect(button).to_be_enabled()                                  # This week is drawn from the sections: + bullet adds a point
+    el(wpage, "items.neural.decoding").click()
+    button.click()
+    wpage.wait_for_selector('#stage .el.editing[data-el="items.neural.item"]')
+    wpage.keyboard.press("ControlOrMeta+a")
+    wpage.keyboard.type("Next sessions")
+    wpage.keyboard.press("Shift+Tab")                               # out: the point becomes a section
+    poll(lambda: [s["id"] for s in wfx.doc()["sections"]] == ["neural", "item"], what="a new section")
+    assert wfx.doc()["sections"][1]["title"] == "Next sessions"
+    wpage.wait_for_selector('#stage .el.editing[data-el="items.item"]')
+    wpage.keyboard.press("Tab")                                     # in again: a point of Neural analysis
+    poll(lambda: [p["id"] for p in wfx.doc()["sections"][0]["points"]] == ["decoding", "item"], what="the point back")
+    wpage.wait_for_selector('#stage .el.editing[data-el="items.neural.item"]')
+    wpage.keyboard.press("Escape")
+    assert [s["id"] for s in wfx.doc()["slides"]] == ["last-week", "this-week", "neural-decoding", "neural-item"]
+    goto_slide(wpage, "neural-decoding")                            # a slide's own bullet: Tab makes it a sub-bullet
+    settle(wpage, wfx)
+    el(wpage, "body.0").click()
+    wpage.keyboard.press("Tab")
+    poll(lambda: wfx.slide("neural-decoding")["body"][0] == {"text": "What we did.", "level": 2}, what="a sub-bullet")
+    wpage.wait_for_selector('#stage .el.bullet.lvl-2[data-el="body.0"]')
+    wpage.keyboard.press("Shift+Tab")
+    poll(lambda: wfx.slide("neural-decoding")["body"][0] == "What we did.", what="back to a bullet")
+
 def test_weekly_print_has_no_guidance(wpage, wfx):
     wpage.goto(wfx.base + "/print?steps=all")
     wpage.wait_for_function("document.documentElement.dataset.ready === '1'")

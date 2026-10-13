@@ -97,10 +97,14 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | set_sections | sections, expect? | replaces the deck-level `sections` (weekly): `[{id, title, example?, points: [{id, label, text?}]}]`; point ids unique in the deck |
 | add_section | title, id?, after?, slides? | appends a section (after section `after`) and, unless `slides: false`, its overview and summary slides after the slides of the sections before it |
 | remove_section | section, slides? | removes the section and (unless `slides: false`) every slide with that `section` |
-| add_point | section, label, text?, id?, after?, slide? | adds a point to a section and a point slide (`slide`: more keys for it; `false`: none) after the point `after`'s slides, else the section's last point slide, its overview, or before its summary |
+| add_point | section, label, text?, id?, after?, slide? | adds a point to a section and a point slide (`slide`: more keys for it; `false`: none) after the slides of the point `after` (or of the nearest point before it that has slides), else the section's last point slide, its overview, or before its summary |
+| set_level | at, level, expect? | weekly decks, Tab / Shift-Tab in the editor: a body line to `level` 2 (a sub-bullet) or 1; on This week (`items.*`) a point to level 1 becomes a section after its own (the points below it go with it) and a section to level 2 becomes the last point of the section before it (its points follow); their empty point, overview and summary slides go and come with them, slides with content (or a point's Overview sentence) refuse; the summary ends `=> <new element id>` |
 
 On a weekly slide `set_text` on a derived text (`title`, a point slide's `subtitle`, `items.*`, `points.*`) writes
-the deck's `sections` (model.weekly_text_path), so every slide showing it changes; `remove_element` refuses those.
+the deck's `sections` (model.weekly_text_path), so every slide showing it changes; `remove_element` refuses those, except on
+This week: an `items.<section>.<point>` goes with its slides when they hold nothing (no body, figures, extras, notes), and an
+`items.<section>` without points likewise. The editor's + bullet on This week (and on an Overview drawn from its points) is
+`add_point` after the selected line, with label `…`.
 `set_takeaway` and `promote_to_takeaway` refuse weekly slides (no takeaway bar). `add_slide` without a slide in a
 weekly deck adds `{template: point}`; `add_figure` keeps a weekly template.
 
