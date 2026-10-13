@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from . import yamlio
+from .httpbase import DEFAULT_PORT
 from .model import Deck, DeckError, sections_of
 
 EXAMPLE = "example"
@@ -73,7 +74,7 @@ def carry_over(previous: Path) -> tuple[list, str]:
     return body, "\n".join(notes) + "\n"
 
 
-def new_deck(folder: Path, date: str | None = None, previous=None, title: str | None = None, port: int = 8780) -> dict:
+def new_deck(folder: Path, date: str | None = None, previous=None, title: str | None = None, port: int = DEFAULT_PORT) -> dict:
     """Write a weekly deck into ``folder`` (which must not hold one yet); ``previous`` is a deck folder, None to look
     beside it (find_previous), or False for none."""
     folder = Path(folder).expanduser().resolve()
@@ -118,7 +119,7 @@ def new_deck(folder: Path, date: str | None = None, previous=None, title: str | 
             "launch": str(launch) if launch else None}
 
 
-def write_launch(folder: Path, port: int = 8780) -> Path | None:
+def write_launch(folder: Path, port: int = DEFAULT_PORT) -> Path | None:
     """.claude/launch.json for the desktop app's browser pane: this deck served by this livedeck (unless one exists)."""
     path = folder / ".claude" / "launch.json"
     if path.exists():

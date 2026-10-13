@@ -46,17 +46,22 @@ Without installing, `PYTHONPATH=src .venv/bin/python -m livedeck ...` runs the s
 
 ```bash
 livedeck new mydeck --from path/to/figures    # one figure slide per image, plus a title slide
-livedeck serve mydeck                         # editor at http://127.0.0.1:8765/ (opens your browser)
+livedeck serve mydeck                         # editor at http://127.0.0.1:8781/ (opens your browser)
 livedeck export mydeck                        # PDF to mydeck/build/mydeck.pdf
 ```
 
-The projector window is at `http://127.0.0.1:8765/present` (or press `P` in the editor). If port 8765 is busy, the
-server takes the next free one and prints the URL. `livedeck serve --no-open` does not open a browser. `export` and the
-other commands work without a running editor. `export --final` prints only the last build step of each slide.
+The projector window is at `http://127.0.0.1:8781/present` (or press `P` in the editor). If port 8781 is busy, the
+server says what holds it (another deck's editor, or another program) and takes the next free one (8782, ...); if
+this deck's own editor is already there, it says so and starts no second one. `livedeck serve --no-open` does not
+open a browser; `--port P` asks for another port. `export` and the other commands work without a running editor (they
+use one that is running: on the port the deck's `.claude/launch.json` names, on 8781 to 8800, or on the earlier
+defaults 8765 to 8780). `export --final` prints only the last build step of each slide.
 
 The server listens on 127.0.0.1 only. To open the editor from your other devices, publish its port on your tailnet:
 `tailscale serve --bg --https=8781 http://127.0.0.1:8781` gives `https://<this-mac>.<tailnet>.ts.net:8781/`, open to
-this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --https=8781 off` takes it down.
+this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --https=8781 off` takes it down. 8781 is
+the editor's default port (and the one `new --weekly` writes into `.claude/launch.json`), so the address shows
+whichever deck is served there; a deck moved on to 8782 is not on it.
 
 ## The editor in one screen
 

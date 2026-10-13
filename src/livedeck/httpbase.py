@@ -220,8 +220,15 @@ def make_handler(app: App):
     return Handler
 
 
-def serve(app: App, port: int, tries: int = 20) -> ThreadingHTTPServer:
-    """Bind the first free port from ``port``; the caller runs ``serve_forever``."""
+DEFAULT_PORT = 8781
+"""The editor's port (``livedeck serve`` and the ``.claude/launch.json`` that ``new --weekly`` writes): the one this
+Mac publishes on the tailnet, ``tailscale serve --https=8781 http://127.0.0.1:8781``."""
+PORT_TRIES = 20
+"""``serve`` binds the first free port of ``port .. port + PORT_TRIES - 1``."""
+
+
+def serve(app: App, port: int, tries: int = PORT_TRIES) -> ThreadingHTTPServer:
+    """Bind the first free port from ``port``; the caller runs ``serve_forever`` (and says so when it is not ``port``)."""
     last = None
     for p in range(port, port + tries):
         try:

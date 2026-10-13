@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+from .httpbase import DEFAULT_PORT
 from .model import Deck, DeckError
 
 
@@ -751,7 +752,9 @@ def main(argv=None) -> None:
         return s
 
     s = add("serve", cmd_serve, "run the editor server")
-    s.add_argument("--port", type=int, default=8765); s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
+    s.add_argument("--port", type=int, default=DEFAULT_PORT,
+                   help="default %(default)s; when it is busy, the next free one, with a note on what holds it")
+    s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
     s = add("export", cmd_export, "print the deck to PDF with headless Chrome")
     s.add_argument("-o", "--out"); s.add_argument("--final", action="store_true", help="only the last step of each slide")
     s.add_argument("--no-appendix", action="store_true"); s.add_argument("--handout", action="store_true"); s.add_argument("--json", action="store_true")
@@ -790,7 +793,7 @@ def main(argv=None) -> None:
     s.add_argument("--weekly", action="store_true", help="a weekly-meeting deck holding only the template")
     s.add_argument("--date", help="--weekly: the meeting date (default: the folder name when it is a date, else today)")
     s.add_argument("--previous", help="--weekly: last week's deck folder (default: the newest weekly deck beside it; none: no carry-over)")
-    s.add_argument("--port", type=int, default=8780, help="--weekly: the port in .claude/launch.json")
+    s.add_argument("--port", type=int, default=DEFAULT_PORT, help="--weekly: the port in .claude/launch.json (default %(default)s)")
     s = add("add", cmd_add, "put figures into the deck's figure cache, with leads to their code and data", dir_positional=False)
     s.add_argument("items", nargs="+", metavar="[DIR] PATH", help="deck folder (optional), then the figure files")
     s.add_argument("--id", help="the cache id for one figure (default: from its file name)")

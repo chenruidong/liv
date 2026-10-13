@@ -117,3 +117,78 @@ def test_tailnet_requests_need_this_nodes_name_and_its_owner(deck_dir: Path):
         assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com"}) == 403   # no X-Livedeck
         assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com", "X-Livedeck": "1"}) == 200
         assert "Remote" in (deck_dir / "deck.yaml").read_text()
+
+
+# ------------------------------------------------------------------------------------------------- ports ---
+def _other_deck(root: Path) -> Path:
+    root.mkdir()
+    (root / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: t\n    template: title\n    title: Other\n", encoding="utf-8")
+    return root
+
+
+def test_the_editor_defaults_to_8781(tmp_path: Path, capsys):
+    """8781 is the port this Mac publishes on the tailnet: `serve` and the weekly launch.json default to it."""
+    import inspect
+
+    from livedeck import cli, server, weekly
+    assert server.DEFAULT_PORT == 8781
+    assert inspect.signature(server.run).parameters["port"].default == 8781
+    assert inspect.signature(weekly.write_launch).parameters["port"].default == 8781
+    for argv in (["serve", "--help"], ["new", "--help"]):
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+        assert "default 8781" in " ".join(capsys.readouterr().out.split())
+    ports = server.editor_ports(tmp_path)
+    assert ports[0] == 8781 and 8800 in ports and {8765, 8780} <= set(ports) and len(ports) == len(set(ports))
+
+
+def test_a_busy_port_moves_the_editor_on_and_says_what_holds_it(deck_dir: Path, tmp_path_factory, monkeypatch):
+    import socket
+
+    from livedeck import server
+    other = _other_deck(tmp_path_factory.mktemp("o") / "other")
+    with server.Background(other, port=8930) as bg:                    # another deck's editor holds the port
+        port = bg.server.server_port
+        session = Session(deck_dir)
+        srv, notes = server.bind_editor(session, port)
+        try:
+            assert srv.server_port != port and session.port == srv.server_port
+            assert notes[0] == (f"port {port} is busy (the editor of {bg.session.dir} runs there); "
+                                f"serving this deck on {srv.server_port} instead")
+        finally:
+            srv.server_close()
+    with socket.socket() as sock:                                       # something else holds it: the default port
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        monkeypatch.setattr(server, "DEFAULT_PORT", port)
+        srv, notes = server.bind_editor(Session(deck_dir), port)
+        srv.server_close()
+        assert notes[0].startswith(f"port {port} is busy (another program listens there); serving this deck on ")
+        assert notes[0].endswith(f"the tailnet address for {port} still reaches that one: stop it to put this deck there")
+
+
+def test_no_second_editor_where_this_deck_is_served(deck_dir: Path, capsys):
+    from livedeck import server
+    with server.Background(deck_dir, port=8930) as bg:
+        port = bg.server.server_port
+        srv, notes = server.bind_editor(Session(deck_dir), port)
+        assert srv is None and notes == [f"{deck_dir.resolve().name} is already served at http://127.0.0.1:{port}/ "
+                                         f"(projector at http://127.0.0.1:{port}/present); not starting a second "
+                                         "editor (stop that one to restart it)"]
+        server.run(deck_dir, port=port, open_browser=False)             # returns at once, saying so
+        assert "already served at" in capsys.readouterr().out
+
+
+def test_find_running_asks_the_ports_launch_json_names_first(deck_dir: Path):
+    """The CLI reuses a running editor: on the port the deck's .claude/launch.json names (8780 in earlier weekly
+    decks), on 8781 and the ports serve moves on to, or on the earlier defaults."""
+    from livedeck import server
+    with server.Background(deck_dir, port=8930) as bg:
+        port = bg.server.server_port
+        assert server.find_running(deck_dir) is None                    # 8930 is none of the editor ports
+        (deck_dir / ".claude").mkdir()
+        (deck_dir / ".claude" / "launch.json").write_text(json.dumps({"configurations": [{"name": "x", "port": port}]}))
+        assert server.editor_ports(deck_dir)[0] == port
+        assert server.find_running(deck_dir) == bg.base
+        assert server.health(port)["dir"] == str(deck_dir.resolve())

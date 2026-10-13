@@ -1,6 +1,6 @@
 """The editor server: one deck folder, served to the browser, kept in sync with ``deck.yaml`` in both directions.
 
-    livedeck serve DIR            # http://127.0.0.1:8765/ (editor), /present (projector), /print (what the PDF prints)
+    livedeck serve DIR            # http://127.0.0.1:8781/ (editor), /present (projector), /print (what the PDF prints)
 
 Browser -> file: every edit is one op (ops.py) applied to the ruamel document and written atomically; the op is
 journalled and the new resolved deck is pushed to every open page over server-sent events.  File -> browser: a
@@ -24,12 +24,14 @@ from pathlib import Path
 
 from . import export as export_mod
 from . import ops as ops_mod
-from .httpbase import App, HttpError, Revision, serve
+from .httpbase import DEFAULT_PORT, PORT_TRIES, App, HttpError, Revision, serve
 from .model import Deck, DeckChanged, DeckError, deck_lock
 from .watch import Watcher
 
 WEB = Path(__file__).resolve().parent / "web"
 STATE_DIR = ".livedeck"
+EARLIER_PORTS = range(8765, DEFAULT_PORT)
+"""Where editors ran before 8781 was the default (8765 for ``serve``, 8780 in the weekly decks' launch.json)."""
 
 
 def _now() -> str:
@@ -524,11 +526,40 @@ def build_app(session: Session) -> App:
     return app
 
 
-def run(deck_dir: Path, port: int = 8765, open_browser: bool = True, present: bool = False) -> None:
-    session = Session(deck_dir)
-    app = build_app(session)
-    server = serve(app, port)
+def bind_editor(session: Session, port: int = DEFAULT_PORT):
+    """(server or None, notes): bind this deck's editor on ``port``, or on the next free port when it is busy, with a
+    note saying what holds it.  None when this deck's own editor already answers on ``port`` (no second one there);
+    a note too when an editor of this deck runs on another port."""
+    here = str(session.dir)
+    holder = health(port)
+    if holder and holder.get("dir") == here:
+        url = f"http://127.0.0.1:{port}/"
+        return None, [f"{session.dir.name} is already served at {url} (projector at {url}present); "
+                      "not starting a second editor (stop that one to restart it)"]
+    notes = []
+    nearby = [*range(port + 1, port + PORT_TRIES), *editor_ports(session.dir)]
+    other = find_running(session.dir, [p for p in dict.fromkeys(nearby) if p != port])
+    if other:
+        notes.append(f"this deck is also served at {other}/: two editors, each with its own undo")
+    server = serve(build_app(session), port)
     session.port = server.server_port
+    if server.server_port != port:
+        what = f"the editor of {holder['dir']} runs there" if holder else "another program listens there"
+        tail = (f"; the tailnet address for {port} still reaches that one: stop it to put this deck there"
+                if port == DEFAULT_PORT else "")
+        notes.insert(0, f"port {port} is busy ({what}); serving this deck on {server.server_port} instead{tail}")
+    return server, notes
+
+
+def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False) -> None:
+    session = Session(deck_dir)
+    server, notes = bind_editor(session, port)
+    for note in notes:
+        print(f"livedeck: {note}", flush=True)
+    if server is None:
+        if open_browser:
+            webbrowser.open(f"http://127.0.0.1:{port}/" + ("present" if present else ""))
+        return
     url = f"http://127.0.0.1:{server.server_port}/"
     threading.Thread(target=session.watcher.run, daemon=True).start()
     n = len(session.deck.plain().get("slides") or []) if session.deck else 0
@@ -570,16 +601,37 @@ class Background:
         self.close()
 
 
-def find_running(deck_dir: Path, ports=range(8765, 8785)) -> str | None:
-    """The base URL of an editor already serving this deck, if any (so the CLI can talk to it)."""
+def health(port: int, timeout: float = 0.3) -> dict | None:
+    """What a livedeck editor on 127.0.0.1:``port`` says of itself (``{ok, rev, dir}``); None when none answers."""
     import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+    except Exception:                                   # noqa: BLE001
+        return None
+    return info if isinstance(info, dict) and isinstance(info.get("dir"), str) else None
+
+
+def editor_ports(deck_dir: Path) -> list[int]:
+    """Where an editor of this deck may run, in the order to look: the ports its ``.claude/launch.json`` names, the
+    default and the ports ``serve`` moves on to from it (8781..8800), then the earlier defaults (8765..8780)."""
+    named = []
+    try:
+        config = json.loads((Path(deck_dir) / ".claude" / "launch.json").read_text(encoding="utf-8"))
+        named = [c.get("port") for c in config.get("configurations") or []]
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    ports = [p for p in named if isinstance(p, int) and not isinstance(p, bool)]
+    ports += [*range(DEFAULT_PORT, DEFAULT_PORT + PORT_TRIES), *EARLIER_PORTS]
+    return list(dict.fromkeys(ports))
+
+
+def find_running(deck_dir: Path, ports=None) -> str | None:
+    """The base URL of an editor already serving this deck, if any (so the CLI can talk to it); ``ports`` defaults to
+    ``editor_ports``."""
     target = str(Path(deck_dir).resolve())
-    for port in ports:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.3) as resp:
-                info = json.loads(resp.read().decode("utf-8"))
-            if info.get("dir") == target:
-                return f"http://127.0.0.1:{port}"
-        except Exception:                               # noqa: BLE001
-            continue
+    for port in editor_ports(deck_dir) if ports is None else ports:
+        info = health(port)
+        if info and info.get("dir") == target:
+            return f"http://127.0.0.1:{port}"
     return None

@@ -155,6 +155,14 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
   comes through `tailscale serve` (`tailscale serve --bg --https=8781 http://127.0.0.1:8781`): `Host` this node's
   MagicDNS name and `Tailscale-User-Login` its owner, both read from `tailscale status --json` (`httpbase.Tailnet`).
   Anything else gets 403. POSTs carry the header `X-Livedeck: 1`.
+- Ports: `serve` binds 127.0.0.1:8781 (`httpbase.DEFAULT_PORT`, the port published on the tailnet) or the port asked
+  for (`server.bind_editor`). When an editor of the same deck answers there (`GET /api/health` → `{ok, rev, dir}`),
+  it prints that URL and starts none; when the port is busy otherwise it binds the next free one of the next 19 and
+  prints first `port P is busy (the editor of DIR runs there | another program listens there); serving this deck on Q
+  instead` (for 8781 adding that the tailnet address still reaches the other one), and `this deck is also served at
+  URL` when an editor of the same deck answers on another port. `server.find_running` (the CLI using
+  a running editor instead of a background one) asks `/api/health` on `editor_ports(deck)`: the ports the deck's
+  `.claude/launch.json` names, 8781..8800, then 8765..8780 (the earlier defaults).
 
 ## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)
 
@@ -179,12 +187,12 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 
 ## 6. CLI (`cli.py`, entry point `livedeck`)
 
-`serve [DIR] [--port 8765] [--no-open]`, `export [DIR] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
+`serve [DIR] [--port 8781] [--no-open]`, `export [DIR] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
 `shot [DIR] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [DIR] SLIDE [--json] [--no-provider]`, `outline [DIR] [--json]`,
 `lint [DIR] [--json] [--measure]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
 `op [DIR] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the YAML diff),
 `fig [DIR] SLIDE [--figure ID] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
-`new DIR --from FIGURES_DIR [--title T]`, `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]`,
+`new DIR --from FIGURES_DIR [--title T]`, `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
 `add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure ID] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
 FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure ID] (--frac | --px) X0 Y0 X1 Y1
