@@ -242,6 +242,7 @@ def test_new_weekly_deck_holds_only_the_template(tmp_path):
     assert os.access(folder / "ld", os.X_OK)
     launch = json.loads((folder / ".claude" / "launch.json").read_text())
     assert launch["configurations"][0]["runtimeArgs"][:3] == ["-m", "livedeck", "serve"]
+    assert launch["configurations"][0]["port"] == 8781 and launch["configurations"][0]["runtimeArgs"][-3:] == ["--port", "8781", "--no-open"]
     with pytest.raises(weekly.WeeklyError):
         weekly.new_deck(folder)
 
