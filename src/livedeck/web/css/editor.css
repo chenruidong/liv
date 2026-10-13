@@ -65,6 +65,21 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #overlay .guide { position: absolute; background: #ff3b8d; pointer-events: none; }
 #overlay .item-drop { position: absolute; height: 3px; background: var(--ui-accent); border-radius: 2px; pointer-events: none; }
 #stage .el.item-dragging { opacity: .35; }
+/* a text box edited as one text (its bullets as lines) */
+#stage .el-group.body-edit { outline: 1.5pt solid var(--ui-accent); outline-offset: 3pt; cursor: text; display: block; }
+#stage .el-group.body-edit > .bline + .bline { margin-top: var(--gap, .45em); }   /* blocks, not flex: Home / End work */
+#stage .bline { position: relative; white-space: pre-wrap; overflow-wrap: break-word; min-height: 1em; outline: none; }
+#stage .bline.dot { padding-left: var(--indent, 1em); }
+#stage .bline.dot::before { content: ""; position: absolute; left: var(--dot-left, 2pt); top: var(--dot-top, 8pt); width: var(--dot, 11pt);
+  height: var(--dot, 11pt); border-radius: 50%; background: currentColor; }
+/* the editor's stage shows what other steps hold, faint (figures with their step), instead of hiding it; the
+   projector, the print and the back-row preview show only the step */
+#stage .el.off { visibility: visible; opacity: .25; pointer-events: none; }
+#stage .el.off .el.off { opacity: 1; }
+#stage .el.off[data-kind="image"] { opacity: 1; } #stage .el.off[data-kind="image"] > * { opacity: .25; }
+#stage .el.off[data-kind="image"]::after { content: "step " attr(data-step); position: absolute; left: 6pt; top: 6pt;
+  padding: 2pt 7pt; font: 600 14pt/1.2 system-ui, sans-serif; color: #fff; background: #3d5a80; border-radius: 5pt; }
+#stage .el.off[data-kind="image"][data-past]::after { content: "until step " attr(data-until); }
 #overlay .guide.v { width: 1px; top: 0; bottom: 0; } #overlay .guide.h { height: 1px; left: 0; right: 0; }
 #overlay .lint-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; margin: -5px 0 0 -5px; pointer-events: auto; cursor: pointer; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.2); }
 #overlay .placeholder { position: absolute; border: 1.5px dashed #b8c0ca; color: #98a2ae; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: text; font-style: italic; border-radius: 3px; }

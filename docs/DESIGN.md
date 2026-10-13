@@ -86,6 +86,15 @@ font too small, built for the author's own iteration rather than for an audience
     never joins the point it lands among (its subtitle would change, and a drop after a point's last slide could
     mean either). Overview and summary slides move alone. The other way, `move_point` and `move_section`
     (Option-arrows or a drag on This week and Overview) put the slides where `add_point` would.
+20. **A subtitle edited on a slide changes that slide** *(2026-10-13)*. Replaces 17's "renaming a point on its
+    slide renames it everywhere" for subtitles. The user could not change or delete one slide's subtitle without
+    changing the point's other slides, and asked for a new subheading in the outline instead, merged when the
+    text is the same. So This week lists runs of slides with the same subtitle: a changed subtitle makes the slide
+    a new point (splitting its old point when it sat in the middle), joins the point beside it when the label
+    matches, and renames the point only when it was the point's one slide; Delete leaves `subtitle: ""` on that
+    slide. Renaming for every slide happens on This week, where a label made equal to its neighbour's merges the
+    two. Titles still rename their section: a section is the heading of many slides by design. Removing a
+    point's last slide removes the point (the user's call), and its neighbours merge when their labels match.
 21. **The main conversation routes, subagents work, and the deck takes parallel writers** *(2026-10-13)*. The user:
     in one conversation changes happen one at a time. So the main conversation of a Claude Code session (a deck or
     this repo) does no work itself; every request, even a one-word edit, goes to a background subagent in the same

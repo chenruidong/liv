@@ -107,14 +107,19 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   let style = el.parent ? "" : boxStyle(el.box);
   let bullet = "";
   if (el.bullet) {
-    // a weekly bullet: a dot hanging in the indent, sized and placed as the template's (an 11 pt dot for 24 pt text,
-    // 2 pt in from the glyph origin, centred 0.66 pt below the middle of the first line)
-    const st = el.style || {}, size = st.size || 24, lh = size * (st.leading || 1.0717), dot = size * 0.458;
     bullet = ` bullet lvl-${el.level || 1}${el.deck_level ? " deck-level" : ""}`;
-    style += `${style ? ";" : ""}margin-left:${pt(el.margin || 0)};--indent:${pt(el.indent || 24)};--dot:${pt(dot)};`
-      + `--dot-left:${pt(size * 0.083)};--dot-top:${pt(lh / 2 - dot / 2 + size * 0.0275)}`;
+    style += `${style ? ";" : ""}${bulletStyle(el.style, el.margin, el.indent)}`;
   }
   return `<div class="el el-text role-${esc(el.role)}${valign}${dim}${tag}${bullet}${on}${pinned}" ${common} style="${style}">${txt}</div>`;
+}
+
+/** A weekly bullet's indent and dot: a dot hanging in the indent, sized and placed as the template's (an 11 pt dot for
+ * 24 pt text, 2 pt in from the glyph origin, centred 0.66 pt below the middle of the first line). */
+export function bulletStyle(st, margin, indent) {
+  st = st || {};
+  const size = st.size || 24, lh = size * (st.leading || 1.0717), dot = size * 0.458;
+  return `margin-left:${pt(margin || 0)};--indent:${pt(indent || 24)};--dot:${pt(dot)};`
+    + `--dot-left:${pt(size * 0.083)};--dot-top:${pt(lh / 2 - dot / 2 + size * 0.0275)}`;
 }
 
 /** The slide at one step as an HTML string. */
@@ -136,6 +141,7 @@ export function applyStep(section, step) {
   section.querySelectorAll(".el[data-step]").forEach(node => {
     const from = +node.dataset.step || 1, until = node.dataset.until ? +node.dataset.until : null;
     node.classList.toggle("off", !(step >= from && (until == null || step < until)));
+    node.toggleAttribute("data-past", until != null && step >= until);          // gone again (the editor labels it)
   });
 }
 

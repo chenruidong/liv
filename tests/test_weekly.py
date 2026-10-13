@@ -143,8 +143,10 @@ def test_editing_a_derived_title_renames_the_section(deck_dir):
     assert sec["points"][1] == {"id": "geometry", "label": "Population geometry", "text": "PM sits between PP and MM."}
     with pytest.raises(ops.OpError, match="changed since"):
         apply(deck_dir, {"op": "set_text", "at": "neural-decoding/title", "text": "x", "expect": "Neural analysis"})
-    with pytest.raises(ops.OpError, match="the deck's text"):
-        apply(deck_dir, {"op": "remove_element", "at": "neural-decoding/subtitle"})
+    out = apply(deck_dir, {"op": "remove_element", "at": "neural-decoding/subtitle"})   # this slide shows none
+    assert "subtitle removed from this slide" in out[0]
+    assert next(x for x in Deck.load(deck_dir).plain()["slides"] if x["id"] == "neural-decoding")["subtitle"] == ""
+    assert Deck.load(deck_dir).plain()["sections"][0]["points"][0]["label"] == "World decoding"
 
 
 def test_add_section_and_point_put_slides_in_order(deck_dir):
@@ -419,3 +421,90 @@ def test_move_point_and_move_section_take_their_slides(deck_dir):
     with pytest.raises(ops.OpError, match="no section"):
         apply(deck_dir, {"op": "move_section", "section": "psy", "after": "nope"})
     assert (deck_dir / "deck.yaml").read_text() == text
+
+
+def test_a_slide_subtitle_changes_that_slide_and_merges_when_the_same(deck_dir):
+    apply(deck_dir, {"op": "duplicate_slide", "slide": "neural-decoding", "id": "neural-decoding-b"},
+          {"op": "duplicate_slide", "slide": "neural-decoding-b", "id": "neural-decoding-c"})
+    text = (deck_dir / "deck.yaml").read_text()
+    def state():
+        plain = Deck.load(deck_dir).plain()
+        sec = plain["sections"][0]
+        return ([(p["id"], p["label"]) for p in sec["points"]],
+                [(x["id"], x.get("point")) for x in plain["slides"] if x.get("template") == "point"])
+    def sub(sid):
+        return els(slide(resolved(deck_dir), sid))["subtitle"]["text"]
+    # the middle slide: a new point, its old point split around it (the slides after keep the old label)
+    out = apply(deck_dir, {"op": "set_text", "at": "neural-decoding-b/subtitle", "text": "Decoding over time", "expect": "World decoding"})
+    assert "new point decoding-over-time" in out[0] and "split around it" in out[0]
+    points, slides = state()
+    assert points == [("decoding", "World decoding"), ("decoding-over-time", "Decoding over time"),
+                      ("decoding-2", "World decoding"), ("geometry", "Geometry")]
+    assert slides == [("neural-decoding", "decoding"), ("neural-decoding-b", "decoding-over-time"), ("neural-decoding-c", "decoding-2")]
+    assert [sub(x) for x in ("neural-decoding", "neural-decoding-b", "neural-decoding-c")] == ["World decoding", "Decoding over time", "World decoding"]
+    assert [e["text"] for e in slide(resolved(deck_dir), "this-week")["elements"] if e["id"].startswith("items.neural.")] == [
+        "World decoding", "Decoding over time", "World decoding", "Geometry"]
+    # the same text as the slide before it: it joins that point, and a point left without slides goes
+    out = apply(deck_dir, {"op": "set_text", "at": "neural-decoding-c/subtitle", "text": "Decoding over time", "expect": "World decoding"})
+    assert "joins point decoding-over-time" in out[0] and "merged" in out[0]
+    assert state()[0] == [("decoding", "World decoding"), ("decoding-over-time", "Decoding over time"), ("geometry", "Geometry")]
+    # back again, slide by slide: the deck as it was
+    apply(deck_dir, {"op": "set_text", "at": "neural-decoding-b/subtitle", "text": "World decoding"})
+    assert state()[1][1] == ("neural-decoding-b", "decoding")
+    apply(deck_dir, {"op": "set_text", "at": "neural-decoding-c/subtitle", "text": "World decoding"})
+    assert (deck_dir / "deck.yaml").read_text() == text
+    # the first slide: a new point before; a point's only slide renames it
+    out = apply(deck_dir, {"op": "set_text", "at": "neural-decoding/subtitle", "text": "Setup"})
+    assert "new point setup before point decoding" in out[0]
+    assert state()[0][:2] == [("setup", "Setup"), ("decoding", "World decoding")]
+    out = apply(deck_dir, {"op": "set_text", "at": "neural-decoding/subtitle", "text": "The task"})
+    assert "renamed" in out[0] and state()[0][0] == ("setup", "The task")
+    # renamed on This week to its neighbour's label: one point
+    out = apply(deck_dir, {"op": "set_text", "at": "this-week/items.neural.setup", "text": "World decoding"})
+    assert "merged" in out[0]
+    assert state()[0] == [("setup", "World decoding"), ("geometry", "Geometry")]
+    assert {p for _, p in state()[1]} == {"setup"}
+    assert Deck.load(deck_dir).plain()["sections"][0]["points"][0]["text"] == "ACC tells PP from PM before the outcome."
+    # Delete: this slide only, and typing the label in again brings it back
+    apply(deck_dir, {"op": "remove_element", "at": "neural-decoding-b/subtitle", "expect": "World decoding"})
+    assert sub("neural-decoding-b") == "" and sub("neural-decoding") == "World decoding"
+    apply(deck_dir, {"op": "set_text", "at": "neural-decoding-b/subtitle", "text": "World decoding", "expect": ""})
+    assert "subtitle" not in next(x for x in Deck.load(deck_dir).plain()["slides"] if x["id"] == "neural-decoding-b")
+
+
+def test_set_body_writes_a_text_box_at_once(deck_dir):
+    apply(deck_dir, {"op": "set_step", "at": "neural-decoding/body.1", "until": 3})
+    out = apply(deck_dir, {"op": "set_body", "slide": "neural-decoding", "expect": ["What we did and what we expected.", "The result and what it means."],
+                           "lines": [{"text": "What we did.", "from": 0},
+                                     {"text": "What we expected.", "level": 2},
+                                     {"text": "The result and what it means.", "from": 1, "step": 2},
+                                     {"text": "   "}]})
+    assert out[0] == "p4 neural-decoding: body -> 3 bullet(s), 1 new"
+    assert Deck.load(deck_dir).plain()["slides"][3]["body"] == [
+        "What we did.", {"text": "What we expected.", "level": 2}, {"text": "The result and what it means.", "step": 2, "until": 3}]
+    with pytest.raises(ops.OpError, match="changed since"):
+        apply(deck_dir, {"op": "set_body", "slide": "neural-decoding", "expect": ["What we did and what we expected."], "lines": []})
+    out = apply(deck_dir, {"op": "set_body", "slide": "neural-decoding", "lines": [{"text": "The result.", "from": 2}]})
+    assert "2 removed" in out[0]
+    assert Deck.load(deck_dir).plain()["slides"][3]["body"] == [{"text": "The result.", "step": 2, "until": 3}]
+    apply(deck_dir, {"op": "set_body", "slide": "neural-decoding", "lines": []})
+    assert "body" not in Deck.load(deck_dir).plain()["slides"][3]
+    with pytest.raises(ops.OpError, match="drawn from the deck's sections"):
+        apply(deck_dir, {"op": "set_body", "slide": "this-week", "lines": [{"text": "x"}]})
+
+
+def test_removing_a_points_last_slide_removes_the_point(deck_dir):
+    apply(deck_dir, {"op": "duplicate_slide", "slide": "neural-decoding", "id": "neural-decoding-b"},
+          {"op": "duplicate_slide", "slide": "neural-decoding-b", "id": "neural-decoding-c"},
+          {"op": "set_text", "at": "neural-decoding-b/subtitle", "text": "Decoding over time"})
+    labels = lambda: [(p["id"], p["label"]) for p in Deck.load(deck_dir).plain()["sections"][0]["points"]]   # noqa: E731
+    assert labels()[:3] == [("decoding", "World decoding"), ("decoding-over-time", "Decoding over time"), ("decoding-2", "World decoding")]
+    out = apply(deck_dir, {"op": "remove_slide", "slide": "neural-decoding-b"})
+    assert "point decoding-over-time with it" in out[0] and "merged" in out[0]
+    assert labels() == [("decoding", "World decoding"), ("geometry", "Geometry")]          # the two halves are one again
+    assert next(x for x in Deck.load(deck_dir).plain()["slides"] if x["id"] == "neural-decoding-c")["point"] == "decoding"
+    out = apply(deck_dir, {"op": "remove_slide", "slide": "neural-decoding-c"})             # not its last slide: it stays
+    assert ";" not in out[0] and labels()[0] == ("decoding", "World decoding")
+    apply(deck_dir, {"op": "add_point", "section": "neural", "label": "Next"})
+    out = apply(deck_dir, {"op": "remove_slide", "slide": "neural-next"})
+    assert "point next with it" in out[0] and [p for p, _ in labels()] == ["decoding", "geometry"]

@@ -1,5 +1,5 @@
 // The editor: one slide on a scaled stage, a filmstrip, speaker notes, lint, and every edit as one op to the server.
-import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PAGE_W, PAGE_H, esc, fileUrl } from "/web/js/render.js";
+import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PAGE_W, PAGE_H, esc, fileUrl, textStyle, bulletStyle } from "/web/js/render.js";
 
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
@@ -323,7 +323,7 @@ function renderInspector() {
   const stepRow = (el.id !== "number" && el.id !== "title" && el.role !== "agenda") ? `<div class="row"><label>step</label><input type="number" id="ins-step" value="${el.step || 1}" min="1" max="9"><label>until</label><input type="number" id="ins-until" value="${el.until || ""}" min="2" max="10" placeholder="–"><span class="muted">shows from step; hidden from until</span></div>` : "";
   const img = el.kind === "image" ? `<div class="row"><span class="muted mono">${esc(el.src || "")}${el.natural ? ` · ${el.natural[0]}×${el.natural[1]} px` : ""}</span></div>
       <div class="row"><input type="text" class="wide" id="ins-source" placeholder="source (where this figure comes from; speaker layer)" value="${esc(el.source || "")}"></div>` : "";
-  const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}${el.deck_level ? " · the deck's sections: every slide that shows it changes" : ""}</span></div>` : "";
+  const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}${slide.template === "point" && el.id === "subtitle" && weekly() ? " · this slide only: a new point on This week, or the point beside it when the text is the same (rename a point for all its slides on This week)" : el.deck_level ? " · the deck's sections: every slide that shows it changes" : ""}</span></div>` : "";
   const figpanel = el.kind === "image" && el.role === "figure";
   $("panel-figure").hidden = !figpanel;
   box.innerHTML = geo + font + stepRow + img + text + `<div class="actions">
@@ -478,7 +478,7 @@ function startEdit(eid) {
   const node = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (!node) return;
   if (node.classList.contains("off") || node.closest(".off")) return;        // hidden at this step: nothing to edit
   const txt = node.querySelector(".txt"); if (!txt) return;
-  if (S.editing) finishEdit(true);
+  if (S.editing) { if (S.editing.body) return; finishEdit(true); }
   select(eid);
   txt.contentEditable = "plaintext-only";
   if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
@@ -510,6 +510,7 @@ function measureLive(node, el, slide) {
 }
 async function finishEdit(keep) {
   const ed = S.editing; if (!ed) return;
+  if (ed.body) return finishBodyEdit(keep);
   S.editing = null;
   const text = ed.txt.innerText.replace(/ /g, " ").replace(/\n+$/, "");
   ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
@@ -533,6 +534,76 @@ function cycle(dir) {
   if (!ids.length) return;
   const k = Math.max(0, ids.indexOf(S.sel)); const next = ids[(k + dir + ids.length) % ids.length];
   startEdit(next);
+}
+
+// a selected text box clicked again: its bullets as one text (Enter: a new bullet; Backspace at a line's start joins it
+// to the line above; Tab / Shift-Tab: in and out on weekly decks; Esc, or a click outside: done, one op, one undo)
+function ownBody(slide) {
+  const g = elementMap(slide).body, lines = (slide.elements || []).filter(e => e.parent === "body");
+  return g && g.kind === "group" && lines.length && !lines.some(e => e.deck_level || e.hint) ? g : null;
+}
+function lineStyle(base, level) {
+  const roles = theme().roles || {}, two = roles.body2 || {};
+  const st = level === 2 ? { ...base, size: two.size || base.size, leading: two.leading || base.leading, italic: two.italic ?? base.italic, weight: two.weight || base.weight } : base;
+  const indent2 = (theme().weekly || {}).indent2 || 24;
+  return textStyle(st) + (weekly() ? `;${bulletStyle(st, indent2 * (level - 1), (theme().weekly || {}).indent || 24)}` : "");
+}
+function startBodyEdit(slide, x, y) {
+  if (S.editing || !ownBody(slide)) return;
+  const node = $("stage").querySelector('.el[data-el="body"]'); if (!node) return;
+  const lines = slide.elements.filter(e => e.parent === "body");
+  const base = (lines.find(l => (l.level || 1) === 1) || lines[0]).style || {};
+  S.editing = { body: true, node, slide: slide.id, lines, base };
+  node.style.setProperty("--gap", getComputedStyle(node).rowGap);
+  node.classList.remove("off");
+  node.innerHTML = lines.map((l, k) => `<div class="bline${weekly() ? " dot" : ""}" data-k="${k}" data-level="${l.level || 1}" data-step="${l.step || 1}"${l.until ? ` data-until="${l.until}"` : ""} style="${lineStyle(base, l.level || 1)}">${esc(l.text) || "<br>"}</div>`).join("");
+  node.classList.add("body-edit", "editing"); $("stage").classList.add("editing");
+  node.contentEditable = "true"; node.spellcheck = true;
+  $("overlay").querySelectorAll(".handle").forEach(h => h.remove());
+  node.focus();
+  const range = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y), sel = getSelection();
+  sel.removeAllRanges();
+  if (range && node.contains(range.startContainer)) sel.addRange(range);
+  else { const r = document.createRange(); r.selectNodeContents(node.lastElementChild || node); r.collapse(false); sel.addRange(r); }
+  const block = () => { const a = getSelection().anchorNode; const b = a && (a.nodeType === 1 ? a : a.parentElement); return b && b.closest(".bline"); };
+  node.onkeydown = (e) => {
+    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); node.blur(); }
+    else if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); document.execCommand("insertParagraph"); }
+    else if (e.key === "Tab") {
+      e.preventDefault();
+      const b = block(); if (!b || !weekly()) return;
+      const level = Math.max(1, Math.min(2, (+b.dataset.level || 1) + (e.shiftKey ? -1 : 1)));
+      b.dataset.level = String(level); b.setAttribute("style", lineStyle(base, level));
+    }
+    e.stopPropagation();
+  };
+  node.onpaste = (e) => { e.preventDefault(); document.execCommand("insertText", false, (e.clipboardData.getData("text/plain") || "").replace(/\r/g, "")); };
+  node.onblur = () => setTimeout(() => { if (S.editing && S.editing.node === node) finishBodyEdit(true); }, 0);
+}
+async function finishBodyEdit(keep) {
+  const ed = S.editing; if (!ed || !ed.body) return;
+  S.editing = null;
+  const node = ed.node;
+  node.contentEditable = "false"; node.removeAttribute("contenteditable"); node.onkeydown = node.onpaste = node.onblur = null;
+  node.classList.remove("body-edit", "editing"); $("stage").classList.remove("editing");
+  const blocks = [];                                       // each line as typed, with the line it came from (data-k)
+  for (const c of node.childNodes) {
+    const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").replace(/\s*\n\s*/g, " ").trim();
+    const d = c.nodeType === 1 ? c.dataset : {};
+    blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null });
+  }
+  const seen = new Set();                                  // a split line: the half that kept its text keeps its keys
+  const order = blocks.map((b, i) => i).sort((i, j) => (blocks[j].text === (ed.lines[blocks[j].k] || {}).text) - (blocks[i].text === (ed.lines[blocks[i].k] || {}).text));
+  for (const i of order) { const b = blocks[i]; if (b.k == null || !b.text || seen.has(b.k)) b.k = null; else seen.add(b.k); }
+  const lines = blocks.filter(b => b.text).map(b => ({ text: b.text, level: b.level, step: b.step, ...(b.until ? { until: b.until } : {}), ...(b.k != null ? { from: b.k } : {}) }));
+  const same = lines.length === ed.lines.length && lines.every((l, k) => l.from === k && l.text === ed.lines[k].text && l.level === (ed.lines[k].level || 1));
+  if (keep && !same) {
+    const r = await post("/api/op", { op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
+    if (r.ok) { S.seenMessages = Math.max(S.seenMessages, r.rev || 0); toast(r.summary, "info", { label: "Undo", run: undo }); }
+    else toast(`Not saved (${r.error || "refused"})`, "error");
+  }
+  renderSlideView();
+  if (S.deferred) { S.deferred = false; renderAll(); }
 }
 
 async function setBox(el, box) {
@@ -574,7 +645,7 @@ async function removeSelected() {
 }
 
 // ------------------------------------------------------------------------------------------- drag and resize ---
-function startDrag(e, el, handle) {
+function startDrag(e, el, handle, onClick = null) {
   if (e.button !== 0) return;
   const slide = current(); if (!slide) return;
   const box = elBox(el, slide); if (!box) return;
@@ -586,7 +657,8 @@ function startDrag(e, el, handle) {
   const move = (ev) => {
     const d = S.drag; if (!d) return;
     const dx = (ev.clientX - d.startX) * k, dy = (ev.clientY - d.startY) * k;
-    if (Math.abs(dx) + Math.abs(dy) > 0.5) d.moved = true;
+    if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < 3) return;   // a click, not a move
+    d.moved = true;
     let [x, y, w, h] = d.box;
     if (!handle) { x += dx; y += dy; }
     else {
@@ -606,11 +678,12 @@ function startDrag(e, el, handle) {
     $("overlay").querySelectorAll(".handle, .guide").forEach(n => n.remove());
     for (const g of snapped.guides) { const gl = document.createElement("div"); gl.className = `guide ${g.axis}`; gl.style[g.axis === "v" ? "left" : "top"] = `${g.pos * S.scale / PT}px`; $("overlay").appendChild(gl); }
   };
-  const up = async () => {
+  const up = async (ev) => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
     const d = S.drag; S.drag = null;
     if (!d) return;
-    if (d.moved && d.current) await setBox(d.el, d.current); else renderOverlay(slide);
+    if (d.moved && d.current) await setBox(d.el, d.current);
+    else { renderOverlay(slide); if (onClick) onClick(ev); }
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
@@ -636,13 +709,19 @@ $("stage").addEventListener("pointerdown", (e) => {
   if (S.editing) return;
   const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
   if (!node) { select(null); return; }
+  const was = S.sel;
   let eid = node.dataset.el;
   const group = node.closest(".el-group"); if (group && node !== group && e.detail < 2 && !node.matches(".el-text")) eid = group.dataset.el;
+  if (group && was === "body" && group.dataset.el === "body" && ownBody(slide)) eid = "body";   // the box is selected: keep it
   const el = elementMap(slide)[eid];
   select(eid);
-  if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
+  const again = was === eid && e.detail < 2 && el && !el.hint && el.id !== "number";
+  const edit = !again ? null : eid === "body" && ownBody(slide) ? (ev) => startBodyEdit(slide, ev.clientX, ev.clientY)
+    : el.kind === "text" ? () => startEdit(eid) : null;
+  if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null, edit);
   else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
-  else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide);
+  else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide, edit);
+  else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
 });
 function startLineDrag(e, el) {
   if (e.button !== 0) return;
@@ -663,7 +742,7 @@ function startLineDrag(e, el) {
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
-$("stage").addEventListener("dblclick", (e) => { const node = e.target.closest(".el-text"); if (node) startEdit(node.dataset.el); });
+$("stage").addEventListener("dblclick", (e) => { if (S.editing) return; const node = e.target.closest(".el-text"); if (node) startEdit(node.dataset.el); });
 $("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) { S.step = +d.dataset.step; renderSlideView(); } });
 $("template").onchange = async (e) => { const slide = current(); if (slide) await op({ op: "set_template", slide: slide.id, template: e.target.value }); };
 document.querySelectorAll("#slide-head [data-act], #steps [data-act]").forEach(b => b.onclick = () => action(b.dataset.act));
@@ -765,7 +844,7 @@ async function nudgeItem(eid, dir) {
   if (o) return moveItem(o, slide, eid);
 }
 // drag a This week or Overview line: a bar shows where it goes; on drop the point or section moves, its slides with it
-function startItemDrag(e, el, slide) {
+function startItemDrag(e, el, slide, onClick = null) {
   if (e.button !== 0) return;
   const parse = (id) => { const m = id.match(/^items\.([^.]+)(?:\.(.+))?$/); return m ? { sec: m[1], pt: m[2] || null } : { sec: slide.section, pt: id.replace(/^points\./, "") }; };
   const rows = [...$("stage").querySelectorAll(".el.bullet.deck-level")].filter(n => !n.closest(".off")).map(n => ({ id: n.dataset.el, node: n, ...parse(n.dataset.el) }));
@@ -800,6 +879,7 @@ function startItemDrag(e, el, slide) {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
     $("overlay").querySelector(".item-drop")?.remove();
     rows.forEach(r => r.node.classList.remove("item-dragging"));
+    if (!moved && onClick) return onClick();
     if (!moved || !target) return;
     const secs = realSections(), sec = secs.find(x => x.id === me.sec);
     if (section) { const k = secs.findIndex(x => x.id === me.sec); if ((k > 0 ? secs[k - 1].id : null) === target.after) return; }
