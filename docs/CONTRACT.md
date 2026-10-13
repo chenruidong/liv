@@ -86,7 +86,7 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | set_hidden | slide, hidden | `hidden` |
 | add_slide | after?, slide? | inserts a slide mapping after `after` (end when null); default `{template: figure, title: "Claim…", takeaway: "So what…"}`; id made unique |
 | duplicate_slide | slide, id? | copy after the original |
-| remove_slide | slide | removes it (refused for the last slide) |
+| remove_slide | slide | removes it (refused for the last slide); on a weekly deck, a point whose last slide it was leaves its section too, and the points before and after it merge when they now stand together with the same label |
 | move_slide | slide, to | reorders (`to` = target index); on a weekly deck a point slide takes its point to where it now is: into the section of the slides around it (the slide before it, unless that is a summary; else the slide after it, unless that is an overview; between two sections nothing changes) and after the point whose slides come before it there; when the point moves, its other slides gather around this one in their order, and the summary adds `; point <p> -> section <s>, after <q> \| first` |
 | insert_section_slide | after?, focus | adds `{template: agenda, focus}` |
 | demote_to_notes | at, expect? | appends the text to `notes` (as "- text"), then `remove_element` |
@@ -94,6 +94,7 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | spill_to_appendix | slide, at? | creates an appendix slide (after the last slide) with the element's text or the notes as body lines, removing the element |
 | split_steps | at | gives body lines / asides steps 1..n (at = slide/body or slide/asides) |
 | add_line | slide, text, step?, level?, after? | inserts a body line (a bullet) after index `after` (end when absent); the summary names `body.<k>` |
+| set_body | slide, lines, expect? | a slide's own bullets at once (the editor's text-box edit): `lines` = `[{text, level?, step?, until?, from?}]`, `from` the index of the line it was (it keeps that line's other keys; keys not sent stay), lines without text go and so does `body` when none is left; `expect` = the texts seen; refused on This week / Overview drawn from the sections |
 | set_sections | sections, expect? | replaces the deck-level `sections` (weekly): `[{id, title, example?, points: [{id, label, text?}]}]`; point ids unique in the deck |
 | add_section | title, id?, after?, slides? | appends a section (after section `after`) and, unless `slides: false`, its overview and summary slides after the slides of the sections before it |
 | remove_section | section, slides? | removes the section and (unless `slides: false`) every slide with that `section` |
@@ -102,8 +103,14 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | move_point | point, section?, after? | weekly decks, Option-Up / Option-Down or a drag on This week and Overview: the point into `section` (default its own) after its point `after` (none: first); its slides move with it, in their order, to where add_point would put them, and take the section; the summary ends `=> items.<section>.<point>` |
 | move_section | section, after? | weekly decks: the section after section `after` (none: first); its slides move as a block after the slides of the sections now before it (else before those after it, else after This week); the summary ends `=> items.<section>` |
 
-On a weekly slide `set_text` on a derived text (`title`, a point slide's `subtitle`, `items.*`, `points.*`) writes
-the deck's `sections` (model.weekly_text_path), so every slide showing it changes; `remove_element` refuses those, except on
+On a weekly slide `set_text` on a derived text (`title`, `items.*`, `points.*`) writes the deck's `sections`
+(model.weekly_text_path), so every slide showing it changes; a This week point renamed to the label of the point before
+or after it merges with it (the later into the earlier; its slides follow, its Overview sentence is appended). A point
+slide's `subtitle` changes that slide only: empty (or `remove_element`) sets `subtitle: ""` on the slide (it stays in
+its point); other text drops that key and the slide joins the point beside it in the slide order when that has the
+same label (a point left without slides merges into it), else becomes a new point before or after its old point's
+other slides (in the middle, the slides after it become a further point with the old label); a point's only slide
+renames the point. `remove_element` refuses the other derived texts, except on
 This week: an `items.<section>.<point>` goes with its slides when they hold nothing (no body, figures, extras, notes), and an
 `items.<section>` without points likewise. The editor's + bullet on This week (and on an Overview drawn from its points) is
 `add_point` after the selected line, with label `…`.
@@ -293,7 +300,8 @@ settings.json and returns what they were; `edit` names draw.py (or code/FILE).
   <svg class="el el-arrow" data-el="arr">…</svg>
 </section>
 ```
-Classes: `off` = not shown at the current step, `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
+Classes: `off` = not shown at the current step (hidden by stage.css; the editor's stage draws it faint, figures with
+a `step N` tag, and `data-past` marks one gone again after its `until`), `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
 measurer), `selected`, `editing`; weekly: `bullet lvl-1|lvl-2` (a dot drawn by `::before`, sized by the CSS variables
 `--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). Numbers joined by
 a hyphen or an en dash (`09-15`, `0.30-0.31`) sit in `<span class="nb">` (no line break inside). A text style may

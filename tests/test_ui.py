@@ -275,6 +275,7 @@ def test_steps(page, fx):
     takeaway = el(page, "takeaway")
     expect(takeaway).to_have_attribute("data-step", "2")
     expect(takeaway).to_have_class(re.compile(r"\boff\b"))
+    assert takeaway.evaluate("n => [getComputedStyle(n).visibility, getComputedStyle(n).opacity]") == ["visible", "0.25"]   # faint in the editor
     expect(page.locator("#step-label")).to_have_text("step 1 of 2")
     page.evaluate("document.activeElement && document.activeElement.blur()")     # focus on the body
     page.keyboard.press(".")
@@ -683,6 +684,62 @@ def test_this_week_lines_move_with_their_slides(wpage, wfx):
     http(wfx, "/api/op", {"op": "move_slide", "slide": "neural-geometry", "to": 5})   # the filmstrip: a slide takes its point
     poll(lambda: points() == [("psy", []), ("neural", ["decoding", "geometry"])], what="Geometry back in Neural analysis")
     expect(el(wpage, "items.neural.geometry")).to_be_visible()
+
+
+def test_a_point_slide_subtitle_changes_that_slide_only(wpage, wfx):
+    http(wfx, "/api/op", {"op": "duplicate_slide", "slide": "neural-decoding", "id": "neural-decoding-b"})
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "neural-decoding-b")
+    settle(wpage, wfx)
+    start_editing(wpage, "subtitle")
+    wpage.keyboard.press("ControlOrMeta+a")
+    wpage.keyboard.type("Decoding over time")
+    wpage.keyboard.press("Enter")
+    poll(lambda: [p["label"] for p in wfx.doc()["sections"][0]["points"]] == ["World decoding", "Decoding over time"], what="a new point")
+    assert wfx.slide("neural-decoding")["point"] == "decoding" and wfx.slide("neural-decoding-b")["point"] == "decoding-over-time"
+    goto_slide(wpage, "this-week")
+    expect(el(wpage, "items.neural.decoding-over-time")).to_have_text("Decoding over time")
+    goto_slide(wpage, "neural-decoding")                             # Delete: this slide shows no subtitle, the point stays
+    settle(wpage, wfx)
+    el(wpage, "subtitle").click()
+    expect(wpage.locator("#sel-id")).to_have_text("subtitle")
+    wpage.keyboard.press("Delete")
+    poll(lambda: wfx.slide("neural-decoding").get("subtitle") == "", what='subtitle: "" on the slide')
+    assert wfx.doc()["sections"][0]["points"][0]["label"] == "World decoding"
+    expect(wpage.locator("#overlay .placeholder")).to_have_count(1)
+
+
+def test_a_selected_text_box_edits_as_one_text(wpage, wfx):
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "neural-decoding")
+    settle(wpage, wfx)
+    box = el(wpage, "body").bounding_box()
+    wpage.mouse.click(box["x"] + 30, box["y"] + box["height"] - 12)   # the box, below its bullets: selects it
+    expect(wpage.locator("#sel-id")).to_have_text("body")
+    first = el(wpage, "body.0").bounding_box()
+    wpage.mouse.click(first["x"] + 60, first["y"] + first["height"] / 2)   # a click inside the selected box: edit it all
+    wpage.wait_for_selector("#stage .el-group.body-edit")
+    assert wpage.locator("#stage .bline").count() == 2                 # every line, the step-2 one too
+    assert wfx.slide("neural-decoding").get("boxes") is None           # the click did not move the box
+    wpage.keyboard.press("End")
+    wpage.keyboard.press("Enter")
+    wpage.keyboard.type("A new bullet.")
+    wpage.keyboard.press("Tab")
+    wpage.keyboard.press("Escape")
+    poll(lambda: wfx.slide("neural-decoding")["body"] == ["What we did.", {"text": "A new bullet.", "level": 2},
+                                                         {"text": "What it shows: 0.30-0.31 on 09-15.", "step": 2}], what="the new sub-bullet")
+    expect(wpage.locator("#stage .el-group.body-edit")).to_have_count(0)
+    wpage.wait_for_selector('#stage .el.bullet.lvl-2[data-el="body.1"]')
+    expect(wpage.locator("#sel-id")).to_have_text("body")
+    line = el(wpage, "body.1").bounding_box()
+    wpage.mouse.click(line["x"] + 60, line["y"] + line["height"] / 2)    # still selected: one click edits again
+    wpage.wait_for_selector("#stage .el-group.body-edit")
+    wpage.keyboard.press("End")
+    for _ in range(len("A new bullet.") + 1):                          # its text, then the empty line joins the one above
+        wpage.keyboard.press("Backspace")
+    wpage.mouse.click(5, 5)                                             # a click outside: done
+    poll(lambda: wfx.slide("neural-decoding")["body"] == ["What we did.", {"text": "What it shows: 0.30-0.31 on 09-15.", "step": 2}],
+         what="the bullet removed")
 
 
 def test_weekly_print_has_no_guidance(wpage, wfx):

@@ -62,9 +62,11 @@ this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --
 
 - **Filmstrip (left):** thumbnails with a lint dot per slide. Click to go to a slide, drag to reorder, `+ slide` adds
   one, and dropping an image from the Finder adds a figure (on the slide) or a new slide (on the filmstrip).
-- **Stage (centre):** the slide at the size you will project. Click selects, double-click edits text, drag moves,
+- **Stage (centre):** the slide at the size you will project. Click selects, a second click (or a double-click) edits text, a click inside
+  a selected text box edits all its bullets, drag moves,
   handles resize, snap guides appear against other elements. Red outline means overflow. The strip below has the build
-  steps.
+  steps; what other steps show stays on the stage, faint (figures tagged with their step), so nothing seems missing
+  at step 1. The projector and the PDF show only the step.
 - **Inspector (right, top):** position, size, font size (floor 18), alignment, bold and italic, step and until, the
   figure's source, and "To notes" / "To takeaway".
 - **Slide menu (above the stage):** `+ text`, `+ takeaway`, `+ arrow`, `+ figure`, duplicate, hide, delete. The takeaway
@@ -77,7 +79,8 @@ this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --
 
 | Key | Action |
 | --- | --- |
-| Double-click text | edit; Enter commits, Shift-Enter new line, Esc cancels |
+| Double-click text, or click it again when selected | edit; Enter commits, Shift-Enter new line, Esc cancels |
+| Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc or a click outside: done (one undo) |
 | Arrows / Shift | nudge 1 pt / 10 pt; Cmd-arrows resize |
 | `[` `]` | font size -2 / +2 (floor 18) |
 | `0` | reset the box to the template |

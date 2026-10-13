@@ -278,6 +278,8 @@ class Target:
         eid, slide = self.eid, self.slide
         if slide.get("template") == "this-week" and (m := ITEM.fullmatch(eid)):
             return _remove_item(self.deck, m.group(1), m.group(2))
+        if (done := _point_subtitle(self.deck, self, "")) is not None:
+            return done.removeprefix("subtitle ")
         if self.deck_text() is not None:
             raise OpError(f"{self.sid}/{eid} is the deck's text (its sections): edit it here, or change the sections "
                           "with set_sections or remove_section")
@@ -490,11 +492,16 @@ def op_set_text(deck, op):
     t = Target(deck, str(op.get("at", "")))
     _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
     text = _clean(op.get("text", ""))
+    if (done := _point_subtitle(deck, t, text)) is not None:
+        return f"{_page(deck, t.sid)}: {done}"
     if not text and t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.deck_text() is None and t.agenda_item() is None:
         summary = t.remove()
         return f"{_page(deck, t.sid)}: {t.eid} {summary} (empty text)"
     t.set_text(text)
-    return f"{_page(deck, t.sid)}: {t.eid} -> {_short(text)}"
+    merged = ""
+    if t.slide.get("template") == "this-week" and (m := ITEM.fullmatch(t.eid)) and m.group(2):
+        merged = _merge_same_label(deck, m.group(1), m.group(2))
+    return f"{_page(deck, t.sid)}: {t.eid} -> {_short(text)}{merged}"
 
 
 def op_set_box(deck, op):
@@ -823,8 +830,33 @@ def op_remove_slide(deck, op):
     if len(slides) < 2:
         raise OpError("the deck needs at least one slide")
     k = slide_index(deck, sid)
+    node = slides[k]
     del slides[k]
-    return f"p{k + 1} {sid}: slide removed"
+    gone = _drop_empty_point(deck, node) if deck.doc.get("kind") == "weekly" and isinstance(node, dict) else ""
+    return f"p{k + 1} {sid}: slide removed{gone}"
+
+
+def _drop_empty_point(deck: Deck, slide) -> str:
+    """After a weekly slide is removed: its point goes too when that was its last slide (This week lists slides), and
+    the points before and after it merge when they now stand together with the same label."""
+    if slide.get("point") is None:
+        return ""
+    pid, sec = str(slide.get("point")), str(slide.get("section"))
+    if any(isinstance(s, dict) and str(s.get("point")) == pid for s in slides_list(deck)):
+        return ""
+    try:
+        home, points, k = _point_home(deck, pid)
+    except OpError:
+        return ""
+    if str(home.get("id")) != sec:
+        return ""
+    del points[k]
+    out = f"; point {pid} with it (its last slide)"
+    if 0 < k < len(points) and _label(points[k - 1]) == _label(points[k]) and _label(points[k]):
+        before, after = str(points[k - 1].get("id")), str(points[k].get("id"))
+        _absorb(deck, before, after)
+        out += f"; points {before} and {after} beside it merged"
+    return out
 
 
 def op_move_slide(deck, op):
@@ -1113,6 +1145,59 @@ def _point_slot(deck: Deck, sid: str, before: list, later: list) -> int:
     if mine:
         return max(mine) + 1
     return _after_sections_before(deck, sid) + 1
+
+
+def op_set_body(deck, op):
+    """A slide's own bullets as one text (a text box edited in the editor): {slide, lines: [{text, level?, step?, until?,
+    from?}], expect?: [the texts seen]}.  ``from`` is the index of the line it was, whose other keys it keeps; a line
+    without ``from`` is new; lines without text go, and so does ``body`` when none is left.  ``level`` (2: a
+    sub-bullet) is for weekly decks."""
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    lines = op.get("lines")
+    if not isinstance(lines, list):
+        raise OpError("lines must be a list of {text, level?, step?, until?, from?}")
+    if slide.get("body") is None and slide.get("template") in ("this-week", "overview") and deck.doc.get("kind") == "weekly":
+        raise OpError(f"{sid} is drawn from the deck's sections: edit its lines one by one (or This week's)")
+    old = _lines_list(slide, "body") if slide.get("body") is not None else CommentedSeq()
+    if "expect" in op and op["expect"] is not None and [_text(x) for x in old] != [_text(x) for x in op["expect"]]:
+        raise OpError(f"{sid}/body changed since you saw it; reload and try again")
+    weekly = deck.doc.get("kind") == "weekly"
+    out, used, kept, added = CommentedSeq(), set(), 0, 0
+    for line in lines:
+        line = line if isinstance(line, dict) else {"text": line}
+        text = _clean(line.get("text", ""))
+        if not text:
+            continue
+        k = line.get("from")
+        node = old[k] if isinstance(k, int) and 0 <= k < len(old) and k not in used else None
+        if node is not None:
+            used.add(k)
+            kept += 1
+        else:
+            added += 1
+        item = node if isinstance(node, dict) else _cm({"text": text})
+        item["text"] = text
+        for key, value in (("level", line.get("level") if weekly else None), ("step", line.get("step")), ("until", line.get("until"))):
+            if key not in line and node is not None:
+                continue                                          # not sent: the line keeps its own
+            default = (None, "") if key == "until" else (None, "", 1)    # step 1 and level 1 are the defaults
+            if value in default:
+                item.pop(key, None)
+            else:
+                item[key] = int(value)
+        if list(item.keys()) == ["text"]:
+            out.append(text)
+        else:
+            item.fa.set_flow_style()
+            out.append(item)
+    removed = len(old) - len(used)
+    if not out:
+        slide.pop("body", None)
+    else:
+        _set_ordered(slide, "body", out)
+    parts = [f"{len(out)} bullet(s)"] + [f"{n} {w}" for n, w in ((added, "new"), (removed, "removed")) if n]
+    return f"{_page(deck, sid)}: body -> " + ", ".join(parts)
 
 
 def op_add_line(deck, op):
@@ -1425,6 +1510,105 @@ def _follow_slide(deck: Deck, node, group: list) -> str:
     return f"; point {pid} -> section {target}, {where}{moved}"
 
 
+def _label(point) -> str:
+    return _clean(point.get("label", "")) if isinstance(point, dict) else ""
+
+
+def _absorb(deck: Deck, into: str, gone: str) -> None:
+    """Point ``gone`` merges into point ``into`` (weekly decks): its slides take ``into``, it leaves its section, and
+    its Overview sentence, when ``into`` has another, follows ``into``'s."""
+    keep, _, _ = _point_home(deck, into)
+    home, points, k = _point_home(deck, gone)
+    target = next(p for p in keep["points"] if isinstance(p, dict) and str(p.get("id")) == into)
+    text, other = _clean(target.get("text", "")), _clean(points[k].get("text", ""))
+    if other and other != text:
+        target["text"] = f"{text} {other}" if text else other
+    for s in slides_list(deck):
+        if isinstance(s, dict) and str(s.get("point")) == gone and str(s.get("section")) == str(home.get("id")):
+            s["point"] = into
+            s["section"] = keep.get("id")
+    del points[k]
+
+
+def _merge_same_label(deck: Deck, sec: str, pid: str) -> str:
+    """After a point is renamed on This week: when the point before or after it in its section has the same label,
+    the two are one point (the later one merges into the earlier)."""
+    points = _section_node(deck, sec).get("points") or []
+    ids = [str(p.get("id")) for p in points if isinstance(p, dict)]
+    if pid not in ids:
+        return ""
+    k = ids.index(pid)
+    out = []
+    if k + 1 < len(ids) and _label(points[k + 1]) == _label(points[k]):
+        out.append(ids[k + 1])
+        _absorb(deck, pid, ids[k + 1])
+    if k > 0 and _label(points[k - 1]) == _label(points[k]):
+        out.append(pid)
+        _absorb(deck, ids[k - 1], pid)
+        pid = ids[k - 1]
+    return f"; merged with the point beside it ({', '.join(out)} -> {pid})" if out else ""
+
+
+def _point_subtitle(deck: Deck, t: Target, text: str) -> str | None:
+    """A point slide's subtitle edited on the slide (weekly decks) changes that slide only: empty, the slide shows
+    none (``subtitle: ""``; it stays in its point); else the slide joins the point beside it when that has this label
+    (merged on This week), or becomes a point of its own after or before its old point's other slides (split in two
+    when it was in the middle), and a point's only slide renames it.  None when ``t`` is not such a subtitle."""
+    slide = t.slide
+    if t.eid != "subtitle" or deck.doc.get("kind") != "weekly" or slide.get("template") != "point" or slide.get("point") is None:
+        return None
+    pid, sec = str(slide.get("point")), str(slide.get("section"))
+    try:
+        home, points, at = _point_home(deck, pid)
+    except OpError:
+        return None
+    if str(home.get("id")) != sec:
+        return None
+    if not text:
+        _set_ordered(slide, "subtitle", "")
+        return "subtitle removed from this slide (it stays in its point; type one in again to bring it back)"
+    slide.pop("subtitle", None)
+    point = points[at]
+    if _label(point) == text:
+        return f"subtitle -> {_short(text)}"
+    slides = slides_list(deck)
+    mine = [s for s in slides if isinstance(s, dict) and s.get("template") == "point" and str(s.get("section")) == sec
+            and s.get("point") is not None]
+    j = next(i for i, s in enumerate(mine) if s is slide)
+    run = [s for s in mine if str(s.get("point")) == pid]
+    k = next(i for i, s in enumerate(run) if s is slide)
+    labels = {str(p.get("id")): _label(p) for p in points if isinstance(p, dict)}
+    before = str(mine[j - 1].get("point")) if j > 0 and k == 0 else None
+    after = str(mine[j + 1].get("point")) if j + 1 < len(mine) and k == len(run) - 1 else None
+    join = before if before and before != pid and labels.get(before) == text else None
+    join = join or (after if after and after != pid and labels.get(after) == text else None)
+    if join:
+        slide["point"] = join
+        out = f"subtitle -> {_short(text)}: this slide joins point {join}"
+        if len(run) == 1:
+            _absorb(deck, join, pid)
+            out += f" (point {pid} merged into it)"
+        if join == before and after and after not in (pid, join) and labels.get(after) == text:
+            _absorb(deck, join, after)
+            out += f" (and point {after} after it)"
+        return out
+    if len(run) == 1:
+        point["label"] = text
+        return f"subtitle -> {_short(text)} (point {pid} renamed: this was its only slide)"
+    taken = {str(p.get("id")) for s in _sections_seq(deck) or [] if isinstance(s, dict)
+             for p in (s.get("points") or []) if isinstance(p, dict)}
+    new = unique_id(taken, _slug(text))
+    points.insert(at if k == 0 else at + 1, _point_node({"id": new, "label": text}))
+    slide["point"] = new
+    if 0 < k < len(run) - 1:                                  # in the middle: the slides after it keep the old label
+        rest = unique_id(taken | {new}, pid)
+        points.insert(at + 2, _point_node({"id": rest, "label": _label(point)}))
+        for s in run[k + 1:]:
+            s["point"] = rest
+        return f"subtitle -> {_short(text)}: this slide is a new point {new}; point {pid} split around it ({rest} after)"
+    return f"subtitle -> {_short(text)}: this slide is a new point {new} {'before' if k == 0 else 'after'} point {pid}"
+
+
 def op_set_level(deck, op):
     """A bullet one level in or out (weekly decks; Tab and Shift-Tab in the editor): {at, level: 1 | 2, expect?}.
     A body line gets ``level: 2`` (a sub-bullet) or loses it.  On This week the bullets are the deck's sections: a
@@ -1473,6 +1657,6 @@ OPS = {
     "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
     "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
-    "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level, "move_point": op_move_point,
+    "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level, "move_point": op_move_point, "set_body": op_set_body,
     "move_section": op_move_section,
 }

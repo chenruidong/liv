@@ -102,11 +102,12 @@ slides:
   - {id: neural-summary, template: summary, section: neural, body: [What we found, 'Next: …']}
 ```
 
-Element ids: `title` and `subtitle` (from the section and point unless the slide sets its own: editing them edits
-`sections`), `body.<k>` (the slide's bullets), `items.<section>` / `items.<section>.<point>` (This week),
+Element ids: `title` and `subtitle` (from the section and point unless the slide sets its own: editing a title
+renames the section; editing a point slide's subtitle changes that slide only: a new point, or the point beside it
+when the label is the same; rename a point for all its slides at `this-week/items.<section>.<point>`), `body.<k>` (the slide's bullets), `items.<section>` / `items.<section>.<point>` (This week),
 `points.<point>` (Overview), figure ids, extra ids. Weekly slides have no takeaway bar and no page numbers.
 Ops (CONTRACT.md §2 in the livedeck repo) with `expect` for any text you change: `set_text`, `add_line {slide, text,
-step?, level?}`, `set_step`, `add_figure`, `add_element`, `set_box`, `set_notes`, `add_section`, `add_point`,
+step?, level?}`, `set_body {slide, lines, expect}` (all of a slide's bullets at once), `set_step`, `add_figure`, `add_element`, `set_box`, `set_notes`, `add_section`, `add_point`,
 `remove_section`, `set_sections`, `set_level {at, level}` (a bullet in or out; on This week a point becomes a section
 and back), `move_point {point, section?, after?}` and `move_section {section, after?}` (a This week line to another
 place, its slides with it), `add_slide`, `move_slide` (a point slide moved into another section, or past another point,
