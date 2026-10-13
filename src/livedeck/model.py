@@ -459,7 +459,8 @@ class Deck:
             add(line["id"], "body" if level == 1 else "body2", text=line["text"], parent="body", step=line.get("step") or 1,
                 until=line.get("until"), path=line["path"], bullet=True, level=level, indent=g["indent"],
                 margin=g["indent2"] * (level - 1), **({"deck_level": True} if line.get("deck_level") else {}))
-        hint = _text(s.get("hint")) or WEEKLY_HINTS.get(template)       # a slide's own `hint:` replaces the template's
+        own = s.get("hint")                                     # a slide's own `hint:` replaces the template's; false removes it
+        hint = WEEKLY_HINTS.get(template) if own is None else "" if own is False else _text(own)
         if not lines and hint:
             add("hint", "hint", text=hint, box=[box[0], box[1], box[2], min(box[3], 200)], path=None, computed=True, hint=True)
         labels = any(f.get("label") for f in figs)

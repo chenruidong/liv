@@ -123,6 +123,14 @@ def test_hints_only_while_a_slide_is_empty(deck_dir):
     assert "hint" in els(slide(resolved(deck_dir), "this-week"))
 
 
+def test_removing_the_hint_turns_it_off_for_that_slide(deck_dir):
+    apply(deck_dir, {"op": "remove_element", "at": "last-week/hint"})
+    assert "hint" not in els(slide(resolved(deck_dir), "last-week"))
+    assert "hint: false" in (deck_dir / "deck.yaml").read_text()
+    apply(deck_dir, {"op": "set_sections", "sections": []})
+    assert "hint" in els(slide(resolved(deck_dir), "this-week"))                       # other slides keep theirs
+
+
 # --------------------------------------------------------------------------------------------------- ops ---
 def test_editing_a_derived_title_renames_the_section(deck_dir):
     apply(deck_dir, {"op": "set_text", "at": "neural-decoding/title", "text": "Neural data", "expect": "Neural analysis"})

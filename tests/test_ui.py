@@ -611,6 +611,12 @@ def test_weekly_deck_in_the_editor(wpage, wfx):
     wpage.locator("#add-slide").click()                              # a weekly deck grows by points of this section
     poll(lambda: [p["id"] for p in wfx.doc()["sections"][0]["points"]] == ["decoding", "new-point"], what="a new point")
     assert [s["id"] for s in wfx.doc()["slides"]][-1] == "neural-new-point"
+    goto_slide(wpage, "neural-new-point")                            # the hint is selectable and Delete removes it
+    el(wpage, "hint").click()
+    expect(wpage.locator("#sel-id")).to_have_text("hint")
+    wpage.keyboard.press("Delete")
+    poll(lambda: wfx.slide("neural-new-point").get("hint") is False, what="hint: false in deck.yaml")
+    expect(el(wpage, "hint")).to_have_count(0)
 
 
 def test_weekly_print_has_no_guidance(wpage, wfx):

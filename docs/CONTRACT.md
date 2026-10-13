@@ -55,7 +55,7 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
   With figures (at any step) the bullets take the left column and the figures stack in the right one
   (`layout.weekly_*`). A weekly slide without bullets gets `{"id": "hint", "role": "hint", "hint": true, "text":
   the template's guidance or the slide's `hint`}`, which render.js shows in the editor only and the measurer and
-  lint skip. An extra text with `style: annotation` (or `role: annotation`) has role `annotation`; `stroke` and
+  lint skip; `hint: false` turns it off (`remove_element` on `hint` writes that, as the editor's Delete does). An extra text with `style: annotation` (or `role: annotation`) has role `annotation`; `stroke` and
   `fill` of rects, lines and arrows may name a theme colour (`callout`).
 
 ## 2. Ops (`ops.py`; `POST /api/op` with one op, or a list applied atomically)
@@ -238,10 +238,11 @@ size, dpi?, metadata?}`, `project`, `repo: {path, commit, branch, dirty, remote,
 [{file, line, text, ref?}], code_term, modules, readme: [{path, heading, mentions, commands}], missing_code, tables:
 [{path, bytes}], scripts: [{path, names_figure, lines}], threads: [{id, mentions, latest, entry, term}]}`, then what
 the cache builder fills: `code: {entry:
-{file, function, line} | null, reimplemented?, files: [{path, from, lines}], command}`, `data: [{file, from, sha256,
-rule}]`, `context: {what, expect, found, caveats}`, `numbers: {name: {value, from}}`, `checklist: {axis_labels, legend,
-units}`, `threads`, and `check: {at, python, seconds, ok, pixels_changed, of, bbox, size, size_original, diff_png?,
-error?, versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
+{file, function, line} | null, reimplemented?, files: [{path, from, lines}], command}` (`entry.file` relative to
+`repo.path`, or `~/...` or absolute for a script outside the clone), `data: [{file, from, sha256, rule}]`, `context:
+{what, expect, found, caveats}`, `numbers: {name: {value, from}}`, `checklist: {axis_labels, legend, units}`,
+`threads`, and `check: {at, python, seconds, ok, pixels_changed, of, bbox, size, size_original, diff_png?, error?,
+versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
 this python's), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`, `derived_from: {figure, folder,
 scripts}` (a plot added from another figure's `analysis/`).
 `settings.json` is `{name: {value, default?, min?, max?, step?, choices?, label?}}`; `fit_slot` (default false) and

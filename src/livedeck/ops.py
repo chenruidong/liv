@@ -294,6 +294,9 @@ class Target:
         if eid == "title":
             slide["title"] = ""
             return "title cleared"
+        if eid == "hint":                                       # the template's guidance (editor only): off for this slide
+            _set_ordered(slide, "hint", False)
+            return "hint removed"
         if eid in ("subtitle", "byline", "cite", "hero", "takeaway"):
             slide.pop(eid, None)
             return f"{eid} removed"
@@ -384,7 +387,7 @@ def _lines_list(slide: CommentedMap, key: str) -> CommentedSeq:
     return seq
 
 
-KEY_ORDER = ["id", "template", "extends", "section", "point", "hidden", "title", "subtitle", "hero", "byline", "figure", "figures",
+KEY_ORDER = ["id", "template", "extends", "section", "point", "hidden", "hint", "title", "subtitle", "hero", "byline", "figure", "figures",
              "takeaway", "cite", "focus", "asides", "body", "boxes", "styles", "extras", "notes"]
 
 

@@ -146,8 +146,8 @@ code/  data/  analysis/
 >    write draw.py from that table yourself (`code: {entry: null, reimplemented: true}`), reproducing the original as
 >    closely as you can, and say so in `context.caveats`.
 > 2. Copy the drawing code into FOLDER/code/: the plotting function and the helpers it needs, unchanged but for
->    imports, not the whole package. Record `code: {entry: {file, function, line} (in the repo), files: [{path,
->    from, lines}], command}` in figure.yaml.
+>    imports, not the whole package. Record `code: {entry: {file, function, line} (relative to the repo, or ~/... for
+>    a script outside it), files: [{path, from, lines}], command}` in figure.yaml.
 > 3. Copy the tables it reads into FOLDER/data/, plus the per-unit or per-trial tables behind them when they are
 >    under ~200 MB (for analyses in the chat). If it reads a big source (an NWB, a large cache), extract only what
 >    the plot uses with the repo's own loading code and FOLDER's python. Record `data: [{file, from, sha256, rule}]`.

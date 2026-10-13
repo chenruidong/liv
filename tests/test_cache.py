@@ -194,6 +194,24 @@ def test_the_editor_reads_cached_settings(world):
     assert info["provider"]["entry"]["file"].endswith("draw.py") and info["provider"]["cache"]["built"] is True
 
 
+def test_show_names_an_entry_kept_beside_the_outputs(world, monkeypatch, capsys):
+    """A card's entry file may be ~/... or absolute (a script kept beside the outputs, outside the clone): show it as it
+    is, and join only a relative entry to the repo."""
+    [r] = cache.add(world["deck"], [world["figure"]])
+    folder = build(world, r["id"])
+    place(world, r["id"])
+    assert cache.provider_command(world["deck"], ["info", r["id"]])["functions"][0]["file"] == str(world["repo"] / "pkg" / "decoding.py")
+    home = world["tmp"] / "home"
+    monkeypatch.setenv("HOME", str(home))
+    for raw, want in ((str(world["tmp"] / "y" / "make_figures.py"), world["tmp"] / "y" / "make_figures.py"),
+                      ("~/x/make_figures.py", home / "x" / "make_figures.py")):
+        cache.update_card(folder, code={"entry": {"file": raw, "function": "plot_units_depth", "line": 407}, "in_repo": False})
+        assert cache.provider_command(world["deck"], ["info", r["id"]])["functions"][0]["file"] == str(want)
+    cli.main(["show", str(world["deck"]), "neural-auc"])
+    draws = next(line for line in capsys.readouterr().out.splitlines() if line.lstrip().startswith("draws"))
+    assert f"plot_units_depth {home / 'x' / 'make_figures.py'}:407 -> " in draws and "~" not in draws
+
+
 # ---------------------------------------------------------------------------------------- quick analysis ---
 def test_run_python_in_the_figure_folder(world, capfd):
     [r] = cache.add(world["deck"], [world["figure"]])
