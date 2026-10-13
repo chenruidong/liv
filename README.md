@@ -164,10 +164,25 @@ replaces nothing, `--undo` puts the previous file or link back, and `--edit` cop
 deck's overlay when a setting does not exist yet. The protocol is in [docs/CONTRACT.md](docs/CONTRACT.md) §8.
 
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
-each other silently. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
+each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
+its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
 `.livedeck/state.json` records the slide, step and selection open in the editor, which is what "this slide" means.
 Good prompts are goal-shaped: "make every lint error on this deck go away without making any text smaller" or "turn
 slide `switching` into a three-step build".
+
+**One conversation, many agents.** The main conversation never does the work itself: it sends each request to a
+background subagent the moment you send it, so you can send the next request while earlier ones run.
+
+- `deck-edit` handles text, steps, slides and figure settings, and a weekly batch of figure paths.
+- `figure-cache` builds one figure's cache.
+- `livedeck-dev` makes a livedeck change in its own worktree on `task/<name>`.
+
+The main conversation tracks what each agent is changing. A request about a slide an agent is already working on
+goes to that agent. Each agent reports back in a few lines, and its questions come back to you through the main
+conversation. The guide is [src/livedeck/web/CLAUDE_ORCHESTRATOR.md](src/livedeck/web/CLAUDE_ORCHESTRATOR.md); the
+agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck new` puts both into the deck's
+`.claude/`. `livedeck guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
+`.livedeck/`.
 
 ## Weekly decks
 
@@ -239,9 +254,11 @@ src/livedeck/
   figs.py        figures for agents: slides by page, `protect`, the figure provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
+  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`)
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
-                 renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md
+                 renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md;
+                 CLAUDE_ORCHESTRATOR.md and agents/ (the main conversation routes, subagents work)
 docs/            DESIGN.md (decisions), CONTRACT.md (shapes), DESIGN_BRIEF.md, DESIGN_PANEL.md
 examples/        talk, initial_neural_analysis          tests/   pytest, including Playwright UI tests
 ```

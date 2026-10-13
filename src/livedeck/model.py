@@ -11,8 +11,15 @@ import hashlib
 import json
 import os
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:                                     # Windows: the lock is this process's only
+    fcntl = None
 
 from . import layout, theme as theme_mod, yamlio
 
@@ -43,6 +50,39 @@ WEEKLY_HINTS = {
 
 class DeckError(Exception):
     pass
+
+
+class DeckChanged(DeckError):
+    """deck.yaml changed on disk since this Deck read it (another writer): read it again and redo the change."""
+
+
+_LOCKS: dict[str, threading.RLock] = {}
+_DEPTH: dict[str, int] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def deck_lock(deck_dir: Path):
+    """The deck's write lock: one writer at a time across threads and processes (an flock on ``.livedeck/lock``), so
+    that checking deck.yaml and writing it are one step.  Re-entrant within a thread."""
+    key = str(Path(deck_dir).resolve())
+    with _LOCKS_GUARD:
+        rlock = _LOCKS.setdefault(key, threading.RLock())
+    with rlock:
+        depth = _DEPTH.get(key, 0)
+        fh = None
+        if depth == 0 and fcntl is not None:
+            state = Path(key) / ".livedeck"
+            state.mkdir(exist_ok=True)
+            fh = open(state / "lock", "a")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        _DEPTH[key] = depth + 1
+        try:
+            yield
+        finally:
+            _DEPTH[key] = depth
+            if fh is not None:
+                fh.close()                              # releases the flock
 
 
 @dataclass
@@ -101,12 +141,22 @@ class Deck:
         return yamlio.dumps(self.doc)
 
     def save(self) -> str:
-        """Write deck.yaml atomically after checking that the text reloads to the same data; returns the text."""
+        """Write deck.yaml atomically after checking that the text reloads to the same data; returns the text.  Refuses
+        (DeckChanged) when the file is no longer the text this Deck was read from, so a writer holding an old copy
+        (another agent, the editor, a redraw) never overwrites a newer edit: ops.commit reads it again and redoes."""
         text = self.dumps()
         again = yamlio.plain(yamlio.loads(text))
         if again != self.plain():
             raise DeckError("refusing to write deck.yaml: the serialised file would not reload to the same deck")
-        yamlio.write_atomic(self.path, text)
+        with deck_lock(self.dir):
+            try:
+                on_disk = self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                on_disk = None
+            if on_disk is not None and on_disk != self.text:
+                raise DeckChanged(f"{self.path.name} changed since it was read (another writer): read it again and "
+                                  f"redo the change")
+            yamlio.write_atomic(self.path, text)
         self.text = text
         return text
 
