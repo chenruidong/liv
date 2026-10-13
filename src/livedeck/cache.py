@@ -868,7 +868,11 @@ def _info(deck_dir: Path, folder: Path) -> dict:
     repo = card.get("repo") if isinstance(card.get("repo"), dict) else {}
     functions = []
     if entry:
-        where = Path(os.path.expanduser(str(repo.get("path")))) / str(entry.get("file")) if repo.get("path") and entry.get("file") else entry.get("file")
+        where = entry.get("file")
+        if where:                       # a script kept beside the outputs is ~/... or absolute; only a relative one is in the repo
+            where = Path(os.path.expanduser(str(where)))
+            if not where.is_absolute() and repo.get("path"):
+                where = Path(os.path.expanduser(str(repo["path"]))) / where
         functions.append({"name": entry.get("function") or "?", "file": str(where), "line": entry.get("line")})
     for p in sorted((folder / "code").rglob("*.py")) if (folder / "code").is_dir() else []:
         functions.append({"name": p.stem, "file": str(p), "line": 1})
