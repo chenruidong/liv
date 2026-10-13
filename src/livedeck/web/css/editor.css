@@ -63,6 +63,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #overlay .sel.image { border-color: #7c3aed; }
 #overlay .handle { position: absolute; width: 10px; height: 10px; background: #fff; border: 1.5px solid var(--ui-accent); border-radius: 2px; pointer-events: auto; margin: -5px 0 0 -5px; }
 #overlay .guide { position: absolute; background: #ff3b8d; pointer-events: none; }
+#overlay .item-drop { position: absolute; height: 3px; background: var(--ui-accent); border-radius: 2px; pointer-events: none; }
+#stage .el.item-dragging { opacity: .35; }
 #overlay .guide.v { width: 1px; top: 0; bottom: 0; } #overlay .guide.h { height: 1px; left: 0; right: 0; }
 #overlay .lint-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; margin: -5px 0 0 -5px; pointer-events: auto; cursor: pointer; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.2); }
 #overlay .placeholder { position: absolute; border: 1.5px dashed #b8c0ca; color: #98a2ae; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: text; font-style: italic; border-radius: 3px; }

@@ -647,6 +647,44 @@ def test_this_week_bullets_and_tab(wpage, wfx):
     wpage.keyboard.press("Shift+Tab")
     poll(lambda: wfx.slide("neural-decoding")["body"][0] == "What we did.", what="back to a bullet")
 
+def test_this_week_lines_move_with_their_slides(wpage, wfx):
+    http(wfx, "/api/op", {"op": "add_point", "section": "neural", "label": "Geometry", "id": "geometry"})
+    http(wfx, "/api/op", {"op": "add_section", "title": "Psychophysics", "id": "psy"})
+    order = lambda: [s["id"] for s in wfx.doc()["slides"]]       # noqa: E731
+    points = lambda: [(s["id"], [p["id"] for p in s.get("points") or []]) for s in wfx.doc()["sections"]]   # noqa: E731
+    assert order() == ["last-week", "this-week", "neural-decoding", "neural-geometry", "psy-overview", "psy-summary"]
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "this-week")
+    el(wpage, "items.neural.geometry").click()
+    wpage.keyboard.press("Alt+ArrowDown")                           # the last point of its section: into the next one
+    poll(lambda: points() == [("neural", ["decoding"]), ("psy", ["geometry"])], what="Geometry in Psychophysics")
+    assert order()[3:6] == ["psy-overview", "neural-geometry", "psy-summary"] and wfx.slide("neural-geometry")["section"] == "psy"
+    expect(wpage.locator("#sel-id")).to_have_text("items.psy.geometry")
+    wpage.keyboard.press("Alt+ArrowUp")                             # and back, its slide with it
+    poll(lambda: points() == [("neural", ["decoding", "geometry"]), ("psy", [])], what="Geometry back")
+    assert order()[2:4] == ["neural-decoding", "neural-geometry"]
+
+    def drag(source: str, target: str, below: bool) -> None:
+        a, b = el(wpage, source).bounding_box(), el(wpage, target).bounding_box()
+        wpage.mouse.move(a["x"] + 20, a["y"] + a["height"] / 2)
+        wpage.mouse.down()
+        wpage.mouse.move(a["x"] + 20, (b["y"] + b["height"] + 2) if below else (b["y"] - 2), steps=6)
+        expect(wpage.locator("#overlay .item-drop")).to_have_count(1)
+        wpage.mouse.up()
+
+    expect(el(wpage, "items.neural.geometry")).to_be_visible()
+    drag("items.neural.geometry", "items.psy", below=True)          # dropped under Psychophysics: its first point
+    poll(lambda: points() == [("neural", ["decoding"]), ("psy", ["geometry"])], what="Geometry dragged into Psychophysics")
+    expect(wpage.locator("#overlay .item-drop")).to_have_count(0)
+    expect(el(wpage, "items.psy")).to_be_visible()
+    drag("items.psy", "items.neural", below=False)                  # a section above the first one, its slides with it
+    poll(lambda: [s for s, _ in points()] == ["psy", "neural"], what="Psychophysics first")
+    assert order() == ["last-week", "this-week", "psy-overview", "neural-geometry", "psy-summary", "neural-decoding"]
+    http(wfx, "/api/op", {"op": "move_slide", "slide": "neural-geometry", "to": 5})   # the filmstrip: a slide takes its point
+    poll(lambda: points() == [("psy", []), ("neural", ["decoding", "geometry"])], what="Geometry back in Neural analysis")
+    expect(el(wpage, "items.neural.geometry")).to_be_visible()
+
+
 def test_weekly_print_has_no_guidance(wpage, wfx):
     wpage.goto(wfx.base + "/print?steps=all")
     wpage.wait_for_function("document.documentElement.dataset.ready === '1'")

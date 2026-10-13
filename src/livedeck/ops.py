@@ -834,9 +834,12 @@ def op_move_slide(deck, op):
     to = int(op.get("to", k))
     if not 0 <= to < len(slides):
         raise OpError(f"cannot move to position {to + 1}: the deck has {len(slides)} slides")
+    group = [s for s in slides if isinstance(s, dict) and s.get("point") is not None
+             and str(s.get("point")) == str(slides[k].get("point"))] if deck.doc.get("kind") == "weekly" else []
     node = slides.pop(k)
     slides.insert(to, node)
-    return f"{sid}: moved from p{k + 1} to p{to + 1}"
+    follow = _follow_slide(deck, node, group) if group else ""
+    return f"{sid}: moved from p{k + 1} to p{to + 1}{follow}"
 
 
 def op_insert_section_slide(deck, op):
@@ -1083,24 +1086,33 @@ def op_add_point(deck, op):
         return f"point {pid} added to section {sid}"
     extra = dict(op.get("slide") or {}) if isinstance(op.get("slide"), dict) else {}
     node = _new_slide(deck, {"template": "point", "section": sid, "point": pid, **extra}, f"{sid}-{pid}")
-    rows = _slide_rows(deck)
-    mine = [k for k, r in enumerate(rows) if str(r.get("section")) == sid]
-    wanted = set(ids[: ids.index(str(after)) + 1]) if after is not None else set(ids)   # `after` and the points before it
-    previous = [k for k in mine if str(rows[k].get("point")) in wanted]
-    overviews = [k for k in mine if rows[k].get("template") == "overview"]
-    summaries = [k for k in mine if rows[k].get("template") == "summary"]
-    if previous:
-        pos = max(previous) + 1
-    elif overviews:
-        pos = max(overviews) + 1
-    elif summaries:
-        pos = min(summaries)
-    elif mine:
-        pos = max(mine) + 1
-    else:
-        pos = _after_sections_before(deck, sid) + 1
+    k = ids.index(str(after)) + 1 if after is not None else len(ids)
+    pos = _point_slot(deck, sid, ids[:k], ids[k:])
     slides_list(deck).insert(pos, node)
     return f"p{pos + 1} {node['id']}: point {pid} added to section {sid}"
+
+
+def _point_slot(deck: Deck, sid: str, before: list, later: list) -> int:
+    """Where a point's slides go in section ``sid``, between the points ``before`` and ``later`` of it: after the
+    slides of the points before it, else after the overview, else before the later points' slides, else before the
+    summary, else after the section's slides, else after the sections before it."""
+    rows = _slide_rows(deck)
+    mine = [k for k, r in enumerate(rows) if str(r.get("section")) == sid]
+    previous = [k for k in mine if str(rows[k].get("point")) in set(before)]
+    overviews = [k for k in mine if rows[k].get("template") == "overview"]
+    following = [k for k in mine if str(rows[k].get("point")) in set(later)]
+    summaries = [k for k in mine if rows[k].get("template") == "summary"]
+    if previous:
+        return max(previous) + 1
+    if overviews:
+        return max(overviews) + 1
+    if following:
+        return min(following)
+    if summaries:
+        return min(summaries)
+    if mine:
+        return max(mine) + 1
+    return _after_sections_before(deck, sid) + 1
 
 
 def op_add_line(deck, op):
@@ -1264,6 +1276,155 @@ def _remove_item(deck: Deck, sec: str, pt: str | None) -> str:
     return f"point {pt} removed" + (f" with {len(own)} empty slide(s)" if own else "")
 
 
+def _point_home(deck: Deck, pid: str) -> tuple[CommentedMap, CommentedSeq, int]:
+    """(section node, its points list, the point's index) of point ``pid``."""
+    for section in _sections_seq(deck) or []:
+        points = section.get("points") if isinstance(section, dict) else None
+        for k, p in enumerate(points if isinstance(points, list) else []):
+            if isinstance(p, dict) and str(p.get("id")) == pid:
+                return section, points, k
+    raise OpError(f"no point {pid!r} in the deck's sections")
+
+
+def _place_point(deck: Deck, pid: str, target: str, after: str | None) -> CommentedMap:
+    """Point ``pid`` out of its section and into section ``target`` after its point ``after`` (None: first)."""
+    section, points, k = _point_home(deck, pid)
+    dest = _section_node(deck, target)
+    if not isinstance(dest.get("points"), list):
+        dest["points"] = CommentedSeq()
+    if after is not None and str(after) == pid:
+        raise OpError(f"point {pid} cannot go after itself")
+    node = points[k]
+    del points[k]
+    ids = [str(p.get("id")) for p in dest["points"] if isinstance(p, dict)]
+    if after is not None and str(after) not in ids:
+        points.insert(k, node)
+        raise OpError(f"section {target} has no point {after!r}")
+    dest["points"].insert(ids.index(str(after)) + 1 if after is not None else 0, node)
+    return section
+
+
+def op_move_point(deck, op):
+    """A point to another place on This week (weekly decks; Option-arrows or a drag in the editor): {point, section?
+    (default: its own), after? (a point of that section; none: first)}.  Its slides move with it, in their order,
+    to where add_point would put a slide of a point there, and take the section; the summary ends ``=> items.<s>.<p>``."""
+    if deck.doc.get("kind") != "weekly":
+        raise OpError("points are for weekly decks")
+    pid = str(op.get("point", ""))
+    old, _, _ = _point_home(deck, pid)
+    target = str(op.get("section") or old.get("id"))
+    after = op.get("after")
+    after = None if after in (None, "") else str(after)
+    source = str(old.get("id"))
+    _place_point(deck, pid, target, after)
+    slides = slides_list(deck)
+    own = [s for s in slides if isinstance(s, dict) and str(s.get("point")) == pid and str(s.get("section")) == source]
+    for s in own:
+        _drop(slides, s)
+        s["section"] = target
+    ids = [str(p.get("id")) for p in _section_node(deck, target)["points"] if isinstance(p, dict)]
+    k = ids.index(pid)
+    pos = _point_slot(deck, target, ids[:k], ids[k + 1:])
+    for j, s in enumerate(own):
+        slides.insert(pos + j, s)
+    where = f"after {after}" if after else "first"
+    moved = f" with its {len(own)} slide(s) (p{pos + 1})" if own else ""
+    return f"point {pid} -> section {target}, {where}{moved} => items.{target}.{pid}"
+
+
+def op_move_section(deck, op):
+    """A section to another place on This week (weekly decks): {section, after? (a section; none: first)}.  Its slides
+    move with it as a block, after the slides of the sections now before it."""
+    if deck.doc.get("kind") != "weekly":
+        raise OpError("sections are for weekly decks")
+    sid = str(op.get("section", ""))
+    node = _section_node(deck, sid)
+    seq = _sections_seq(deck)
+    after = op.get("after")
+    after = None if after in (None, "") else str(after)
+    if after == sid:
+        raise OpError(f"section {sid} cannot go after itself")
+    _drop(seq, node)
+    order = [str(n.get("id")) for n in seq if isinstance(n, dict)]
+    if after is not None and after not in order:
+        seq.insert(0, node)
+        raise OpError(f"no section {after!r}")
+    k = order.index(after) + 1 if after is not None else 0
+    seq.insert(k, node)
+    before, later = set(order[:k]), set(order[k:])
+    slides = slides_list(deck)
+    own = [s for s in slides if isinstance(s, dict) and str(s.get("section")) == sid]
+    for s in own:
+        _drop(slides, s)
+    rows = _slide_rows(deck)
+    prev = [i for i, r in enumerate(rows) if str(r.get("section")) in before]
+    nxt = [i for i, r in enumerate(rows) if str(r.get("section")) in later]
+    tops = [i for i, r in enumerate(rows) if r.get("template") in ("this-week", "last-week")]
+    pos = max(prev) + 1 if prev else min(nxt) if nxt else max(tops) + 1 if tops else len(rows)
+    for j, s in enumerate(own):
+        slides.insert(pos + j, s)
+    where = f"after {after}" if after else "first"
+    moved = f" with its {len(own)} slide(s) (p{pos + 1})" if own else ""
+    return f"section {sid} -> {where}{moved} => items.{sid}"
+
+
+def _follow_slide(deck: Deck, node, group: list) -> str:
+    """After move_slide on a weekly deck: a point slide takes its point to where it now is, into the section of the
+    slides around it (the slide before it, unless that is a summary; else the slide after it, unless that is an
+    overview; between two sections it keeps its own) and after the point whose slides come before it there.  When the
+    point moves, its other slides (``group``: the point's slides before the move, in order) gather around this one."""
+    sections = {str(n.get("id")): n for n in _sections_seq(deck) or [] if isinstance(n, dict)}
+    pid, source = str(node.get("point")), str(node.get("section"))
+    if node.get("point") is None or source not in sections:
+        return ""
+    try:
+        home, points, at = _point_home(deck, pid)
+    except OpError:
+        return ""
+    if str(home.get("id")) != source:
+        return ""
+    slides = slides_list(deck)
+    k = next(i for i, x in enumerate(slides) if x is node)
+    known = lambda x: isinstance(x, dict) and x.get("section") is not None and str(x.get("section")) in sections   # noqa: E731
+    prev = next((x for x in reversed(slides[:k]) if known(x)), None)
+    nxt = next((x for x in slides[k + 1:] if known(x)), None)
+    if prev is not None and prev.get("template") != "summary":
+        target = str(prev.get("section"))
+    elif nxt is not None and nxt.get("template") != "overview":
+        target = str(nxt.get("section"))
+    else:
+        return ""
+    ids = [str(p.get("id")) for p in sections[target].get("points") or [] if isinstance(p, dict)]
+    after = None
+    for x in reversed(slides[:k]):
+        if not known(x) or str(x.get("point")) == pid:
+            continue
+        if str(x.get("section")) != target or x.get("template") == "overview":
+            break
+        if x.get("point") is not None and str(x.get("point")) in ids:
+            after = str(x.get("point"))
+            break
+    current = str(points[at - 1].get("id")) if at > 0 and isinstance(points[at - 1], dict) else None
+    if target == source and after == current:
+        return ""
+    _place_point(deck, pid, target, after)
+    others = [s for s in group if s is not node]
+    for s in others:
+        _drop(slides, s)
+    for s in group:
+        s["section"] = target
+    rank = next(i for i, s in enumerate(group) if s is node)
+    k = next(i for i, x in enumerate(slides) if x is node)
+    for j, s in enumerate(group[:rank]):
+        slides.insert(k + j, s)
+    k += rank
+    for j, s in enumerate(group[rank + 1:]):
+        slides.insert(k + 1 + j, s)
+    where = f"after {after}" if after else "first"
+    moved = f", its {len(others)} other slide(s) with it" if others else ""
+    return f"; point {pid} -> section {target}, {where}{moved}"
+
+
 def op_set_level(deck, op):
     """A bullet one level in or out (weekly decks; Tab and Shift-Tab in the editor): {at, level: 1 | 2, expect?}.
     A body line gets ``level: 2`` (a sub-bullet) or loses it.  On This week the bullets are the deck's sections: a
@@ -1312,5 +1473,6 @@ OPS = {
     "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
     "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
-    "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level,
+    "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level, "move_point": op_move_point,
+    "move_section": op_move_section,
 }

@@ -340,3 +340,82 @@ def test_delete_on_this_week_removes_an_empty_point(deck_dir):
         apply(deck_dir, {"op": "remove_element", "at": "this-week/items.neural"})
     apply(deck_dir, {"op": "remove_element", "at": "this-week/items.psy"})
     assert [s["id"] for s in Deck.load(deck_dir).plain()["sections"]] == ["neural"]
+
+
+def two_sections(deck_dir: Path) -> str:
+    """The fixture with Geometry's slide and Human psychophysics' overview and summary; returns deck.yaml's text."""
+    apply(deck_dir, {"op": "add_point", "section": "neural", "label": "Geometry", "id": "geometry-2", "slide": False})
+    apply(deck_dir, {"op": "remove_element", "at": "this-week/items.neural.geometry-2"},
+          {"op": "add_slide", "after": "neural-decoding", "id": "neural-geometry", "slide": {"template": "point", "section": "neural", "point": "geometry"}},
+          {"op": "add_slide", "after": "neural-summary", "id": "psy-overview", "slide": {"template": "overview", "section": "psy"}},
+          {"op": "add_slide", "after": "psy-overview", "id": "psy-summary", "slide": {"template": "summary", "section": "psy"}})
+    return (deck_dir / "deck.yaml").read_text()
+
+
+def outline(deck_dir: Path) -> tuple[list, list]:
+    plain = Deck.load(deck_dir).plain()
+    return ([(s["id"], [p["id"] for p in s["points"]]) for s in plain["sections"]],
+            [(s["id"], s.get("section"), s.get("point")) for s in plain["slides"]])
+
+
+def test_moving_a_point_slide_moves_its_point(deck_dir):
+    text = two_sections(deck_dir)
+    order = [s for s, _, _ in outline(deck_dir)[1]]
+    assert order == ["last-week", "this-week", "neural-overview", "neural-decoding", "neural-geometry", "neural-summary",
+                     "psy-overview", "psy-summary"]
+    out = apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 6})   # after Human psychophysics' overview
+    assert out[0].endswith("; point decoding -> section psy, first")
+    sections, slides = outline(deck_dir)
+    assert sections == [("neural", ["geometry"]), ("psy", ["decoding"])]
+    assert ("neural-decoding", "psy", "decoding") in slides
+    assert "items.psy.decoding" in els(slide(resolved(deck_dir), "this-week"))
+    apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 3})          # and back: the file as it was
+    assert (deck_dir / "deck.yaml").read_text() == text
+    out = apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 4})    # after Geometry: reordered
+    assert out[0].endswith("; point decoding -> section neural, after geometry")
+    assert outline(deck_dir)[0][0] == ("neural", ["geometry", "decoding"])
+    apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 3})
+    assert (deck_dir / "deck.yaml").read_text() == text
+    out = apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 6},    # between two sections: it stays
+                {"op": "move_slide", "slide": "neural-decoding", "to": 5})
+    assert ";" not in out[1] and outline(deck_dir)[0] == [("neural", ["geometry"]), ("psy", ["decoding"])]
+    apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": 3})
+    assert (deck_dir / "deck.yaml").read_text() == text
+
+
+def test_a_point_slide_brings_the_points_other_slides(deck_dir):
+    two_sections(deck_dir)
+    apply(deck_dir, {"op": "duplicate_slide", "slide": "neural-decoding", "id": "neural-decoding-2"})
+    out = apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding-2", "to": 7})  # between psy's overview and summary
+    assert out[0].endswith("its 1 other slide(s) with it")
+    order = [(s, sec) for s, sec, _ in outline(deck_dir)[1]]
+    k = order.index(("psy-overview", "psy"))
+    assert order[k + 1:k + 4] == [("neural-decoding", "psy"), ("neural-decoding-2", "psy"), ("psy-summary", "psy")]
+    out = apply(deck_dir, {"op": "move_slide", "slide": "neural-decoding", "to": order.index(("neural-decoding-2", "psy"))})
+    assert ";" not in out[0]                                       # within its own slides: nothing else moves
+
+
+def test_move_point_and_move_section_take_their_slides(deck_dir):
+    text = two_sections(deck_dir)
+    out = apply(deck_dir, {"op": "move_point", "point": "decoding", "section": "psy"})
+    assert out[0] == "point decoding -> section psy, first with its 1 slide(s) (p7) => items.psy.decoding"
+    sections, slides = outline(deck_dir)
+    assert sections == [("neural", ["geometry"]), ("psy", ["decoding"])]
+    assert [s for s, _, _ in slides][5:8] == ["psy-overview", "neural-decoding", "psy-summary"]
+    apply(deck_dir, {"op": "move_point", "point": "decoding", "section": "neural"})
+    assert (deck_dir / "deck.yaml").read_text() == text
+    apply(deck_dir, {"op": "move_point", "point": "decoding", "after": "geometry"})
+    assert [s for s, _, _ in outline(deck_dir)[1]][3:5] == ["neural-geometry", "neural-decoding"]
+    apply(deck_dir, {"op": "move_point", "point": "decoding"})
+    assert (deck_dir / "deck.yaml").read_text() == text
+    out = apply(deck_dir, {"op": "move_section", "section": "psy"})
+    assert out[0].endswith("=> items.psy")
+    assert [s for s, _, _ in outline(deck_dir)[1]][:5] == ["last-week", "this-week", "psy-overview", "psy-summary", "neural-overview"]
+    assert [s["id"] for s in Deck.load(deck_dir).plain()["sections"]] == ["psy", "neural"]
+    apply(deck_dir, {"op": "move_section", "section": "psy", "after": "neural"})
+    assert (deck_dir / "deck.yaml").read_text() == text
+    with pytest.raises(ops.OpError, match="has no point"):
+        apply(deck_dir, {"op": "move_point", "point": "decoding", "section": "psy", "after": "geometry"})
+    with pytest.raises(ops.OpError, match="no section"):
+        apply(deck_dir, {"op": "move_section", "section": "psy", "after": "nope"})
+    assert (deck_dir / "deck.yaml").read_text() == text

@@ -54,6 +54,10 @@ The projector window is at `http://127.0.0.1:8765/present` (or press `P` in the 
 server takes the next free one and prints the URL. `livedeck serve --no-open` does not open a browser. `export` and the
 other commands work without a running editor. `export --final` prints only the last build step of each slide.
 
+The server listens on 127.0.0.1 only. To open the editor from your other devices, publish its port on your tailnet:
+`tailscale serve --bg --https=8781 http://127.0.0.1:8781` gives `https://<this-mac>.<tailnet>.ts.net:8781/`, open to
+this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --https=8781 off` takes it down.
+
 ## The editor in one screen
 
 - **Filmstrip (left):** thumbnails with a lint dot per slide. Click to go to a slide, drag to reorder, `+ slide` adds
@@ -87,6 +91,7 @@ other commands work without a running editor. `export --final` prints only the l
 | Drag an arrow | moves it (arrow keys nudge it) |
 | `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
 | Tab, Shift-Tab | weekly decks, with a bullet selected or being edited: one level in or out (on This week a point becomes a section and back; + bullet there adds a point below the selected line) |
+| Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |
 | Backspace | remove the selected element |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |

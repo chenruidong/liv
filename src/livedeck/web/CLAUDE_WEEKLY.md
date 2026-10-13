@@ -108,7 +108,9 @@ Element ids: `title` and `subtitle` (from the section and point unless the slide
 Ops (CONTRACT.md §2 in the livedeck repo) with `expect` for any text you change: `set_text`, `add_line {slide, text,
 step?, level?}`, `set_step`, `add_figure`, `add_element`, `set_box`, `set_notes`, `add_section`, `add_point`,
 `remove_section`, `set_sections`, `set_level {at, level}` (a bullet in or out; on This week a point becomes a section
-and back), `add_slide`, `move_slide`, `remove_slide`, `split_steps`, `demote_to_notes`.
+and back), `move_point {point, section?, after?}` and `move_section {section, after?}` (a This week line to another
+place, its slides with it), `add_slide`, `move_slide` (a point slide moved into another section, or past another point,
+takes its point there), `remove_slide`, `split_steps`, `demote_to_notes`.
 
 ## The figure cache: `figures/<id>/`
 

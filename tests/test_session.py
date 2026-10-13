@@ -83,3 +83,37 @@ def test_files_route_serves_a_linked_figures_folder_but_not_escapes(deck_dir: Pa
     assert status == 200 and ctype == "image/png" and body.startswith(b"\x89PNG")
     for rest in ("../secret.txt", "linked/../../secret.txt", "/etc/hosts", "linked/missing.png", "linked"):
         assert files(rest, {})[0] == 404, rest
+
+
+def test_tailnet_requests_need_this_nodes_name_and_its_owner(deck_dir: Path):
+    """``tailscale serve`` passes requests on with Host = the node's MagicDNS name and Tailscale-User-Login; only the
+    node's owner gets in, and a local request carrying a Tailscale identity is held to the same check."""
+    import urllib.error
+    import urllib.request
+
+    from livedeck.httpbase import Tailnet
+    from livedeck.server import Background
+
+    with Background(deck_dir) as bg:
+        bg.app.tailnet = Tailnet(owner="me@example.com", names=["node.tail1.ts.net."])
+
+        def status(path="/api/health", body=None, **headers):
+            data = None if body is None else json.dumps(body).encode()
+            hdrs = {"Content-Type": "application/json", **headers} if body is not None else dict(headers)
+            try:
+                with urllib.request.urlopen(urllib.request.Request(bg.base + path, data=data, headers=hdrs), timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as error:
+                return error.code
+
+        node = {"Host": "node.tail1.ts.net:8781"}
+        assert status() == 200                                            # local
+        assert status(**node, **{"Tailscale-User-Login": "me@example.com"}) == 200
+        assert status(**node, **{"Tailscale-User-Login": "someone@example.com"}) == 403
+        assert status(**node) == 403                                     # no identity
+        assert status(**{"Host": "evil.example:8781", "Tailscale-User-Login": "me@example.com"}) == 403
+        assert status(**{"Tailscale-User-Login": "someone@example.com"}) == 403   # loopback Host, foreign login
+        op = {"op": "set_text", "at": "f/title", "text": "Remote", "expect": "Claim"}
+        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com"}) == 403   # no X-Livedeck
+        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com", "X-Livedeck": "1"}) == 200
+        assert "Remote" in (deck_dir / "deck.yaml").read_text()

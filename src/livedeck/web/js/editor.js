@@ -41,7 +41,7 @@ function connect() {
 function receive(payload) {
   const prevSlide = current();
   S.payload = payload; S.deck = payload.deck; S.rev = payload.rev;
-  for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text, "info"); }
+  for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text.replace(/ => \S+$/, ""), "info"); }
   S.seenMessages = Math.max(S.seenMessages, payload.rev);
   if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; }
   renderAll();
@@ -642,6 +642,7 @@ $("stage").addEventListener("pointerdown", (e) => {
   select(eid);
   if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null);
   else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
+  else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide);
 });
 function startLineDrag(e, el) {
   if (e.button !== 0) return;
@@ -721,6 +722,92 @@ async function shiftLevel(eid, out, reopen = false) {
   if (m) { S.sel = m[1]; if (reopen) S.pendingEdit = m[1]; }
   else if (reopen && !r.ok) startEdit(eid);
   return true;
+}
+// Option-Up / Option-Down (or a drag) on This week and Overview: a point or a section one place up or down, its slides
+// with it (on This week a point crosses into the section next to it; Overview lines stay in their section)
+const realSections = () => (S.deck.sections || []).filter(x => !x.example);
+function itemMove(slide, eid, dir) {
+  const secs = realSections(), item = eid.match(/^items\.([^.]+)(?:\.(.+))?$/), sentence = eid.match(/^points\.(.+)$/);
+  const within = (sec, pid) => {
+    const ids = sec.points.map(p => p.id), k = ids.indexOf(pid);
+    if (k < 0) return null;
+    if (dir < 0 && k > 0) return { op: "move_point", point: pid, section: sec.id, after: k > 1 ? ids[k - 2] : null };
+    if (dir > 0 && k < ids.length - 1) return { op: "move_point", point: pid, section: sec.id, after: ids[k + 1] };
+    return null;
+  };
+  if (slide.template === "overview" && sentence) {
+    const sec = secs.find(x => x.id === slide.section);
+    return (sec && within(sec, sentence[1])) || `The ${dir < 0 ? "first" : "last"} point of this section: on This week, ⌥${dir < 0 ? "↑" : "↓"} takes it into the section ${dir < 0 ? "before" : "after"}`;
+  }
+  if (slide.template !== "this-week" || !item) return null;
+  const si = secs.findIndex(x => x.id === item[1]); if (si < 0) return null;
+  if (!item[2]) {                                          // a section: past its neighbour, with its points and slides
+    if (si + dir < 0 || si + dir >= secs.length) return `The ${dir < 0 ? "first" : "last"} section already`;
+    return { op: "move_section", section: secs[si].id, after: dir < 0 ? (si > 1 ? secs[si - 2].id : null) : secs[si + 1].id };
+  }
+  const o = within(secs[si], item[2]); if (o) return o;
+  if (dir < 0 && si > 0) { const up = secs[si - 1]; return { op: "move_point", point: item[2], section: up.id, after: up.points.length ? up.points[up.points.length - 1].id : null }; }
+  if (dir > 0 && si < secs.length - 1) return { op: "move_point", point: item[2], section: secs[si + 1].id, after: null };
+  return `The ${dir < 0 ? "first" : "last"} point already`;
+}
+async function moveItem(o, slide, eid) {
+  const r = await op(o, { toastText: false });
+  if (!r.ok) return;
+  S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // one toast, with Undo: not the server's echo of it too
+  toast(r.summary.replace(/ => \S+$/, ""), "info", { label: "Undo", run: undo });
+  const m = r.summary.match(/=> (\S+)$/), id = slide.template === "overview" ? eid : m && m[1];
+  if (id) { S.sel = id; const s = current(); if (s && elementMap(s)[id]) select(id); }
+}
+async function nudgeItem(eid, dir) {
+  const slide = current(); if (!slide) return;
+  const o = itemMove(slide, eid, dir);
+  if (typeof o === "string") return toast(o, "info");
+  if (o) return moveItem(o, slide, eid);
+}
+// drag a This week or Overview line: a bar shows where it goes; on drop the point or section moves, its slides with it
+function startItemDrag(e, el, slide) {
+  if (e.button !== 0) return;
+  const parse = (id) => { const m = id.match(/^items\.([^.]+)(?:\.(.+))?$/); return m ? { sec: m[1], pt: m[2] || null } : { sec: slide.section, pt: id.replace(/^points\./, "") }; };
+  const rows = [...$("stage").querySelectorAll(".el.bullet.deck-level")].filter(n => !n.closest(".off")).map(n => ({ id: n.dataset.el, node: n, ...parse(n.dataset.el) }));
+  const me = parse(el.id), section = slide.template === "this-week" && !me.pt;
+  const mine = (r) => section ? r.sec === me.sec : r.id === el.id;
+  const rest = rows.filter(r => !mine(r)); if (!rest.length) return;
+  const y0 = e.clientY; let target = null, moved = false;
+  const gaps = () => {                                     // [y, op] for every place it can go (client px)
+    const box = (r) => r.node.getBoundingClientRect(), out = [];
+    if (section) {
+      const heads = rest.filter(r => !r.pt);
+      heads.forEach((h, k) => out.push([box(h).top - 3, { op: "move_section", section: me.sec, after: k ? heads[k - 1].sec : null }]));
+      out.push([box(rest[rest.length - 1]).bottom + 3, { op: "move_section", section: me.sec, after: heads.length ? heads[heads.length - 1].sec : null }]);
+    } else {
+      if (slide.template === "overview") out.push([box(rest[0]).top - 3, { op: "move_point", point: me.pt, section: me.sec, after: null }]);
+      for (const r of rest) out.push([box(r).bottom + 3, { op: "move_point", point: me.pt, section: r.sec, after: r.pt }]);
+    }
+    return out;
+  };
+  const move = (ev) => {
+    if (!moved && Math.abs(ev.clientY - y0) < 4) return;
+    moved = true;
+    const all = gaps(); if (!all.length) return;
+    const [y, o] = all.reduce((a, b) => Math.abs(b[0] - ev.clientY) < Math.abs(a[0] - ev.clientY) ? b : a);
+    target = o;
+    rows.filter(mine).forEach(r => r.node.classList.add("item-dragging"));
+    const ov = $("overlay"), ob = ov.getBoundingClientRect(), lb = rest[0].node.closest(".el-group")?.getBoundingClientRect() || rest[0].node.getBoundingClientRect();
+    let bar = ov.querySelector(".item-drop"); if (!bar) { bar = document.createElement("div"); bar.className = "item-drop"; ov.appendChild(bar); }
+    Object.assign(bar.style, { left: `${lb.left - ob.left}px`, width: `${lb.width}px`, top: `${y - ob.top - 1.5}px` });
+  };
+  const up = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    $("overlay").querySelector(".item-drop")?.remove();
+    rows.forEach(r => r.node.classList.remove("item-dragging"));
+    if (!moved || !target) return;
+    const secs = realSections(), sec = secs.find(x => x.id === me.sec);
+    if (section) { const k = secs.findIndex(x => x.id === me.sec); if ((k > 0 ? secs[k - 1].id : null) === target.after) return; }
+    else if (sec) { const ids = sec.points.map(p => p.id), k = ids.indexOf(me.pt); if (target.section === me.sec && (k > 0 ? ids[k - 1] : null) === target.after) return; }
+    await moveItem(target, slide, el.id);
+  };
+  e.preventDefault();
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
 function gotoSlide(dir, lastStep = false) {
   const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
@@ -846,6 +933,7 @@ document.addEventListener("keydown", async (e) => {
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");
     case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");
     case "ArrowUp": case "ArrowDown": case "ArrowLeft": case "ArrowRight": {
+      if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown") && el && el.deck_level && el.bullet) { e.preventDefault(); return nudgeItem(el.id, e.key === "ArrowUp" ? -1 : 1); }
       if (el && (el.kind === "line" || el.kind === "arrow")) {
         e.preventDefault();
         const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;

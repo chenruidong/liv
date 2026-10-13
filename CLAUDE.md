@@ -79,7 +79,8 @@ SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
 - Python 3.11+, stdlib `http.server` (`httpbase.py`), `ruamel.yaml` for every read and write of a deck (never PyYAML,
   never `yaml.dump`; use `yamlio`), Pillow for image sizes and the importer's crop detection. No numpy, no pandas.
   pypdf and Playwright are test-only. Fonts are vendored under `web/fonts/` (OFL), so nothing needs the network.
-- The server accepts localhost only, and POSTs need the header `X-Livedeck: 1`.
+- The server listens on 127.0.0.1 and accepts local requests, or the tailnet node's owner through `tailscale serve`
+  (`httpbase.Tailnet`, CONTRACT §3); POSTs need the header `X-Livedeck: 1`.
 - Ids are never renamed by the tool and unknown YAML keys survive the round trip.
 - Keep the keys table in `web/index.html` (the `?` box) and in `README.md` in step with `editor.js`.
 - Tests: pytest, `tmp_path` decks; `tests/test_ui.py` starts `server.Background` on a free port and drives Chromium.
