@@ -107,7 +107,8 @@ Element ids: `title` and `subtitle` (from the section and point unless the slide
 `points.<point>` (Overview), figure ids, extra ids. Weekly slides have no takeaway bar and no page numbers.
 Ops (CONTRACT.md §2 in the livedeck repo) with `expect` for any text you change: `set_text`, `add_line {slide, text,
 step?, level?}`, `set_step`, `add_figure`, `add_element`, `set_box`, `set_notes`, `add_section`, `add_point`,
-`remove_section`, `set_sections`, `add_slide`, `move_slide`, `remove_slide`, `split_steps`, `demote_to_notes`.
+`remove_section`, `set_sections`, `set_level {at, level}` (a bullet in or out; on This week a point becomes a section
+and back), `add_slide`, `move_slide`, `remove_slide`, `split_steps`, `demote_to_notes`.
 
 ## The figure cache: `figures/<id>/`
 

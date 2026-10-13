@@ -281,3 +281,62 @@ def test_a_figure_drawn_for_another_slot_is_flagged():
     [found] = _rule_figure_fit(_Slide(dict(slide, elements=[halved]), th, th["budgets"], {}))
     assert found["rule"] == "figure_fit" and found["value"] == pytest.approx(0.49, abs=0.01)
     assert figure_printed_pt(halved) == pytest.approx(9.9, abs=0.1)    # and its text no longer prints at 20 pt
+
+
+def test_set_level_moves_body_lines_in_and_out(deck_dir):
+    apply(deck_dir, {"op": "set_level", "at": "neural-decoding/body.1", "level": 2})
+    assert Deck.load(deck_dir).plain()["slides"][3]["body"][1] == {"text": "The result and what it means.", "step": 2, "level": 2}
+    assert els(slide(resolved(deck_dir), "neural-decoding"))["body.1"]["level"] == 2
+    apply(deck_dir, {"op": "set_level", "at": "neural-decoding/body.0", "level": 2},
+          {"op": "set_level", "at": "neural-decoding/body.0", "level": 1},
+          {"op": "set_level", "at": "neural-decoding/body.1", "level": 1})
+    assert Deck.load(deck_dir).plain()["slides"][3]["body"] == ["What we did and what we expected.",
+                                                               {"text": "The result and what it means.", "step": 2}]
+    with pytest.raises(ops.OpError, match="1 or 2"):
+        apply(deck_dir, {"op": "set_level", "at": "neural-decoding/body.0", "level": 3})
+    with pytest.raises(ops.OpError, match="not a bullet"):
+        apply(deck_dir, {"op": "set_level", "at": "neural-overview/points.decoding", "level": 2})
+
+
+def test_this_week_bullets_become_sections_and_points(deck_dir):
+    apply(deck_dir, {"op": "add_point", "section": "neural", "label": "…", "after": "geometry"})
+    before = Deck.load(deck_dir).plain()
+    assert "neural-item" in [s["id"] for s in before["slides"]]
+    out = apply(deck_dir, {"op": "set_level", "at": "this-week/items.neural.item", "level": 1, "expect": "…"})
+    assert out[0].endswith("=> items.item")
+    plain = Deck.load(deck_dir).plain()
+    assert [s["id"] for s in plain["sections"]] == ["neural", "item", "psy"]
+    order = [s["id"] for s in plain["slides"]]
+    assert "neural-item" not in order and order.index("item-overview") == order.index("neural-summary") + 1
+    assert "items.item" in els(slide(resolved(deck_dir), "this-week"))
+    out = apply(deck_dir, {"op": "set_level", "at": "this-week/items.item", "level": 2})
+    assert out[0].endswith("=> items.neural.item")
+    assert Deck.load(deck_dir).plain() == before                    # in and out again: the deck as it was
+    # a point with an Overview sentence (or slides with content) stays a point; the first section has none before it
+    with pytest.raises(ops.OpError, match="Overview sentence"):
+        apply(deck_dir, {"op": "set_level", "at": "this-week/items.neural.decoding", "level": 1})
+    with pytest.raises(ops.OpError, match="first one"):
+        apply(deck_dir, {"op": "set_level", "at": "this-week/items.neural", "level": 2})
+    # a point taken out takes the points below it along: geometry out of neural brings 'item' with it
+    apply(deck_dir, {"op": "set_level", "at": "this-week/items.neural.geometry", "level": 1})
+    plain = Deck.load(deck_dir).plain()
+    assert [p["id"] for p in plain["sections"][1]["points"]] == ["item"] and plain["sections"][1]["id"] == "geometry"
+    assert next(s for s in plain["slides"] if s["id"] == "neural-item")["section"] == "geometry"
+    # an empty section taken in becomes a point, with a point slide before the section's summary
+    apply(deck_dir, {"op": "set_level", "at": "this-week/items.psy", "level": 2})
+    plain = Deck.load(deck_dir).plain()
+    assert [s["id"] for s in plain["sections"]] == ["neural", "geometry"]
+    assert plain["sections"][1]["points"][-1] == {"id": "psy", "label": "Human psychophysics"}
+
+
+def test_delete_on_this_week_removes_an_empty_point(deck_dir):
+    apply(deck_dir, {"op": "add_point", "section": "neural", "label": "…"})
+    out = apply(deck_dir, {"op": "remove_element", "at": "this-week/items.neural.item", "expect": "…"})
+    assert "removed with 1 empty slide" in out[0]
+    assert "neural-item" not in [s["id"] for s in Deck.load(deck_dir).plain()["slides"]]
+    with pytest.raises(ops.OpError, match="slides with content"):
+        apply(deck_dir, {"op": "remove_element", "at": "this-week/items.neural.decoding"})
+    with pytest.raises(ops.OpError, match="still has points"):
+        apply(deck_dir, {"op": "remove_element", "at": "this-week/items.neural"})
+    apply(deck_dir, {"op": "remove_element", "at": "this-week/items.psy"})
+    assert [s["id"] for s in Deck.load(deck_dir).plain()["sections"]] == ["neural"]

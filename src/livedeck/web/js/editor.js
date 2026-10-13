@@ -288,8 +288,9 @@ function renderSide() {
   const bullet = document.querySelector('#slide-head [data-act="insert-bullet"]');
   const bulleted = WEEKLY_TEMPLATES.includes(slide.template) || slide.template === "text" || slide.template === "appendix";
   bullet.hidden = !bulleted;
-  bullet.disabled = ["this-week", "overview"].includes(slide.template) && !(slide.elements || []).some(e => e.id.startsWith("body."));
-  bullet.title = bullet.disabled ? "This slide is drawn from the deck's sections: add a section or a point" : "Add a bullet at the current step";
+  bullet.disabled = false;
+  bullet.title = drawnFromSections(slide) ? "Add a point below the selected line (this slide is drawn from the deck's sections; Tab / Shift-Tab: point or section)"
+    : "Add a bullet at the current step (Tab / Shift-Tab: sub-bullet or not)";
   if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
   $("notes").dataset.expect = slide.notes || "";
   const src = slide.sources || [];
@@ -491,6 +492,7 @@ function startEdit(eid) {
   txt.onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finishEdit(true); }
     else if (e.key === "Escape") { e.preventDefault(); finishEdit(false); }
+    else if (e.key === "Tab" && el.bullet && weekly()) { e.preventDefault(); finishEdit(true).then(() => shiftLevel(eid, e.shiftKey, true)); }
     else if (e.key === "Tab") { e.preventDefault(); finishEdit(true).then(() => cycle(e.shiftKey ? -1 : 1)); }
     e.stopPropagation();
   };
@@ -672,6 +674,7 @@ async function action(act) {
   else if (!slide) return;
   else if (act === "insert-text") { const r = await op({ op: "add_element", slide: slide.id, element: { type: "text", text: "Text", box: [360, 240, 240, 48], style: { size: 22 } } }); if (r.ok) { S.pendingEdit = r.summary.match(/text (\S+) added/)?.[1]; } }
   else if (act === "insert-bullet") {
+    if (drawnFromSections(slide)) return addPoint(slide);
     const r = await op({ op: "add_line", slide: slide.id, text: "…", step: S.step > 1 ? S.step : undefined }, { toastText: false });
     const m = r.ok && r.summary.match(/bullet (body\.\d+) added/); if (m) { S.sel = m[1]; S.pendingEdit = m[1]; }
   }
@@ -685,6 +688,39 @@ async function action(act) {
   else if (act === "duplicate") await op({ op: "duplicate_slide", slide: slide.id });
   else if (act === "hide") await op({ op: "set_hidden", slide: slide.id, hidden: !slide.hidden });
   else if (act === "delete-slide") { if (confirm(`Delete slide ${slide.number ?? ""} (${slide.id})? Undo brings it back.`)) await op({ op: "remove_slide", slide: slide.id }); }
+}
+// This week and Overview without bullets of their own are drawn from the deck's sections: + bullet adds a point there
+function drawnFromSections(slide) {
+  return weekly() && ["this-week", "overview"].includes(slide.template) && !(slide.elements || []).some(e => e.id.startsWith("body."));
+}
+async function addPoint(slide) {
+  const real = (S.deck.sections || []).filter(x => !x.example);
+  let sec = null, after = null;
+  const item = S.sel && S.sel.match(/^items\.([^.]+)(?:\.(.+))?$/), sentence = S.sel && S.sel.match(/^points\.(.+)$/);
+  if (slide.template === "overview") { sec = real.find(x => x.id === slide.section); after = sentence ? sentence[1] : null; }
+  else if (item) { sec = real.find(x => x.id === item[1]); after = item[2] || null; }
+  sec = sec || real[real.length - 1];
+  if (!sec) {                                              // no section yet: the bullet is one
+    const r = await op({ op: "add_section", title: "…" }, { toastText: false });
+    const m = r.ok && r.summary.match(/section (\S+) added/); if (m && slide.template === "this-week") { S.sel = `items.${m[1]}`; S.pendingEdit = S.sel; }
+    return;
+  }
+  const r = await op({ op: "add_point", section: sec.id, label: "…", ...(after ? { after } : {}) }, { toastText: false });
+  const m = r.ok && r.summary.match(/point (\S+) added to section (\S+)/);
+  if (m) { S.sel = slide.template === "overview" ? `points.${m[1]}` : `items.${m[2]}.${m[1]}`; S.pendingEdit = S.sel; }
+}
+// Tab / Shift-Tab: a bullet one level in or out (weekly decks); on This week that turns a point into a section and back
+async function shiftLevel(eid, out, reopen = false) {
+  const slide = current(); if (!slide) return false;
+  const el = elementMap(slide)[eid]; if (!el || !el.bullet || !weekly()) return false;
+  if (slide.template === "overview" && eid.startsWith("points.")) { toast("Overview lines have one level: each is a point's sentence", "info"); return true; }
+  const level = Math.max(1, Math.min(2, (el.level || 1) + (out ? -1 : 1)));
+  if (level === (el.level || 1)) { if (reopen) startEdit(eid); return true; }
+  const r = await op({ op: "set_level", at: `${slide.id}/${eid}`, level }, { toastText: false });
+  const m = r.ok && r.summary.match(/=> (\S+)$/);
+  if (m) { S.sel = m[1]; if (reopen) S.pendingEdit = m[1]; }
+  else if (reopen && !r.ok) startEdit(eid);
+  return true;
 }
 function gotoSlide(dir, lastStep = false) {
   const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
@@ -804,7 +840,7 @@ document.addEventListener("keydown", async (e) => {
   const slide = current(), el = selected();
   if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: templates()[+e.code.slice(5) - 1] }); }
   switch (e.key) {
-    case "Tab": e.preventDefault(); return toggleView();
+    case "Tab": e.preventDefault(); if (el && el.bullet && weekly()) return shiftLevel(el.id, e.shiftKey); return toggleView();
     case "Escape": $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
     case "Enter": if (el && el.kind === "text") { e.preventDefault(); startEdit(el.id); } return;
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");

@@ -276,6 +276,8 @@ class Target:
 
     def remove(self) -> str:
         eid, slide = self.eid, self.slide
+        if slide.get("template") == "this-week" and (m := ITEM.fullmatch(eid)):
+            return _remove_item(self.deck, m.group(1), m.group(2))
         if self.deck_text() is not None:
             raise OpError(f"{self.sid}/{eid} is the deck's text (its sections): edit it here, or change the sections "
                           "with set_sections or remove_section")
@@ -1083,7 +1085,7 @@ def op_add_point(deck, op):
     node = _new_slide(deck, {"template": "point", "section": sid, "point": pid, **extra}, f"{sid}-{pid}")
     rows = _slide_rows(deck)
     mine = [k for k, r in enumerate(rows) if str(r.get("section")) == sid]
-    wanted = {str(after)} if after is not None else set(ids)
+    wanted = set(ids[: ids.index(str(after)) + 1]) if after is not None else set(ids)   # `after` and the points before it
     previous = [k for k in mine if str(rows[k].get("point")) in wanted]
     overviews = [k for k in mine if rows[k].get("template") == "overview"]
     summaries = [k for k in mine if rows[k].get("template") == "summary"]
@@ -1129,6 +1131,177 @@ def op_add_line(deck, op):
     return f"{_page(deck, sid)}: bullet body.{k} added ({_short(text, 40)})"
 
 
+ITEM = re.compile(r"items\.([^.]+)(?:\.(.+))?")
+OWN_CONTENT = ("body", "figure", "figures", "extras", "notes", "asides", "takeaway")
+
+
+def _content_free(slide) -> bool:
+    """A weekly slide with nothing of its own (no bullets, figures, extras or notes): what add_point's point slide and
+    add_section's overview and summary start as, so going and coming with their point or section loses nothing."""
+    return not (isinstance(slide, dict) and any(slide.get(k) for k in OWN_CONTENT))
+
+
+def _drop(seq: CommentedSeq, node) -> None:
+    """Remove ``node`` itself (two slides can be equal mappings)."""
+    del seq[next(k for k, x in enumerate(seq) if x is node)]
+
+
+def _slides_of(deck: Deck, section: str, point: str | None = None, templates=None) -> list:
+    return [s for s in slides_list(deck) if isinstance(s, dict) and str(s.get("section")) == section
+            and (point is None or str(s.get("point")) == point) and (templates is None or s.get("template") in templates)]
+
+
+def _refuse_content(slides: list, what: str) -> None:
+    full = [str(s.get("id")) for s in slides if not _content_free(s)]
+    if full:
+        raise OpError(f"{what} has slides with content ({', '.join(full)}): move or remove them first")
+
+
+def _point_to_section(deck: Deck, sec: str, pt: str) -> str:
+    """Point ``pt`` of section ``sec`` becomes a section after ``sec``; the points below it go with it."""
+    seq = _sections_seq(deck)
+    section = _section_node(deck, sec)
+    points = section.get("points") if isinstance(section.get("points"), list) else CommentedSeq()
+    ids = [str(p.get("id")) for p in points if isinstance(p, dict)]
+    if pt not in ids:
+        raise OpError(f"section {sec} has no point {pt!r}")
+    k = ids.index(pt)
+    point = points[k]
+    label, text = _clean(point.get("label", "")), _clean(point.get("text", ""))
+    if text and text != label:
+        raise OpError(f"point {pt} has an Overview sentence ({_short(text, 40)}), which a section has no place for: "
+                      "clear it first, or keep it a point")
+    own = _slides_of(deck, sec, pt)
+    _refuse_content(own, f"point {pt}")
+    moving = list(points[k + 1:])
+    moving_ids = {str(p.get("id")) for p in moving if isinstance(p, dict)}
+    new = unique_id({str(n.get("id")) for n in seq if isinstance(n, dict)}, pt)
+    del points[k:]
+    node = _cm({"id": new, "title": label or "New section"})
+    node["points"] = CommentedSeq(moving)
+    seq.insert(next(i for i, x in enumerate(seq) if x is section) + 1, node)
+    slides = slides_list(deck)
+    for s in own:
+        _drop(slides, s)
+    carried = [s for s in slides if isinstance(s, dict) and str(s.get("section")) == sec and str(s.get("point")) in moving_ids]
+    for s in carried:
+        _drop(slides, s)
+        s["section"] = new
+    rows = _slide_rows(deck)
+    anchor = max((i for i, r in enumerate(rows) if str(r.get("section")) == sec), default=None)
+    if anchor is None:
+        anchor = _after_sections_before(deck, new)
+    overview = _new_slide(deck, {"template": "overview", "section": new}, f"{new}-overview")
+    summary = _new_slide(deck, {"template": "summary", "section": new}, f"{new}-summary")
+    for j, s in enumerate([overview, *carried, summary]):
+        slides.insert(anchor + 1 + j, s)
+    moved = f", {len(moving)} point(s) below it with it" if moving else ""
+    return f"point {pt} -> section {new} (with {overview['id']} and {summary['id']}{moved}) => items.{new}"
+
+
+def _section_to_point(deck: Deck, sec: str) -> str:
+    """Section ``sec`` becomes the last point of the section before it; its points follow it there."""
+    seq = _sections_seq(deck)
+    section = _section_node(deck, sec)
+    i = next(k for k, x in enumerate(seq) if x is section)
+    if i == 0 or not isinstance(seq[i - 1], dict) or seq[i - 1].get("example"):
+        raise OpError(f"section {sec} is the first one: there is no section before it to join")
+    before = seq[i - 1]
+    prev = str(before.get("id"))
+    own = _slides_of(deck, sec, templates=("overview", "summary"))
+    _refuse_content(own, f"section {sec}")
+    taken = {str(p.get("id")) for s in seq if isinstance(s, dict) for p in (s.get("points") or []) if isinstance(p, dict)}
+    pid = unique_id(taken, sec)
+    if not isinstance(before.get("points"), list):
+        before["points"] = CommentedSeq()
+    before["points"].append(_point_node({"id": pid, "label": _clean(section.get("title", "")) or "New point"}))
+    for p in section.get("points") or []:
+        before["points"].append(p)
+    del seq[i]
+    slides = slides_list(deck)
+    for s in own:
+        _drop(slides, s)
+    carried = _slides_of(deck, sec)
+    for s in carried:
+        _drop(slides, s)
+        s["section"] = prev
+    rows = _slide_rows(deck)
+    mine = [k for k, r in enumerate(rows) if str(r.get("section")) == prev]
+    summaries = [k for k in mine if rows[k].get("template") == "summary"]
+    pos = min(summaries) if summaries else (max(mine) + 1 if mine else _after_sections_before(deck, prev) + 1)
+    node = _new_slide(deck, {"template": "point", "section": prev, "point": pid}, f"{prev}-{pid}")
+    for j, s in enumerate([node, *carried]):
+        slides.insert(pos + j, s)
+    moved = f", its {len(carried)} slide(s) with it" if carried else ""
+    return f"section {sec} -> point {pid} of {prev} (with {node['id']}{moved}) => items.{prev}.{pid}"
+
+
+def _remove_item(deck: Deck, sec: str, pt: str | None) -> str:
+    """Delete on a This week line: a point (or a section without points) and its slides, when they hold nothing."""
+    section = _section_node(deck, sec)
+    if pt is None:
+        if section.get("points"):
+            raise OpError(f"section {sec} still has points: remove them first, or use remove_section")
+        own = _slides_of(deck, sec)
+        _refuse_content(own, f"section {sec}")
+        slides = slides_list(deck)
+        if len(own) == len(slides):
+            raise OpError("that would remove every slide of the deck")
+        for s in own:
+            _drop(slides, s)
+        _drop(_sections_seq(deck), section)
+        return f"section {sec} removed" + (f" with {len(own)} empty slide(s)" if own else "")
+    points = section.get("points") or []
+    hit = [p for p in points if isinstance(p, dict) and str(p.get("id")) == pt]
+    if not hit:
+        raise OpError(f"section {sec} has no point {pt!r}")
+    own = _slides_of(deck, sec, pt)
+    _refuse_content(own, f"point {pt}")
+    slides = slides_list(deck)
+    for s in own:
+        _drop(slides, s)
+    _drop(points, hit[0])
+    return f"point {pt} removed" + (f" with {len(own)} empty slide(s)" if own else "")
+
+
+def op_set_level(deck, op):
+    """A bullet one level in or out (weekly decks; Tab and Shift-Tab in the editor): {at, level: 1 | 2, expect?}.
+    A body line gets ``level: 2`` (a sub-bullet) or loses it.  On This week the bullets are the deck's sections: a
+    point taken out to level 1 becomes a section after its own (the points below it go with it); a section taken in
+    to level 2 becomes the last point of the section before it (its points follow).  Their empty point, overview and
+    summary slides go and come with them; slides with content refuse.  The summary ends ``=> <new element id>``."""
+    t = Target(deck, str(op.get("at", "")))
+    if deck.doc.get("kind") != "weekly":
+        raise OpError("bullet levels are for weekly decks")
+    try:
+        level = int(op.get("level"))
+    except (TypeError, ValueError):
+        raise OpError("level must be 1 or 2") from None
+    if level not in (1, 2):
+        raise OpError("level must be 1 or 2 (a bullet or a sub-bullet)")
+    if op.get("expect") is not None:
+        _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
+    m = ITEM.fullmatch(t.eid)
+    if t.slide.get("template") == "this-week" and m:
+        sec, pt = m.group(1), m.group(2)
+        if (pt is None) == (level == 1):
+            return f"{_page(deck, t.sid)}: {t.eid} is at level {level} already => {t.eid}"
+        return f"{_page(deck, t.sid)}: " + (_point_to_section(deck, sec, pt) if level == 1 else _section_to_point(deck, sec))
+    k = t.indexed("body")
+    if k is None or t.deck_text() is not None:
+        raise OpError(f"{t.sid}/{t.eid} is not a bullet of its own (bullets drawn from the sections move on This week)")
+    lines = _lines_list(t.slide, "body")
+    if k >= len(lines):
+        raise OpError(f"{t.sid} has no {t.eid}")
+    if level == 2:
+        t.step_holder()["level"] = 2
+    elif isinstance(lines[k], dict):
+        lines[k].pop("level", None)
+        if list(lines[k].keys()) == ["text"]:
+            lines[k] = str(lines[k]["text"])
+    return f"{_page(deck, t.sid)}: {t.eid} at level {level} => {t.eid}"
+
+
 OPS = {
     "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
@@ -1139,5 +1312,5 @@ OPS = {
     "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
     "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
-    "add_point": op_add_point, "add_line": op_add_line,
+    "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level,
 }
