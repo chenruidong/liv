@@ -77,6 +77,15 @@ font too small, built for the author's own iteration rather than for an audience
     in the chat (`livedeck py`, logged in `analysis/`), and the weekly archive (each deck is self-contained;
     next week's `livedeck add` of a cached figure copies its folder). The analysis repository and its outputs are
     only read.
+19. **This week and the slide order move together** *(2026-10-13)*. The user: a slide moved into another section
+    should take its bullet along, and moving a bullet should move its slides. A point and its slides are one group
+    that keeps its identity: a point slide moved into another section's slides, or past another point, moves its
+    point there (into the section of the slides around it, after the point whose slides come before it), and its
+    other slides gather around it in their order; moved back, the file is what it was. A slide dropped between two
+    sections (after a summary, before an overview) changes nothing, because either section could be meant. A slide
+    never joins the point it lands among (its subtitle would change, and a drop after a point's last slide could
+    mean either). Overview and summary slides move alone. The other way, `move_point` and `move_section`
+    (Option-arrows or a drag on This week and Overview) put the slides where `add_point` would.
 
 ## Spec: `deck.yaml`
 

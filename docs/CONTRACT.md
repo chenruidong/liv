@@ -87,7 +87,7 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | add_slide | after?, slide? | inserts a slide mapping after `after` (end when null); default `{template: figure, title: "Claim…", takeaway: "So what…"}`; id made unique |
 | duplicate_slide | slide, id? | copy after the original |
 | remove_slide | slide | removes it (refused for the last slide) |
-| move_slide | slide, to | reorders (`to` = target index) |
+| move_slide | slide, to | reorders (`to` = target index); on a weekly deck a point slide takes its point to where it now is: into the section of the slides around it (the slide before it, unless that is a summary; else the slide after it, unless that is an overview; between two sections nothing changes) and after the point whose slides come before it there; when the point moves, its other slides gather around this one in their order, and the summary adds `; point <p> -> section <s>, after <q> \| first` |
 | insert_section_slide | after?, focus | adds `{template: agenda, focus}` |
 | demote_to_notes | at, expect? | appends the text to `notes` (as "- text"), then `remove_element` |
 | promote_to_takeaway | at, expect? | sets `takeaway` to the text, then `remove_element` |
@@ -99,6 +99,8 @@ written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: ti
 | remove_section | section, slides? | removes the section and (unless `slides: false`) every slide with that `section` |
 | add_point | section, label, text?, id?, after?, slide? | adds a point to a section and a point slide (`slide`: more keys for it; `false`: none) after the slides of the point `after` (or of the nearest point before it that has slides), else the section's last point slide, its overview, or before its summary |
 | set_level | at, level, expect? | weekly decks, Tab / Shift-Tab in the editor: a body line to `level` 2 (a sub-bullet) or 1; on This week (`items.*`) a point to level 1 becomes a section after its own (the points below it go with it) and a section to level 2 becomes the last point of the section before it (its points follow); their empty point, overview and summary slides go and come with them, slides with content (or a point's Overview sentence) refuse; the summary ends `=> <new element id>` |
+| move_point | point, section?, after? | weekly decks, Option-Up / Option-Down or a drag on This week and Overview: the point into `section` (default its own) after its point `after` (none: first); its slides move with it, in their order, to where add_point would put them, and take the section; the summary ends `=> items.<section>.<point>` |
+| move_section | section, after? | weekly decks: the section after section `after` (none: first); its slides move as a block after the slides of the sections now before it (else before those after it, else after This week); the summary ends `=> items.<section>` |
 
 On a weekly slide `set_text` on a derived text (`title`, a point slide's `subtitle`, `items.*`, `points.*`) writes
 the deck's `sections` (model.weekly_text_path), so every slide showing it changes; `remove_element` refuses those, except on
@@ -134,7 +136,10 @@ Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they r
   is padded so that it centres on the anchor and stays inside its box.
 - The watcher watches each figure's folder; for a figure cache folder (§8) only its image, `figure.yaml` and
   `settings.json`, never its `data/`.
-- Requests must come from localhost; POSTs carry the header `X-Livedeck: 1`.
+- The server listens on 127.0.0.1. A request is local (`Host` a loopback name, no `Tailscale-User-Login` header) or
+  comes through `tailscale serve` (`tailscale serve --bg --https=8781 http://127.0.0.1:8781`): `Host` this node's
+  MagicDNS name and `Tailscale-User-Login` its owner, both read from `tailscale status --json` (`httpbase.Tailnet`).
+  Anything else gets 403. POSTs carry the header `X-Livedeck: 1`.
 
 ## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)
 

@@ -1,9 +1,21 @@
 """A small localhost HTTP server: static files, JSON GET/POST routes, and a long-poll revision counter so the
-browser redraws the instant something changed (no WebSocket, no dependency)."""
+browser redraws the instant something changed (no WebSocket, no dependency).
+
+It listens on 127.0.0.1 only.  Two kinds of request are served:
+
+* **local**: a browser on this Mac; ``Host`` is a loopback name and no Tailscale identity header is present;
+* **tailnet**: another device reaching this Mac through ``tailscale serve`` (``https://<node>.ts.net:8781/`` ->
+  ``http://127.0.0.1:8781``).  ``Host`` is this node's MagicDNS name and Tailscale adds ``Tailscale-User-Login``,
+  which must be this node's owner (the apps-dashboard's check).
+
+Anything else (a foreign ``Host`` from DNS rebinding, another tailnet user) gets 403."""
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -11,7 +23,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("application/javascript", ".js")
@@ -48,6 +60,56 @@ class Revision:
             return self.rev
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+TAILSCALE = ("/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+
+
+class Tailnet:
+    """This node's MagicDNS name and owner login, from ``tailscale status --json``: read on the first request that
+    is not local, and again every 30 s until found (``owner`` and ``names`` given fix them, as in the tests)."""
+
+    def __init__(self, owner: str | None = None, names=()):
+        self._fixed = owner is not None
+        self._owner = owner
+        self._names = {n.lower().rstrip(".") for n in names if n}
+        self._checked: float | None = None
+        self._lock = threading.Lock()
+
+    def _read(self) -> tuple[str | None, str | None]:
+        exe = next((c for c in TAILSCALE if os.access(c, os.X_OK)), None)
+        if exe is None:
+            return None, None
+        try:
+            out = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=5).stdout
+            data = json.loads(out)
+            me = data["Self"]
+            dns = (me.get("DNSName") or "").rstrip(".").lower() or None
+            return dns, data.get("User", {}).get(str(me.get("UserID")), {}).get("LoginName")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            return None, None
+
+    def _refresh(self) -> None:
+        with self._lock:
+            if self._fixed or (self._owner and self._names):
+                return
+            if self._checked is not None and time.monotonic() - self._checked < 30:
+                return
+            self._checked = time.monotonic()
+            dns, login = self._read()
+            if dns and login:
+                self._names.add(dns)
+                self._owner = login
+            else:
+                sys.stderr.write("tailnet: `tailscale status --json` gave no node name and owner; tailnet requests are refused\n")
+
+    def allows(self, host: str, login: str | None) -> bool:
+        """A request through ``tailscale serve``: ``Host`` this node's name and the login its owner's."""
+        self._refresh()
+        if host not in LOOPBACK and host not in self._names:
+            return False
+        return bool(self._owner) and login is not None and hmac.compare_digest(login.encode(), self._owner.encode())
+
+
 class App:
     """Routes: ``get[path] = fn(query) -> obj``; ``post[path] = fn(body) -> obj``; static roots served by prefix."""
 
@@ -58,6 +120,7 @@ class App:
         self.raw: dict[str, Callable[[str, dict], tuple[int, bytes, str, dict]]] = {}   # prefix -> fn(rest, query)
         self.stream: dict[str, Callable] = {}         # exact path -> fn(handler, query): writes the response itself
         self.header = "X-Livedeck"
+        self.tailnet = Tailnet()
 
 
 def make_handler(app: App):
@@ -70,7 +133,12 @@ def make_handler(app: App):
                 sys.stderr.write(f"{self.command} {self.path}: {args[1]}\n")
 
         def _host_ok(self) -> bool:
-            return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost", "[::1]")
+            """A local request, or this tailnet node's owner through ``tailscale serve`` (module docstring)."""
+            host = (urlsplit("//" + self.headers.get("Host", "")).hostname or "").lower()
+            login = self.headers.get("Tailscale-User-Login")
+            if host in LOOPBACK and login is None:
+                return True
+            return app.tailnet.allows(host, login)
 
         def _send(self, status: int, body: bytes, ctype: str, cache: str = "no-store", extra: dict | None = None):
             self.send_response(status)

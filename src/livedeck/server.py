@@ -530,7 +530,8 @@ class Background:
 
     def __init__(self, deck_dir: Path, port: int = 8900):
         self.session = Session(deck_dir)
-        self.server = serve(build_app(self.session), port)
+        self.app = build_app(self.session)
+        self.server = serve(self.app, port)
         self.session.port = self.server.server_port
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
