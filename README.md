@@ -61,7 +61,8 @@ The server listens on 127.0.0.1 only. To open the editor from your other devices
 `tailscale serve --bg --https=8781 http://127.0.0.1:8781` gives `https://<this-mac>.<tailnet>.ts.net:8781/`, open to
 this Mac's tailnet owner only (other tailnet users get 403); `tailscale serve --https=8781 off` takes it down. 8781 is
 the editor's default port (and the one `new --weekly` writes into `.claude/launch.json`), so the address shows
-whichever deck is served there; a deck moved on to 8782 is not on it.
+whichever deck is served there; a deck moved on to 8782 is not on it. On a Mac whose apps dashboard keeps usage logs,
+the editor on 8781 logs which kind of request came from which device (never what was asked for or sent).
 
 ## The editor in one screen
 

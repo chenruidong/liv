@@ -192,3 +192,51 @@ def test_find_running_asks_the_ports_launch_json_names_first(deck_dir: Path):
         assert server.editor_ports(deck_dir)[0] == port
         assert server.find_running(deck_dir) == bg.base
         assert server.health(port)["dir"] == str(deck_dir.resolve())
+
+
+# -------------------------------------------------------------------------------------------- access log ---
+def test_the_access_log_is_attached_on_8781_only(deck_dir: Path, tmp_path_factory, monkeypatch):
+    """run() attaches the tailnet access log (accesslog.py, apps-dashboard's) only to an editor bound on 8781, the port
+    the tailnet reaches; a line names the route class, never the path; requests work as before.  The log folder is a
+    temporary one: no test writes ~/Library/Logs/tailnet-access."""
+    import time
+    import types
+    import urllib.error
+    import urllib.request
+
+    from livedeck import server
+    from livedeck.httpbase import App, make_handler
+    logs = tmp_path_factory.mktemp("tailnet-access")
+    monkeypatch.setenv("TAILNET_ACCESS_LOG_DIR", str(logs))
+    monkeypatch.delenv("TAILNET_ACCESS_LOG", raising=False)
+    published = types.SimpleNamespace(server_port=8781, RequestHandlerClass=make_handler(App()))
+    assert server.log_access(published)
+    log = published.RequestHandlerClass._access_log
+    assert (log.app_id, log.root) == ("livedeck", logs)
+    with server.Background(deck_dir, port=8930) as bg:
+        assert not server.log_access(bg.server)                          # any other port: no log
+        assert getattr(bg.server.RequestHandlerClass, "_access_log", None) is None
+        monkeypatch.setattr(server, "DEFAULT_PORT", bg.server.server_port)   # this editor stands in for 8781
+        assert server.log_access(bg.server)
+
+        def call(path, body=None):
+            data = None if body is None else json.dumps(body).encode()
+            req = urllib.request.Request(bg.base + path, data=data, headers={"X-Livedeck": "1"} if data else {})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as error:
+                return error.code, b""
+
+        status, body = call("/api/health?token=secret")
+        assert status == 200 and json.loads(body)["dir"] == str(deck_dir.resolve())
+        assert call("/present")[0] == 200 and call("/no-such-page")[0] == 404
+        assert call("/api/state", {"slide": "f", "step": 1})[0] == 200
+        stats, deadline = bg.server.RequestHandlerClass._access_log.stats, time.monotonic() + 5
+        while stats()["written"] < 4 and time.monotonic() < deadline:   # each line is written after its response
+            time.sleep(0.05)
+    text = "".join(f.read_text() for f in (logs / "livedeck").glob("*.jsonl"))
+    events = [json.loads(line) for line in text.splitlines()]
+    assert sorted((e["method"], e["route"], e["status"]) for e in events) == [
+        ("GET", "health", 200), ("GET", "other", 404), ("GET", "page.present", 200), ("POST", "api.state", 200)]
+    assert "secret" not in text and "/present" not in text and "no-such-page" not in text

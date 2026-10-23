@@ -163,6 +163,10 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
   URL` when an editor of the same deck answers on another port. `server.find_running` (the CLI using
   a running editor instead of a background one) asks `/api/health` on `editor_ports(deck)`: the ports the deck's
   `.claude/launch.json` names, 8781..8800, then 8765..8780 (the earlier defaults).
+- Access log: an editor `serve` bound on 8781 (`server.log_access`) appends one JSON line per request to
+  `~/Library/Logs/tailnet-access/livedeck/` (`accesslog.py`, a verbatim copy of apps-dashboard's): the route class
+  from `server.ROUTES`, never the path, query or body, with the Tailscale login and device address; only when that
+  folder exists (apps-dashboard makes it). An editor on another port and `Background` log nothing.
 
 ## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)
 

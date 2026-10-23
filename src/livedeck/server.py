@@ -6,6 +6,12 @@ Browser -> file: every edit is one op (ops.py) applied to the ruamel document an
 journalled and the new resolved deck is pushed to every open page over server-sent events.  File -> browser: a
 watcher polls deck.yaml, theme.yaml and the figure folders every 0.3 s, so an edit by Claude Code or any editor
 shows up within a second (a YAML error becomes a banner while the last good deck stays on screen).
+
+Access log: ``run()`` attaches ``accesslog.py``, a copy of apps-dashboard's module (keep it verbatim; the dashboard
+flags an old copy).  One line per request under ``~/Library/Logs/tailnet-access/livedeck/`` with the route class from
+``ROUTES`` (never the path or query), the Tailscale login and device address; only on a Mac whose apps-dashboard has
+made that directory, and only when the editor bound ``DEFAULT_PORT`` (8781, the port published on the tailnet): an
+editor moved on to another port, ``Background`` and the tests log nothing.
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ from pathlib import Path
 
 from . import export as export_mod
 from . import ops as ops_mod
+from .accesslog import AccessLog, attach
 from .httpbase import DEFAULT_PORT, PORT_TRIES, App, HttpError, Revision, serve
 from .model import Deck, DeckChanged, DeckError, deck_lock
 from .watch import Watcher
@@ -32,6 +39,17 @@ WEB = Path(__file__).resolve().parent / "web"
 STATE_DIR = ".livedeck"
 EARLIER_PORTS = range(8765, DEFAULT_PORT)
 """Where editors ran before 8781 was the default (8765 for ``serve``, 8780 in the weekly decks' launch.json)."""
+ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"), ("/print*", "page.print"),
+          ("/snapshot*", "page.print"), ("/handout*", "page.handout"), ("/web", "static"), ("/web/*", "static"),
+          ("/files/*", "files"), ("/events", "events"), ("/api/health", "health"), ("/api/deck", "api.deck"),
+          ("/api/state", "api.state"), ("/api/layout", "api.layout"), ("/api/op", "api.op"), ("/api/ops", "api.op"),
+          ("/api/undo", "api.undo"), ("/api/redo", "api.undo"), ("/api/save", "api.save"),
+          ("/api/export", "api.export"), ("/api/reload", "api.reload"), ("/api/files", "api.files"),
+          ("/api/upload", "api.upload"), ("/api/figure/set", "api.figure.redraw"),
+          ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"), ("/api/*", "api")]
+"""Route classes of the access log (exact paths, or prefixes ending in *; first match wins), never the path itself:
+``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` and ``api.layout`` the
+editor's own posts after a move or a render, ``health`` other livedeck commands asking which deck runs here."""
 
 
 def _now() -> str:
@@ -551,6 +569,15 @@ def bind_editor(session: Session, port: int = DEFAULT_PORT):
     return server, notes
 
 
+def log_access(server) -> bool:
+    """Attach the access log (module docstring) to a bound editor when it listens on ``DEFAULT_PORT``, the port the
+    tailnet reaches; True when it did."""
+    if server.server_port != DEFAULT_PORT:
+        return False
+    attach(server.RequestHandlerClass, AccessLog("livedeck", routes=ROUTES))
+    return True
+
+
 def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False) -> None:
     session = Session(deck_dir)
     server, notes = bind_editor(session, port)
@@ -560,6 +587,7 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
         if open_browser:
             webbrowser.open(f"http://127.0.0.1:{port}/" + ("present" if present else ""))
         return
+    log_access(server)                                  # the published editor only: one on another port logs nothing
     url = f"http://127.0.0.1:{server.server_port}/"
     threading.Thread(target=session.watcher.run, daemon=True).start()
     n = len(session.deck.plain().get("slides") or []) if session.deck else 0
