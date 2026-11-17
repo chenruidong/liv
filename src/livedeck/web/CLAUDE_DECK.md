@@ -45,7 +45,8 @@ names (the note under `fig` in Commands).
 
 ## Linking a picture to its code (only when the user asks)
 
-A deck made by `livedeck import` from a .pptx shows every plot as a picture in the figure cache. Its folder
+A deck made by `livedeck import` from a .pptx shows every plot as a picture in the figure cache (icons, rules and
+images repeated on a slide stay plain image extras, `figures/<name>.png`, with no folder). A figure's folder
 `figures/<id>/` holds:
 
 - `original.png` and `figure.png`: the picture;
@@ -89,7 +90,7 @@ slides:
     takeaway: {text: So what?, kind: question, step: 2}    # or a plain string (kind claim)
     cite: Author, 2026
     boxes: {f1: [48, 116, 500, 312]}        # pinned [x, y, w, h] pt on a 960 x 540 page; omit = template layout
-    styles: {title: {size: 40}}             # per-element style: size weight italic color align family
+    styles: {title: {size: 40}}             # per-element style: size weight italic color align family leading
     extras:                                 # free elements, always with a box
       - {id: note, type: text, text: ..., box: [600, 240, 220, 40], style: {size: 22, italic: true}, step: 2}
       - {id: arr, type: arrow, from: [300, 380], to: [420, 300]}

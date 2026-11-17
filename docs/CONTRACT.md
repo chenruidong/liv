@@ -261,13 +261,18 @@ declaration, in any encoding, before anything is expanded). A damaged or encrypt
 import refuses a `DIR` that holds a deck.yaml already, and a failed import takes back what it wrote.
 - **What it writes:** `deck.yaml` (`meta: {title, imported_from, imported}`; `agenda` from the sections, each slide
   `section` and `hidden`), the figure cache folders and plain files under `figures/`, and the guides as `new` does.
-- **Templates:** `title` (the first slide with a title, no picture or table and no other text of more than two
-  paragraphs, or a `ctrTitle` with a `subTitle` and at most one picture, as `hero`). `figure` (a title, one to three
+- **Templates:** `title` (the first slide with a title, no table, no other text of more than two paragraphs and no
+  picture but at most one small one, which stays an image extra at its box; or a `ctrTitle` with a `subTitle` and at
+  most one picture, a picture that is not small as `hero`; a title of three or more lines gets `boxes.title` taller
+  and `boxes.subtitle` under it). `figure` (a title, one to three
   pictures that share at least half their height and do not overlap, at most one other text of at most two
   paragraphs as the `takeaway`). `text` (a title and one other text: one body line per paragraph, `{text, level: n +
   1}` for `lvl` n > 0). `free` for the rest: figures with `boxes`, texts as text extras with `style: {size, weight?,
-  italic?, align?}`, a table as one text extra per cell (`table<k>-r<i>c<j>`), and a picture under 12 pt across or
-  marked decorative as an image extra (a plain file `figures/<name>`).
+  italic?, align?, leading?}`, a table as one text extra per cell (`table<k>-r<i>c<j>`), and a picture that is under
+  12 pt across (a rule, a connector), under 100 pt on both sides (an icon), marked decorative, or an image the slide
+  shows more than once (the same bytes under any part name) as an image extra (a plain file `figures/<name>`). A title
+  of 40 pt or more whose box runs below the title band (a statement) keeps its box and type as `boxes.title` and
+  `styles.title: {size, leading?, weight, align}`.
 - **Every slide:** a one-paragraph text starting `Source:` (also `Sources:`, `Credit:`, `Image credit:`) becomes `cite`.
   The layout's slide number, date and footer placeholders, and a text that is only the slide's number near the
   bottom, are dropped.
@@ -275,17 +280,20 @@ import refuses a `DIR` that holds a deck.yaml already, and a failed import takes
   centred. A text's box starts inside its shape's left, top and right insets and keeps the shape's height (livedeck
   sets lines a little taller than PowerPoint and Google Slides). A size comes from the largest run, else the
   placeholder chain (slide, layout, master, `txStyles`, `defaultTextStyle`); a text of mixed sizes takes the largest.
-  `normAutofit` is ignored.
+  `normAutofit` is ignored. A paragraph's `a:lnSpc` becomes `leading` in the text's style (the largest paragraph's):
+  `spcPts` divided by the paragraph's size, `spcPct` as a percentage of 1.2 sizes, kept between 1 and 3.
 - **Pictures:** one cache folder per media part (§8), whatever the number of slides that show it. The cache id is the
   part's file stem (`image3`), and the figure's id on each slide is that id. `srcRect` becomes `crop`. TIFF and BMP
   become PNG; EMF, WMF and damaged images are not imported, and the report names them.
 - **Report:** `import_file` returns `{path, kind: "pptx" | "slides.py", slides, hidden, sections, page, scale, counts:
-  {<template>: n, figures, tables, decorations, levels, notes, mixed_sizes}, dropped: {what: n}, figures: [cache
+  {<template>: n, figures, tables, decorations, statements, levels, notes, mixed_sizes}, dropped: {what: n}, figures: [cache
   records], messages: [[slide id, text]], generator}`, which the CLI prints.
 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
-provider_error?}` (`provider` only when the figure has a provider, its cache's or the deck's, and it answered).
+provider_error?}` (`provider` only when the figure has a provider, its cache's or the deck's, and it answered). The text of
+`show` says what `sel` says for a figure whose cache `draw.py` is still the skeleton (a picture imported from a .pptx
+that nothing links to code): `redraw    not possible yet: <why>`, with no `entry` line and no redraw command.
 
 `sel [DIR] [--json] [--no-provider] [--hook]` (`selection.py`) says what the user has selected in the editor: the
 selection record of §3, read from a running editor of the deck (`GET /api/state`) or else from `.livedeck/state.json`,

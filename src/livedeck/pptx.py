@@ -8,21 +8,25 @@ presentation (slide size, order, hidden slides, sections, every shape with its b
 size, pictures with their media part, crop and alt text, tables, speaker notes); :func:`build` maps it onto the
 templates (docs/DESIGN.md decision 24):
 
-- a cover (the first slide, with a title and no picture or table) or a ``ctrTitle`` with a ``subTitle`` (and at most
-  one picture, the hero) -> ``title``: title, subtitle (the subTitle placeholder, else the largest other text), byline
-  (every other text, top to bottom);
+- a cover (the first slide, with a title, short texts, no table and no picture but at most one small one) or a
+  ``ctrTitle`` with a ``subTitle`` (and at most one picture) -> ``title``: title, subtitle (the subTitle placeholder,
+  else the largest other text), byline (every other text, top to bottom); a picture that is not small is the hero, a
+  small one stays a small image extra at its box;
 - a title, one to three pictures side by side (:func:`one_row`), at most one other text of at most two paragraphs (the
   caption, which becomes the takeaway) and a ``Source:`` line (which becomes the cite) -> ``figure``;
 - a title and one text (bullets; ``lvl`` becomes ``level: 2``...) -> ``text``;
-- anything else -> ``free``: the title in the title band, every other element at its box converted to pt (pictures as
-  pinned figures, texts as text extras with their size, tables as one text extra per cell, thin pictures such as
-  rules and connectors and those marked decorative as image extras), a ``Source:`` line as the cite.
+- anything else -> ``free``: the title in the title band (a statement, a title of 40 pt or more that does not fit
+  the band, keeps its own box and type: ``boxes.title``, ``styles.title``), every other element at its box converted to
+  pt (pictures as pinned figures, texts as text extras with their size and line spacing, tables as one text extra per
+  cell; thin and small pictures such as rules, connectors and icons, pictures marked decorative and a picture shown
+  more than once on the slide as image extras), a ``Source:`` line as the cite.
 
-Text is never shrunk (a recorded autofit is ignored) and never moved off the slide: notes hold the speaker notes,
+Text is never shrunk (a recorded autofit is ignored) and never moved off the slide; the source's line spacing (exact
+points, or a percentage of a single line) becomes the text's ``leading``: notes hold the speaker notes,
 word for word, and nothing else, so too many words or too small a size shows up as an ordinary lint finding in
 livedeck's renderer. Sizes are scaled with the page (``min(960 / width, 540 / height)``, the page centred).
 
-Every picture that is not decoration becomes a figure in the **figure cache** (``figures/<id>/``, cache.py,
+Every picture that is not decoration (not thin, not small, not marked decorative, not repeated on its slide) becomes a figure in the **figure cache** (``figures/<id>/``, cache.py,
 docs/CONTRACT.md §8): ``original.<ext>`` and ``figure.<ext>`` are the picture, ``figure.yaml`` records where it was
 found (``source: {presentation, part, sha256, ...}``, no ``path``: it has no file of its own, so it is never stale)
 and leaves ``code``, ``data`` and ``python`` empty, ``draw.py`` is the skeleton. Nothing looks for its code. A person
@@ -34,6 +38,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import io
+import math
 import os
 import posixpath
 import re
@@ -46,6 +51,9 @@ from pathlib import Path
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import LiteralScalarString
+
+from . import layout
+from .theme import DEFAULTS as THEME
 
 NS = {
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
@@ -66,6 +74,15 @@ MAX_MEDIA = 256 << 20
 """A picture larger than this is not imported."""
 THIN_PT = 12.0
 """A picture whose shorter side is under this (on the 960 pt page) is a rule, a connector or an arrow: decoration."""
+SMALL_PT = 100.0
+"""A picture whose longer side is under this (on the 960 pt page) is an icon or a glyph, not a figure: an image extra.
+A deck's own illustrations (a person, a robot, 110 x 90 pt) stay figures."""
+LINE_PCT = 1.2
+"""A single line is about this many font sizes tall: what a ``spcPct`` line spacing is a percentage of."""
+TITLE_BAND_BOTTOM = float(THEME["bands"]["title_bottom"])
+STATEMENT_PT = 40.0
+"""A title this large that does not fit livedeck's title band is a statement (a quote, a one-line slide): it keeps its
+own box and type on a free slide, instead of moving to the top of an empty page."""
 SOURCE_RE = re.compile(r"^\s*(sources?|(image |photo |figure )?credits?)\s*[:：]", re.I)
 """A one-paragraph text starting like this is the slide's source line: it becomes the cite."""
 SHOWN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
@@ -89,6 +106,7 @@ class Para:
     bold: bool = False
     italic: bool = False
     align: str | None = None           # left | center | right
+    leading: float | None = None       # the line spacing as a multiple of the font size (a:lnSpc), None: not set
 
 
 @dataclass
@@ -386,8 +404,28 @@ def _paras(body, chain_sizes: list[dict], notes: bool = False) -> list[Para]:
                     break
         algn = ppr.get("algn") if ppr is not None else None
         out.append(Para(text=text, level=level, size=size, bold=bool(bold) and all(bold), italic=bool(italic) and all(italic),
-                        align={"ctr": "center", "r": "right"}.get(algn or "", None)))
+                        align={"ctr": "center", "r": "right"}.get(algn or "", None), leading=_leading(ppr, size)))
     return out
+
+
+def _leading(ppr, size: float | None) -> float | None:
+    """A paragraph's line spacing (``a:lnSpc``) as a multiple of its font size: exact points are divided by the size
+    (``spcPts``), a percentage is a percentage of a single line (``spcPct``, :data:`LINE_PCT`).  None when the file
+    sets none; never under 1 (lines do not overlap) or over 3."""
+    node = ppr.find("a:lnSpc", NS) if ppr is not None else None
+    if node is None:
+        return None
+    try:
+        pts, pct = node.find("a:spcPts", NS), node.find("a:spcPct", NS)
+        if pts is not None:
+            value = int(pts.get("val")) / 100 / (size or 18.0)
+        elif pct is not None:
+            value = int(pct.get("val")) / 100000 * LINE_PCT
+        else:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return round(min(max(value, 1.0), 3.0), 2)
 
 
 def _inset(body) -> tuple:
@@ -714,7 +752,8 @@ def _reading_order(shapes: list[Shape]) -> list[Shape]:
 
 def _style(b: _Build, paras: list[Para]) -> CommentedMap:
     """An extra text's style: its size (the largest of its paragraphs, scaled with the page: nothing shrinks), and
-    bold, italic and alignment when every paragraph has them."""
+    bold, italic and alignment when every paragraph has them, and the line spacing of its largest paragraph (the box
+    was drawn for that spacing, not for livedeck's)."""
     sizes = [p.size for p in paras if p.size]
     style = CommentedMap()
     style["size"] = _r(max(sizes) * b.k) if sizes else _r(18 * b.k)
@@ -726,7 +765,27 @@ def _style(b: _Build, paras: list[Para]) -> CommentedMap:
         style["italic"] = True
     if paras and paras[0].align and all(p.align == paras[0].align for p in paras):
         style["align"] = paras[0].align
+    spaced = [p for p in paras if p.leading]
+    if spaced:
+        style["leading"] = max(spaced, key=lambda p: p.size or 0).leading
     style.fa.set_flow_style()
+    return style
+
+
+def _statement(b: _Build, title: Shape | None) -> bool:
+    """A title of :data:`STATEMENT_PT` or more whose box runs below livedeck's title band: the slide is the sentence."""
+    if title is None or title.box is None or not title.paras:
+        return False
+    size = max((p.size or 0) for p in title.paras) * b.k
+    return size >= STATEMENT_PT and b.oy + (title.box[1] + title.box[3]) * b.k > TITLE_BAND_BOTTOM
+
+
+def _title_style(b: _Build, paras: list[Para]) -> CommentedMap:
+    """A statement's title keeps its size, line spacing, weight and alignment (the title role is centred and bold; the
+    file's text is left-aligned and plain unless it says otherwise)."""
+    style = _style(b, paras)
+    style.setdefault("weight", "normal")
+    style.setdefault("align", "left")
     return style
 
 
@@ -825,6 +884,12 @@ def _is_page_number(b: _Build, shape: Shape, slide: Slide) -> bool:
             and shape.box[1] > 0.8 * b.pres.page[1])
 
 
+def _sha(b: _Build, shape: Shape) -> str:
+    """The digest of a picture's image (parts with other names but the same bytes are the same image)."""
+    data = b.pres.media.get(shape.media)
+    return hashlib.sha256(data).hexdigest() if data is not None else f"part:{shape.media}"
+
+
 def _classify(b: _Build, slide: Slide) -> dict:
     texts, pictures, tables, other = [], [], [], []
     for s in slide.shapes:
@@ -844,9 +909,13 @@ def _classify(b: _Build, slide: Slide) -> dict:
     cite = next((s for s in rest if len(s.paras) == 1 and SOURCE_RE.match(s.paras[0].text) and s is not subtitle), None)
     others = [s for s in rest if s is not cite]
     figs, decor = [], []
+    shown: dict[str, int] = {}                               # the same image more than once on the slide: tiles, bullets
+    for s in pictures:
+        shown[_sha(b, s)] = shown.get(_sha(b, s), 0) + 1
     for s in pictures:
         thin = s.box is not None and min(s.box[2], s.box[3]) * b.k < THIN_PT
-        (decor if (s.decorative or thin) else figs).append(s)
+        small = s.box is not None and max(s.box[2], s.box[3]) * b.k < SMALL_PT
+        (decor if (s.decorative or thin or small or shown[_sha(b, s)] > 1) else figs).append(s)
     return {"title": title, "subtitle": subtitle, "cite": cite, "others": others, "figs": figs, "decor": decor,
             "tables": tables, "other": other}
 
@@ -875,7 +944,8 @@ def _template(slide: Slide, index: int, c: dict) -> str:
     pictures = c["figs"] + c["decor"]
     short = all(len(s.paras) <= CAPTION_PARAS for s in others)       # a cover's lines, not a block of bullets
     if title is not None and not c["tables"] and (
-            (title.ph == "ctrTitle" and c["subtitle"] is not None and len(pictures) <= 1) or (index == 0 and not pictures and short)):
+            (title.ph == "ctrTitle" and c["subtitle"] is not None and len(pictures) <= 1)
+            or (index == 0 and not c["figs"] and len(c["decor"]) <= 1 and short)):          # a cover: at most a small picture
         return "title"
     if title is not None and 1 <= len(c["figs"]) <= 3 and not c["decor"] and not c["tables"] and (
             not others or (len(others) == 1 and len(others[0].paras) <= CAPTION_PARAS)) and one_row([s.box for s in c["figs"]]):
@@ -904,13 +974,21 @@ def _slide(b: _Build, slide: Slide, index: int, sid: str, ids: _Ids, section: st
         if sub is not None:
             out["subtitle"] = _scalar(_text_of(sub))
         byline = [_text_of(s) for s in _reading_order([s for s in rest if s is not sub])]
-        pictures = c["figs"] + c["decor"]
-        if pictures:
-            hero = _plain_file(b, pictures[0], sid)
+        if c["figs"]:                                          # a small picture is no hero: it stays small, as an extra
+            hero = _plain_file(b, c["figs"][0], sid)
             if hero:
                 out["hero"] = hero
         if byline:
             out["byline"] = _scalar("\n".join(byline))
+        tall = _tall_title(title, "subtitle" in out, "hero" in out)
+        if tall:
+            out["boxes"] = tall
+        extras = CommentedSeq()
+        used = set(RESERVED_IDS)
+        for shape in c["decor"]:
+            _image_extra(b, shape, sid, extras, used)
+        if extras:
+            out["extras"] = extras
     else:
         if title:
             out["title"] = _scalar(title)
@@ -948,10 +1026,17 @@ def _slide(b: _Build, slide: Slide, index: int, sid: str, ids: _Ids, section: st
         if c["cite"] is not None:
             out["cite"] = _scalar(" ".join(p.text for p in c["cite"].paras))
         extras = CommentedSeq()
+        styles = CommentedMap()
         if template == "free":
             _free_extras(b, slide, sid, c, extras, used)
+            if _statement(b, c["title"]):                       # the sentence is the slide: where it was, as big as it was
+                boxes["title"] = b.box(c["title"].box, c["title"].inset)
+                styles["title"] = _title_style(b, c["title"].paras)
+                b.count("statements")
         if boxes:
             out["boxes"] = boxes
+        if styles:
+            out["styles"] = styles
         if extras:
             out["extras"] = extras
     if slide.notes.strip():
@@ -967,10 +1052,47 @@ def _slide(b: _Build, slide: Slide, index: int, sid: str, ids: _Ids, section: st
     return out
 
 
+def _tall_title(title: str, has_subtitle: bool, has_hero: bool) -> CommentedMap | None:
+    """The title template's title box holds two lines; a title of three or more (the file breaks its lines) gets a
+    taller box and the subtitle moves down under it, so the two do not overlap (the lint still says to shorten it)."""
+    lines = title.count("\n") + 1
+    if lines <= 2 or has_hero:
+        return None
+    role = THEME["roles"]["display"]
+    base = layout.title_slide_boxes(THEME, False)
+    height = math.ceil(lines * role["size"] * role["leading"])
+    boxes = CommentedMap()
+    boxes["title"] = _flow([base["title"][0], base["title"][1], base["title"][2], height])
+    if has_subtitle:
+        boxes["subtitle"] = _flow([base["subtitle"][0], base["title"][1] + height, base["subtitle"][2], base["subtitle"][3]])
+    return boxes
+
+
+def _image_extra(b: _Build, shape: Shape, sid: str, extras: CommentedSeq, used: set) -> None:
+    """A picture that is not a figure (a rule, a connector, an icon, a decoration) as an image extra at its box."""
+    src = _plain_file(b, shape, sid)
+    if src is None or shape.box is None:
+        return
+    n, out = 1, "pic1"
+    while out in used:
+        n += 1
+        out = f"pic{n}"
+    used.add(out)
+    e = CommentedMap()
+    e["id"] = out
+    e["type"] = "image"
+    e["src"] = src
+    e["box"] = b.box(shape.box)
+    if shape.crop:
+        e["crop"] = _flow(shape.crop)
+    extras.append(e)
+    b.count("decorations")
+
+
 def _free_extras(b: _Build, slide: Slide, sid: str, c: dict, extras: CommentedSeq, used: set) -> None:
     """A free slide's texts, tables and decorative pictures as extras at their boxes, in the slide's z-order."""
     keep = set(map(id, ([c["subtitle"]] if c["subtitle"] is not None else []) + c["others"] + c["decor"] + c["tables"]))
-    n_text = n_pic = n_table = 0
+    n_text = n_table = 0
 
     def fresh(base: str) -> str:
         out, n = base, 2
@@ -999,19 +1121,7 @@ def _free_extras(b: _Build, slide: Slide, sid: str, c: dict, extras: CommentedSe
             if any(p.level > 0 for p in shape.paras):
                 b.count("levels")
         elif shape.kind == "picture":
-            src = _plain_file(b, shape, sid)
-            if src is None or shape.box is None:
-                continue
-            n_pic += 1
-            e = CommentedMap()
-            e["id"] = fresh(f"pic{n_pic}")
-            e["type"] = "image"
-            e["src"] = src
-            e["box"] = b.box(shape.box)
-            if shape.crop:
-                e["crop"] = _flow(shape.crop)
-            extras.append(e)
-            b.count("decorations")
+            _image_extra(b, shape, sid, extras, used)
         elif shape.kind == "table":
             n_table += 1
             b.count("tables")

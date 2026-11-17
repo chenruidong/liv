@@ -198,8 +198,9 @@ def _print_figure(deck: Deck, slide: dict, fig: dict, dir_arg: str) -> None:
     info = fig.get("provider")
     if not info:
         return
+    missing = _redraw_missing(deck, fig)      # an unlinked picture: draw.py is only the skeleton, as `sel` says
     entry = info.get("entry") or {}
-    if entry:
+    if entry and not missing:
         print(f"    entry     {_rel(deck, entry.get('file'))}:{entry.get('line', '?')}  {' '.join(str(entry.get('code', '')).split())[:150]}")
     chain = " -> ".join(f"{fn.get('name')} {_rel(deck, fn.get('file'))}:{fn.get('line', '?')}" for fn in info.get("functions") or [])
     if chain:
@@ -221,7 +222,10 @@ def _print_figure(deck: Deck, slide: dict, fig: dict, dir_arg: str) -> None:
     if settings:
         print("    settings  " + "\n              ".join(_wrap(settings, 100)) + ("   (* = recipe.set)" if chosen else ""))
     here = "" if dir_arg in (".", "") else f"{dir_arg} "
-    print(f"    redraw    livedeck fig {here}{_fig_ref(slide, fig['id'])} --set KEY=VALUE   (--edit adds a setting, --undo goes back)")
+    if missing:
+        print(f"    redraw    not possible yet: {missing}")
+    else:
+        print(f"    redraw    livedeck fig {here}{_fig_ref(slide, fig['id'])} --set KEY=VALUE   (--edit adds a setting, --undo goes back)")
 
 
 def _wrap(items: list[str], width: int) -> list[str]:
@@ -937,8 +941,10 @@ def _print_pptx_report(r: dict, deck: Deck, out: Path) -> None:
     kept = [f"speaker notes of {n(counts['notes'], 'slide', 'slides')}" if counts.get("notes") else None,
             f"{n(r['sections'], 'section', 'sections')} as the agenda (slides carry `section`)" if r["sections"] else None,
             f"{n(counts['tables'], 'table', 'tables')} as one text per cell" if counts.get("tables") else None,
-            f"{n(counts['decorations'], 'thin or decorative picture', 'thin or decorative pictures')} as image extras"
+            f"{n(counts['decorations'], 'thin, small or decorative picture', 'thin, small or decorative pictures')} as image extras"
             if counts.get("decorations") else None,
+            f"{n(counts['statements'], 'statement title', 'statement titles')} kept where and as large as they were"
+            if counts.get("statements") else None,
             f"{n(counts['levels'], 'text', 'texts')} with sub-levels (written as `level`, which talk slides do not indent)"
             if counts.get("levels") else None,
             f"{n(counts['mixed_sizes'], 'text', 'texts')} of mixed sizes, set at the largest" if counts.get("mixed_sizes") else None]

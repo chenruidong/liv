@@ -32,17 +32,19 @@ def xfrm(box) -> str:
     return f'<a:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(w)}" cy="{emu(h)}"/></a:xfrm>'
 
 
-def para(text: str, lvl: int = 0, sz: float | None = None, bold: bool = False, extra: str = "") -> str:
+def para(text: str, lvl: int = 0, sz: float | None = None, bold: bool = False, extra: str = "", spacing: str = "") -> str:
     rpr = f'<a:rPr lang="en"{f" sz={chr(34)}{int(sz * 100)}{chr(34)}" if sz else ""}{" b=" + chr(34) + "1" + chr(34) if bold else ""}/>'
     runs = "".join(f"<a:r>{rpr}<a:t>{part}</a:t></a:r>" + ("<a:br/>" if k < len(text.split("|")) - 1 else "")
                    for k, part in enumerate(text.split("|")))
-    return f'<a:p><a:pPr lvl="{lvl}"/>{runs}{extra}</a:p>'
+    ppr = f'<a:pPr lvl="{lvl}"><a:lnSpc>{spacing}</a:lnSpc></a:pPr>' if spacing else f'<a:pPr lvl="{lvl}"/>'
+    return f'<a:p>{ppr}{runs}{extra}</a:p>'
 
 
-def sp(name: str, paras: str, box=None, ph: str | None = None) -> str:
+def sp(name: str, paras: str, box=None, ph: str | None = None, zero: bool = False) -> str:
     nv = f"<p:nvPr>{ph or ''}</p:nvPr>"
+    body_pr = '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>' if zero else "<a:bodyPr/>"
     return (f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="{name}"/><p:cNvSpPr/>{nv}</p:nvSpPr>'
-            f'<p:spPr>{xfrm(box)}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>')
+            f'<p:spPr>{xfrm(box)}</p:spPr><p:txBody>{body_pr}<a:lstStyle/>{paras}</p:txBody></p:sp>')
 
 
 def pic(name: str, rid: str, box, crop: str = "", descr: str = "", decorative: bool = False, link: bool = False) -> str:
@@ -429,3 +431,143 @@ def test_cite_cover_and_caption_rules():
     assert pptx._template(None, 0, dict(c, others=[bullets])) == "text"        # a first slide of bullets is no cover
     assert pptx._template(None, 0, dict(c, others=[lines])) == "title"
     assert pptx._template(None, 1, dict(c, others=[lines])) == "text"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the mapping rules a real deck exposed (the PowerPoint export of a Claude Slides talk): line spacing, icons and
+# repeated images, a cover with a small picture, a statement slide, and `show` on a picture nothing links to code
+def build_custom(path: Path, slides: dict[int, str], media: dict[str, bytes], page=(960, 540)) -> Path:
+    """A presentation of ``slides`` (n -> shape XML); every slide can use every media part as rId2, rId3, ... in
+    the order of ``media`` (part name -> bytes)."""
+    names = list(media)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        z.writestr("_rels/.rels", rels([("rId1", "officeDocument", "ppt/presentation.xml")]))
+        ids = "".join(f'<p:sldId id="{255 + n}" r:id="rId{n + 10}"/>' for n in slides)
+        z.writestr("ppt/presentation.xml",
+                   f'<?xml version="1.0" encoding="UTF-8"?><p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst>'
+                   f'<p:sldSz cx="{emu(page[0])}" cy="{emu(page[1])}"/></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", rels([(f"rId{n + 10}", "slide", f"slides/slide{n}.xml") for n in slides]))
+        z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]))
+        for n, body in slides.items():
+            z.writestr(f"ppt/slides/slide{n}.xml", slide_xml(body))
+            z.writestr(f"ppt/slides/_rels/slide{n}.xml.rels", rels(
+                [("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")]
+                + [(f"rId{k + 2}", "image", f"../media/{name}") for k, name in enumerate(names)]))
+        for name, data in media.items():
+            z.writestr(f"ppt/media/{name}", data)
+    return path
+
+
+def title_sp(text: str, box, sz: float) -> str:
+    return sp("T", para(text, sz=sz), box, '<p:ph type="title"/>')
+
+
+FIRST = title_sp("A first slide", (64, 150, 500, 60), 40)        # the cover, so that the slides under test are not one
+
+
+def test_line_spacing_becomes_the_texts_leading(tmp_path: Path):
+    """A text's box was drawn for its own line spacing: exact points are divided by the size, a percentage is a share of
+    a single line (1.2 sizes), none says nothing, and lines never overlap or open past three sizes."""
+    body = (title_sp("Spacing", (64, 64, 857, 37), 32)
+            + sp("A", para("Two lines|of twenty", sz=20, spacing='<a:spcPts val="2300"/>'), (64, 150, 300, 48))
+            + sp("B", para("Percent", sz=16, spacing='<a:spcPct val="120000"/>'), (64, 220, 300, 30))
+            + sp("C", para("Plain", sz=16), (64, 270, 300, 30))
+            + sp("D", para("Tight", sz=20, spacing='<a:spcPts val="1000"/>'), (64, 320, 300, 30))
+            + sp("E", para("Loose", sz=20, spacing='<a:spcPts val="9000"/>'), (64, 370, 300, 30))
+            + sp("F", para("Big", sz=30, spacing='<a:spcPts val="3600"/>') + para("small", sz=12, spacing='<a:spcPts val="1800"/>'),
+                 (64, 420, 300, 60)))
+    importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, {}), tmp_path / "deck")
+    slide = plain(tmp_path / "deck")["slides"][1]
+    styles = {e["text"].split("\n")[0]: e["style"] for e in slide["extras"]}
+    assert styles["Two lines"]["leading"] == 1.15                       # 23 pt / 20 pt
+    assert styles["Percent"]["leading"] == 1.44                         # 120 % of a single line (1.2)
+    assert "leading" not in styles["Plain"]
+    assert styles["Tight"]["leading"] == 1.0 and styles["Loose"]["leading"] == 3.0
+    assert styles["Big"]["leading"] == 1.2                              # the largest paragraph's spacing
+    deck = Deck.load(tmp_path / "deck").resolved()
+    el = next(e for e in deck["slides"][1]["elements"] if e["id"] == "text1")
+    assert el["style"]["leading"] == 1.15                               # the renderer's line height now matches the file's
+
+
+def test_icons_and_repeated_images_are_image_extras_and_illustrations_stay_figures(tmp_path: Path):
+    """A picture under SMALL_PT on both sides is an icon, and an image shown more than once on a slide (under any part
+    name) is a tile: image extras, no figure cache folder.  A deck's own illustration (110 x 90 pt) is a figure."""
+    same = png("orange", (300, 300))
+    media = {"icon.png": png("red", (160, 160)), "tile-a.png": same, "tile-b.png": same,
+             "plot.png": png("blue", (440, 360)), "shot.png": png("green", (1920, 882))}
+    body = (title_sp("Icons", (64, 64, 857, 37), 32)
+            + pic("Icon", "rId2", (90, 200, 40, 40), descr="Check")
+            + pic("TileA", "rId3", (200, 200, 150, 150)) + pic("TileB", "rId4", (400, 200, 150, 150))
+            + pic("Illustration", "rId5", (600, 200, 110, 90), descr="A person")
+            + pic("Screenshot", "rId6", (100, 300, 500, 200)))
+    report = importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, media), tmp_path / "deck")
+    slide = plain(tmp_path / "deck")["slides"][1]
+    assert slide["template"] == "free"
+    assert [f["id"] for f in slide["figures"]] == ["plot", "shot"]       # the illustration and the screenshot
+    images = [e for e in slide["extras"] if e["type"] == "image"]
+    assert [e["id"] for e in images] == ["pic1", "pic2", "pic3"]
+    assert images[0]["box"] == [90, 200, 40, 40] and images[1]["box"] == [200, 200, 150, 150]
+    assert sorted(p.name for p in cache.folders(tmp_path / "deck")) == ["plot", "shot"]
+    assert report["counts"]["figures"] == 2 and report["counts"]["decorations"] == 3
+
+
+def test_a_cover_with_a_small_picture_is_a_title_slide_and_a_long_title_gets_room(tmp_path: Path):
+    """A first slide of a title, a line of text and at most a small picture is `title`: the picture stays small at its
+    box (no hero), and a title of three lines gets a taller box with the subtitle under it instead of over it."""
+    body = (title_sp("Making slides|and presentations|with AI", (64, 150, 500, 170), 56)
+            + sp("By", para("Ruidong, MIT", sz=16), (64, 330, 500, 24))
+            + pic("Bolt", "rId2", (740, 290, 48, 48), descr="Lightning"))
+    media = {"bolt.png": png("red", (192, 192)), "photo.png": png("blue", (800, 600))}
+    importer.import_file(build_custom(tmp_path / "t.pptx", {1: body}, media), tmp_path / "deck")
+    (cover,) = plain(tmp_path / "deck")["slides"]
+    assert cover["template"] == "title" and cover["subtitle"] == "Ruidong, MIT" and "hero" not in cover
+    assert cover["extras"] == [{"id": "pic1", "type": "image", "src": "figures/bolt.png", "box": [740, 290, 48, 48]}]
+    assert cover["boxes"]["title"] == [48, 36, 864, 166]                 # three lines of 48 pt at 1.15
+    assert cover["boxes"]["subtitle"] == [48, 202, 864, 40]
+    assert (tmp_path / "deck" / "figures" / "bolt.png").is_file() and cache.folders(tmp_path / "deck") == []
+    big = (title_sp("A short cover", (64, 150, 500, 90), 56) + sp("By", para("Someone", sz=16), (64, 330, 500, 24))
+           + pic("Photo", "rId3", (500, 100, 400, 300)))                 # a picture that is not small is no cover's decoration
+    importer.import_file(build_custom(tmp_path / "u.pptx", {1: big}, media), tmp_path / "deck2")
+    (second,) = plain(tmp_path / "deck2")["slides"]
+    assert second["template"] == "figure" and second["takeaway"] == "Someone" and "boxes" not in second
+
+
+def test_a_statement_keeps_its_box_and_type_instead_of_moving_to_the_top(tmp_path: Path):
+    """A title of 40 pt or more that does not fit livedeck's title band is the slide: on a free slide it stays where it
+    was, as large and as spaced, with the rest of the slide around it; an ordinary title still goes to the band."""
+    big = (sp("T", para("How well you speak.|How well you write.", sz=56, spacing='<a:spcPts val="5880"/>'),
+              (64, 146, 857, 120), '<p:ph type="title"/>', zero=True)
+           + sp("S", para("In that order.", sz=16), (64, 290, 857, 24)) + sp("W", para("The source", sz=12), (64, 330, 857, 18)))
+    alone = sp("T", para("A sentence", sz=56), (64, 214, 857, 120), '<p:ph type="title"/>', zero=True)
+    plain_title = title_sp("An ordinary title", (64, 64, 857, 37), 32) + sp("S", para("Some text", sz=16), (64, 150, 300, 24))
+    importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: plain_title, 3: big, 4: alone}, {}), tmp_path / "deck")
+    _, ordinary, statement, only = plain(tmp_path / "deck")["slides"]
+    assert ordinary["template"] == "text" and "boxes" not in ordinary and "styles" not in ordinary
+    assert statement["template"] == "free" and statement["boxes"]["title"] == [64, 146, 857, 120]
+    assert statement["styles"]["title"] == {"size": 56, "leading": 1.05, "weight": "normal", "align": "left"}
+    assert only["template"] == "free" and only["boxes"]["title"] == [64, 214, 857, 120] and "extras" not in only
+    resolved = Deck.load(tmp_path / "deck").resolved()
+    title = next(e for e in resolved["slides"][2]["elements"] if e["id"] == "title")
+    assert title["box"] == [64.0, 146.0, 857.0, 120.0] and title["pinned"] and title["style"]["size"] == 56
+    assert title["style"]["align"] == "left"
+
+
+def test_show_says_a_picture_cannot_be_redrawn_until_it_is_linked(deck, capsys):
+    """`show` names no entry point and no redraw command for a picture whose draw.py is only the skeleton (it says what
+    `sel` says), and prints the code it draws with and the command once the cache folder is filled in."""
+    folder, _ = deck
+    cli.main(["show", str(folder), "3"])
+    out = capsys.readouterr().out
+    assert "    entry " not in out and "livedeck fig" not in out
+    assert "redraw    not possible yet: " in out and "Linking a picture to its code" in out
+    fig_dir = folder / "figures" / "image2"
+    (fig_dir / "draw.py").write_text(LINKED_DRAW, encoding="utf-8")
+    cache.update_card(fig_dir, code={"entry": {"file": "~/analysis/plot_curves.py", "function": "main", "line": 1},
+                                     "files": [], "command": "python plot_curves.py"})
+    cli.main(["show", str(folder), "3"])
+    first, second = capsys.readouterr().out.split("\n  figure image2  ")           # image1 is still the skeleton
+    assert "redraw    not possible yet: " in first and "livedeck fig" not in first
+    assert "not possible yet" not in second and "draws     main " in second and "redraw    livedeck fig" in second
