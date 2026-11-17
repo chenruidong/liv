@@ -107,6 +107,20 @@ font too small, built for the author's own iteration rather than for an audience
     lock, and a writer that finds a newer file applies its ops again to that one (`expect` still refuses an edit of
     the same text). The alternatives were worse: a lock held from load to save blocks every writer for a redraw's
     seconds, and merging YAML texts would mean a second editing model.
+23. **One lookup for slides and figures, and no first match** *(2026-11-17)*. A figure had two names, `curve` on
+    its slide and `learning-curve` in the cache, and each command knew one of them: an agent found a figure with
+    `cache list`, which printed only the cache id, and `fig . 4 --figure learning-curve` refused it. The lookups
+    also guessed. A slide id won over a cache of the same name (`new --from` and `add` both name things after the
+    file), and a name on several slides (`figure`, `figure.png`) took the first. Now every command that takes a
+    slide or a figure calls `figs.resolve` (CONTRACT §6): a page, a slide id, `slide/element`, or any name of a
+    figure (its id on the slide, its cache id, its file). Names are compared exactly, every match counts, and a
+    reference that fits several is refused with one line per candidate that starts with what to type instead.
+    `cache list` prints `pN slide/element` beside each cache id. Ids are never renamed, so existing figures keep
+    both names; the weekly guide gives a new figure its cache id as its id on the slide. Rejected: matching
+    similar names (in a real deck the element `selectivity` is drawn from the cache `ordinal-tuning-summary`, and
+    `selectivity-windows` is the other figure of that slide), and an order of precedence between kinds of names,
+    which is still a guess. The editor sends a slide id and an element id, and those stay exact (`find_slide`,
+    `pick_figure`).
 
 ## Spec: `deck.yaml`
 

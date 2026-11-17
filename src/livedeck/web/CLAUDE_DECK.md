@@ -87,7 +87,11 @@ livedeck check .                    # schema and files, with line numbers
 livedeck lint . --json              # findings {slide, el, rule, level, value, message, fix}; exit 1 on errors
 livedeck lint . --measure           # also measure text overflow in headless Chrome
 livedeck show . 8 [--json]          # page 8 (or a slide id): elements, boxes, steps, lint, figure files and code
-livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo, --figure ID
+livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo
+                                    # for 8 (show, shot, fig, callout, lint --slide): a page, a slide id,
+                                    # slide/element (as in an op's `at`) or a figure's id; a slide with two
+                                    # figures: --figure ITS_ID. A name that fits several is refused with the list
+                                    # to pick from; none is guessed.
 livedeck outline .                  # titles, takeaways and lint per slide
 livedeck op . '{"op": "set_text", "at": "slug/title", "text": "...", "expect": "old text"}'
 livedeck op . - < ops.jsonl          # many ops, one JSON per line, applied atomically
