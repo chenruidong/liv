@@ -314,14 +314,15 @@ slide: {id, page, template, steps, title, hidden, line}, step, element: {id, kin
 editor: base url | null, open: bool | null, source: "editor" | "file", candidates: [{page, slide, figure, src}],
 candidates_from: "slide" | "deck", figure?: <as in show --json> + {redraw, redraw_missing}}`.
 
-`sel --hook` is the form for Claude Code's prompt hook: one line (`livedeck selection: p6 slide / element (figure,
+`sel --hook` is the form for the Claude Code and Codex prompt hooks: one line (`livedeck selection: p6 slide / element (figure,
 src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`) when an editor of the deck
 is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. `new`,
 `new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/livedeck-selection.sh` runs
 `livedeck sel DECK --hook` with the python and source folder of the livedeck that wrote it (else the standard clone
 `~/code/presentation`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
-"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/livedeck-selection.sh", "timeout": 10}]}]`. Claude Code adds a
-`UserPromptSubmit` hook's plain stdout to the conversation with the prompt. The settings file is merged into: all
+"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/livedeck-selection.sh", "timeout": 10}]}]`. Codex's `.codex/hooks.json` registers the same script for
+`UserPromptSubmit`, relative to the session's working directory. Start Codex in the deck folder and approve the hook
+in a trusted project. Both agents receive the hook's plain stdout with the prompt. Each settings file is merged independently: all
 its other keys and hooks stay, the entry is there once (an older one is updated in place), the file it replaces is
 kept under `.livedeck/guide-<time>/`, and a file that is not a JSON object or whose `hooks.UserPromptSubmit` is not
 a list is left alone and reported.
