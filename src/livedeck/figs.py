@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from .model import Deck
 
@@ -47,44 +48,286 @@ def figures_of(slide: dict) -> list[dict]:
     return [el for el in slide["elements"] if el.get("role") == "figure"]
 
 
+def _cache_of(el: dict) -> dict:
+    return el["cache"] if isinstance(el.get("cache"), dict) else {}
+
+
 def _names(el: dict) -> set[str]:
-    src = Path(str(el.get("src") or ""))
-    return {str(el["id"]), src.name, src.stem, str(el.get("src") or "")}
+    """Every name a figure answers to: its id on the slide, its cache id and cache folder (``figures/<id>``, when it
+    is cached), its src, file name and stem.  A name is compared exactly, never by similarity: on one slide the
+    element ``selectivity`` may be drawn from the cache ``ordinal-tuning-summary`` while ``figures/selectivity-windows/``
+    is the other figure."""
+    src = str(el.get("src") or "")
+    cache = _cache_of(el)
+    names = {str(el["id"]), src, Path(src).name, Path(src).stem, str(cache.get("id") or ""), str(cache.get("dir") or "")}
+    return names - {""}
+
+
+class Ref(NamedTuple):
+    """What a reference names: the slide, the figure on it (None when a slide was asked for and the reference names no
+    single figure of it) and, for ``want="cache"``, the cache folder (then slide and figure are None when the cached
+    figure is on no slide, or on several)."""
+    slide: dict | None
+    el: dict | None
+    folder: Path | None = None
+
+
+def _page(k: str) -> int | None:
+    m = re.fullmatch(r"[pP]?(\d+)", k)
+    return int(m.group(1)) if m else None
+
+
+def _slides_named(slides: list, k: str) -> list[dict]:
+    """The slides ``k`` names as a slide id or as a page number (``8`` or ``p8``; a hidden slide has none)."""
+    page = _page(k)
+    return [s for s in slides if s["id"] == k or (page is not None and s["number"] == page)]
+
+
+def _addressed(slides: list, k: str) -> list[tuple[dict, dict]]:
+    """``slide/element``, an op's ``at``, as [(slide, element)].  Before the slash: a slide id, or a page number when no
+    slide has that id.  After it: an element id, or, when the slide has no such element, another name of one of its
+    figures (``4/learning-curve``: the figure of page 4 drawn from that cache)."""
+    left, sep, right = k.partition("/")
+    if not (sep and left and right):
+        return []
+    owners = [s for s in slides if s["id"] == left]
+    if not owners and _page(left) is not None:
+        owners = [s for s in slides if s["number"] == _page(left)]
+    out = []
+    for s in owners:
+        hit = [el for el in s["elements"] if el["id"] == right] or [el for el in figures_of(s) if right in _names(el)]
+        out += [(s, el) for el in hit]
+    return out
+
+
+def cache_folder(deck_dir: Path | None, key: str) -> Path | None:
+    """The cache folder ``key`` names by its id (``figures/<id>/`` holds a figure.yaml) or by a path in it (absolute,
+    or from the deck folder), whether or not a slide shows it; None otherwise."""
+    from . import cache
+    k = str(key if key is not None else "").strip()
+    if deck_dir is None or not k:
+        return None
+    deck_dir = Path(deck_dir)
+    if not re.search(r"[/\\]", k) and k not in (".", "..") and (deck_dir / "figures" / k / cache.CARD).is_file():
+        return deck_dir / "figures" / k
+    path = Path(os.path.expanduser(k))
+    path = Path(os.path.abspath(path if path.is_absolute() else deck_dir / path))
+    bases = {Path(os.path.abspath(deck_dir)), Path(os.path.realpath(deck_dir))}
+    for folder in (path, *path.parents):
+        if folder in bases or not any(base in folder.parents for base in bases):
+            return None
+        if (folder / cache.CARD).is_file():
+            return folder
+    return None
+
+
+def _folder_of(deck_dir: Path | None, el: dict) -> Path | None:
+    """The cache folder of a cached figure."""
+    rel = _cache_of(el).get("dir")
+    return Path(deck_dir) / str(rel) if deck_dir is not None and rel else None
+
+
+def _same_folder(a: Path | None, b: Path | None) -> bool:
+    return a is not None and b is not None and os.path.realpath(a) == os.path.realpath(b)
+
+
+def _unique(pairs: list) -> list[tuple[dict, dict]]:
+    """(slide, element) pairs once each, in the deck's order."""
+    seen, out = set(), []
+    for s, el in sorted(pairs, key=lambda p: p[0]["index"]):
+        if (s["index"], el["id"]) not in seen:
+            seen.add((s["index"], el["id"]))
+            out.append((s, el))
+    return out
+
+
+def _matches(slides: list, k: str, deck_dir: Path | None) -> tuple[list, list, list, Path | None]:
+    """Everything ``k`` names: (the slides it names as an id or a page, the figures [(slide, el)] it names by address
+    or by one of their names, the other elements it addresses, the cache folder it names by id or path).  The address
+    of an element names only that element."""
+    addressed = _addressed(slides, k)
+    if addressed:
+        return ([], _unique([p for p in addressed if p[1].get("role") == "figure"]),
+                _unique([p for p in addressed if p[1].get("role") != "figure"]), None)
+    folder = cache_folder(deck_dir, k)
+    figures = [(s, el) for s in slides for el in figures_of(s)
+               if k in _names(el) or _same_folder(folder, _folder_of(deck_dir, el))]
+    return _slides_named(slides, k), _unique(figures), [], folder
+
+
+def _owners(named: list, *pairs: list) -> list[dict]:
+    """The slides a reference names, directly or through an element on them, once each, in the deck's order."""
+    by_index = {s["index"]: s for s in [*named, *(s for group in pairs for s, _ in group)]}
+    return [by_index[i] for i in sorted(by_index)]
+
+
+def _figure_names(slide: dict) -> str:
+    """``curve (cache learning-curve), time``: the figures of a slide, each with its cache id when that differs."""
+    return ", ".join(el["id"] + (f" (cache {_cache_of(el)['id']})" if _cache_of(el).get("id") not in (None, el["id"]) else "")
+                     for el in figures_of(slide)) or "none"
+
+
+def _slide_address(resolved: dict, slide: dict, deck_dir: Path | None) -> str:
+    """A reference that names only this slide: its page, else its id, else the address of one of its elements."""
+    first = slide["elements"][0]["id"] if slide["elements"] else None
+    forms = ([f"p{slide['number']}"] if slide["number"] else []) + [slide["id"]] + ([f"{slide['id']}/{first}"] if first else [])
+    for form in forms:
+        named, figures, others, _ = _matches(resolved["slides"], form, deck_dir)
+        if [s["index"] for s in _owners(named, figures, others)] == [slide["index"]]:
+            return form
+    return slide["id"]
+
+
+def _table(rows: list[tuple]) -> str:
+    """Candidates, one per line, in aligned columns; the first column is what to give instead."""
+    widths = [max(len(r[k]) for r in rows) for k in range(len(rows[0]))]
+    return "\n".join("  " + "  ".join(cell.ljust(w) for cell, w in zip(r, widths)).rstrip() for r in rows)
+
+
+def _figure_rows(pairs: list) -> list[tuple]:
+    return [(f"{s['id']}/{el['id']}", f"page {s['number'] or '-'}", str(el.get("src") or ""),
+             f"(cache {_cache_of(el)['id']})" if _cache_of(el).get("id") else "") for s, el in pairs]
+
+
+def _not_found(slides: list, k: str, deck_dir: Path | None, want: str) -> FigError:
+    left, sep, right = k.partition("/")
+    owner = next((s for s in slides if s["id"] == left), None) or \
+        next((s for s in slides if _page(left) is not None and s["number"] == _page(left)), None)
+    if sep and right and owner is not None:                 # slide/element with a slide that exists
+        return FigError(f"slide {owner['id']} has no element {right!r}; its figures: {_figure_names(owner)}; "
+                        f"its elements: {', '.join(el['id'] for el in owner['elements'])}")
+    pages = max((s["number"] or 0 for s in slides), default=0)
+    text = f"no slide, page or figure {k!r} (pages 1-{pages}; slides: {', '.join(s['id'] for s in slides)})"
+    if want == "cache" and deck_dir is not None:
+        from . import cache
+        text += f"; cached figures: {', '.join(p.name for p in cache.folders(Path(deck_dir))) or 'none yet'}"
+    return FigError(text)
+
+
+def _on_no_slide(folder: Path, deck_dir: Path | None) -> FigError:
+    rel = os.path.relpath(folder, deck_dir) if deck_dir is not None else str(folder)
+    image = next((p.name for p in sorted(Path(folder).glob("figure.*")) if p.suffix.lower() != ".yaml"), "figure.png")
+    return FigError(f"the cached figure {folder.name} ({rel}/) is on no slide yet: put it on one first "
+                    f"(op add_figure with src {rel}/{image}), or use `livedeck cache` and `livedeck py`, which need no slide")
+
+
+def resolve(resolved: dict, key: str, figure: str | None = None, *, want: str = "slide", deck_dir: Path | None = None) -> Ref:
+    """The one lookup behind every command that takes a slide or a figure (show, shot, lint --slide, fig, callout,
+    cache, py).  ``key`` is
+
+    - a page number (``8`` or ``p8``) or a slide id;
+    - ``slide/element``, the address ops use (:func:`_addressed`);
+    - a figure's name: its id on the slide, its cache id or cache folder, its src, file name or stem (:func:`_names`);
+    - with ``deck_dir``, a path inside a cache folder.
+
+    ``want`` says what the command takes: a ``slide``, a ``figure`` (the slide and the figure on it) or a ``cache``
+    folder; ``figure`` (``--figure``) names one figure of the slide ``key`` leads to.  Every match counts and none wins
+    over another: a reference that names more than one slide, figure or cache folder raises FigError listing each
+    candidate with a reference that names only it.  A slide named by id or page stands for its figures, unless the
+    reference also names one of them (slide ``auc`` whose figure is ``auc``)."""
+    slides = resolved["slides"]
+    k = str(key if key is not None else "").strip()
+    k = k.rstrip("/") or k
+    named, figures, others, folder = _matches(slides, k, deck_dir)
+    owners = _owners(named, figures, others)
+
+    def one_slide() -> dict:
+        if len(owners) == 1:
+            return owners[0]
+        if not owners:
+            raise _on_no_slide(folder, deck_dir) if folder is not None else _not_found(slides, k, deck_dir, want)
+        rows = []
+        for s in owners:
+            on_it = [f"{o['id']}/{el['id']}" for o, el in [*figures, *others] if o["index"] == s["index"]]
+            why = (["the slide itself"] if any(n["index"] == s["index"] for n in named) else []) + \
+                  ([f"its figure{'s' if len(on_it) > 1 else ''} " + ", ".join(on_it)] if on_it else [])
+            rows.append((_slide_address(resolved, s, deck_dir), f"slide {s['id']}", f"({'; '.join(why)})"))
+        raise FigError(f"{k!r} names {len(owners)} slides; give one of\n{_table(rows)}")
+
+    if want == "slide":
+        slide = one_slide()
+        return Ref(slide, figures[0][1] if len(figures) == 1 else None)
+    if figure:                                              # --figure: `key` only leads to the slide
+        slide = one_slide()
+        candidates, folder = [(slide, _named_figure(slide, str(figure)))], None
+    else:
+        direct = {s["index"] for s, _ in figures}
+        candidates = _unique(figures + [(s, el) for s in named if s["index"] not in direct for el in figures_of(s)])
+    if not candidates and not (want == "cache" and folder is not None):
+        if others:
+            s, el = others[0]
+            raise FigError(f"{s['id']}/{el['id']} is not a figure (it is the slide's {el.get('role') or el.get('kind')}); "
+                           f"the figures of {s['id']}: {_figure_names(s)}")
+        if named:
+            raise FigError(f"slide {named[0]['id']} (page {named[0]['number']}) has no figure")
+        raise _on_no_slide(folder, deck_dir) if folder is not None else _not_found(slides, k, deck_dir, want)
+    if want == "cache":
+        cached = [(s, el) for s, el in candidates if _folder_of(deck_dir, el) is not None]
+        found = [folder] if folder is not None else []
+        for _, el in cached:
+            if not any(_same_folder(f, _folder_of(deck_dir, el)) for f in found):
+                found.append(_folder_of(deck_dir, el))
+        if len(found) == 1:
+            return Ref(*(cached[0] if len(cached) == 1 else (None, None)), found[0])
+        if not found:
+            s, el = candidates[0]
+            rest = ", ".join(f"{o['id']}/{e['id']}" for o, e in candidates[1:])
+            raise FigError(f"{el.get('src')} (slide {s['id']}) is not in the figure cache{f' (nor {rest})' if rest else ''}: "
+                           f"livedeck add . <its path>")
+        rows = []
+        for f in found:
+            users = [f"{s['id']}/{el['id']} (page {s['number'] or '-'})" for s in slides for el in figures_of(s)
+                     if _same_folder(f, _folder_of(deck_dir, el))]
+            rows.append((os.path.relpath(f, deck_dir), "shown by " + ", ".join(users) if users else "on no slide"))
+        raise FigError(f"{k!r} names {len(found)} cached figures; give one of\n{_table(rows)}")
+    if len(candidates) == 1:
+        return Ref(*candidates[0])
+    if len(named) == 1 and not figures:
+        raise FigError(f"slide {named[0]['id']} has {len(candidates)} figures; add --figure ID, or give one of\n"
+                       f"{_table(_figure_rows(candidates))}")
+    raise FigError(f"{k!r} names {len(candidates)} figures; give one of\n{_table(_figure_rows(candidates))}")
+
+
+def _named_figure(slide: dict, name: str) -> dict:
+    """The figure of ``slide`` called ``name`` (``--figure``): by its id on the slide, else by another of its names
+    (its cache id; :func:`_names`), else by its address ``slide/element``.  Two figures answering to the name is an
+    error that lists both, never the first."""
+    figs = figures_of(slide)
+    hit = [el for el in figs if el["id"] == name] or [el for el in figs if name in _names(el)] \
+        or [el for s, el in _addressed([slide], name) if el.get("role") == "figure"]
+    if len(hit) == 1:
+        return hit[0]
+    if not hit:
+        raise FigError(f"slide {slide['id']} has no figure {name!r}; its figures: {_figure_names(slide)}")
+    raise FigError(f"{name!r} names {len(hit)} figures of slide {slide['id']}; give one of\n{_table(_figure_rows([(slide, el) for el in hit]))}")
 
 
 def find_slide(resolved: dict, key: str) -> dict:
-    """A slide by id, by page number (``8`` or ``p8``), or by one of its figures (id, file name, stem or src)."""
-    slides = resolved["slides"]
+    """For a caller that holds a slide id (the editor's requests, a redraw the CLI has resolved): that slide.  Any
+    other reference goes through :func:`resolve`, which is what a command given a reference by the user calls."""
     k = str(key).strip()
-    for s in slides:
+    for s in resolved["slides"]:
         if s["id"] == k:
             return s
-    m = re.fullmatch(r"[pP]?(\d+)", k)
-    if m:
-        for s in slides:
-            if s["number"] == int(m.group(1)):
-                return s
-    hits = [s for s in slides if any(k in _names(el) for el in figures_of(s))]
-    if hits:
-        return hits[0]
-    pages = max((s["number"] or 0 for s in slides), default=0)
-    raise FigError(f"no slide, page or figure {k!r} (pages 1-{pages}; slides: {', '.join(s['id'] for s in slides)})")
+    return resolve(resolved, k).slide
 
 
 def pick_figure(slide: dict, key: str, figure: str | None = None) -> dict:
-    """The figure of ``slide`` that ``figure`` (or ``key``, when it named one) names; the only one when there is one."""
+    """For a caller that holds the slide: its figure called ``figure`` (or ``key``, when that names one of them); the
+    only one when there is one."""
     figs = figures_of(slide)
-    for wanted in ((figure,) if figure else (key,)):
-        hit = [el for el in figs if str(wanted) in _names(el)]
-        if hit:
-            return hit[0]
     if figure:
-        raise FigError(f"slide {slide['id']} has no figure {figure!r}; its figures: {', '.join(el['id'] for el in figs) or 'none'}")
+        return _named_figure(slide, str(figure))
+    try:
+        return _named_figure(slide, str(key))
+    except FigError:
+        if any(str(key) in _names(el) for el in figs):          # it names several of them
+            raise
     if len(figs) == 1:
         return figs[0]
     if not figs:
         raise FigError(f"slide {slide['id']} (page {slide['number']}) has no figure")
-    raise FigError(f"slide {slide['id']} has {len(figs)} figures; pick one with --figure: {', '.join(el['id'] for el in figs)}")
+    raise FigError(f"slide {slide['id']} has {len(figs)} figures; pick one with --figure: {_figure_names(slide)}")
 
 
 def slide_line(deck: Deck, slide: dict) -> int | None:

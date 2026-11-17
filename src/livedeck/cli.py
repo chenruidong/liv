@@ -86,12 +86,30 @@ def cmd_shot(a):
 
 
 def _slide(deck: Deck, key: str) -> dict:
-    """A slide of the resolved deck by id, page number or figure (figs.find_slide), or exit with the choices."""
+    """The slide a reference names (figs.resolve: a page number, a slide id, ``slide/element``, or a figure by its id on
+    the slide or in the cache), or exit with the candidates when it names none or several."""
     from . import figs
     try:
-        return figs.find_slide(deck.resolved(), key)
+        return figs.resolve(deck.resolved(), key, deck_dir=deck.dir).slide
     except figs.FigError as error:
         raise SystemExit(f"livedeck: {error}") from None
+
+
+def _figure(deck: Deck, key: str, figure: str | None = None) -> tuple[dict, dict]:
+    """(slide, figure) a reference names, ``figure`` (--figure) picking one figure of the slide; the same lookup."""
+    from . import figs
+    try:
+        ref = figs.resolve(deck.resolved(), key, figure, want="figure", deck_dir=deck.dir)
+    except figs.FigError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    return ref.slide, ref.el
+
+
+def _fig_ref(slide: dict, figure_id: str) -> str:
+    """What to give `fig` for a figure it has resolved: the page (else the slide id), and --figure when the slide has
+    several figures."""
+    from . import figs
+    return f"{slide['number'] or slide['id']}" + (f" --figure {figure_id}" if len(figs.figures_of(slide)) > 1 else "")
 
 
 def cmd_show(a):
@@ -201,7 +219,7 @@ def _print_figure(deck: Deck, slide: dict, fig: dict, dir_arg: str) -> None:
     if settings:
         print("    settings  " + "\n              ".join(_wrap(settings, 100)) + ("   (* = recipe.set)" if chosen else ""))
     here = "" if dir_arg in (".", "") else f"{dir_arg} "
-    print(f"    redraw    livedeck fig {here}{slide['number'] or slide['id']} --set KEY=VALUE   (--edit adds a setting, --undo goes back)")
+    print(f"    redraw    livedeck fig {here}{_fig_ref(slide, fig['id'])} --set KEY=VALUE   (--edit adds a setting, --undo goes back)")
 
 
 def _wrap(items: list[str], width: int) -> list[str]:
@@ -444,7 +462,8 @@ def cmd_lint(a):
                 bg.close()
     findings = lint.lint(resolved, measured)
     if a.slide:
-        findings = [f for f in findings if f["slide"] == a.slide]
+        sid = _slide(deck, a.slide)["id"]
+        findings = [f for f in findings if f["slide"] == sid]
     if a.json:
         print(json.dumps({"findings": findings, "summary": lint.summary(findings), "measured": measured is not None}, ensure_ascii=False, indent=1))
     else:
@@ -539,9 +558,8 @@ def cmd_fig(a):
     """Redraw one figure through the deck's figure provider (figs.redraw), or copy its code to edit, or undo a redraw."""
     from . import figs, ops
     deck = _deck(a.dir)
-    slide = _slide(deck, a.target)
+    slide, el = _figure(deck, a.target, a.figure)
     try:
-        el = figs.pick_figure(slide, a.target, a.figure)
         if a.undo:
             return _fig_undo(deck, slide, el, a)
         prov = figs.provider_for(deck, el)
@@ -557,11 +575,11 @@ def cmd_fig(a):
                 return
             where = f"{_rel(deck, result.get('path'))}" + (f":{result['line']}" if result.get("line") else "")
             origin = f" (copied from {_rel(deck, result['copied_from'])})" if result.get("copied_from") else " (already in the overlay)"
-            print(f"edit {where}{origin}\nthen: livedeck fig {'' if a.dir == '.' else a.dir + ' '}{slide['number'] or slide['id']} --set KEY=VALUE")
+            print(f"edit {where}{origin}\nthen: livedeck fig {'' if a.dir == '.' else a.dir + ' '}{_fig_ref(slide, el['id'])} --set KEY=VALUE")
             return
         report = figs.redraw(deck.dir, slide["id"], el["id"], settings_given=figs.parse_settings(a.set), unset=a.unset,
                              reset=a.reset, dry=a.dry, control=not a.no_control)
-        _fig_report(deck, report, a)
+        _fig_report(deck, report, a, _fig_ref(slide, el["id"]))
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
     except (figs.FigError, DeckError, OSError) as error:
@@ -585,13 +603,9 @@ def drawn_rect(el: dict) -> list[float]:
 def cmd_callout(a):
     """A highlight over part of a figure, and a short annotation beside it (the template: call out the part of a
     figure you want to draw attention to), as extras of the slide."""
-    from . import figs, ops
+    from . import ops
     deck = _deck(a.dir)
-    slide = _slide(deck, a.target)
-    try:
-        el = figs.pick_figure(slide, a.target, a.figure)
-    except figs.FigError as error:
-        raise SystemExit(f"livedeck: {error}") from None
+    slide, el = _figure(deck, a.target, a.figure)
     if bool(a.frac) == bool(a.px):
         raise SystemExit("livedeck callout: give the region as --frac X0 Y0 X1 Y1 (fractions of the image) or --px X0 Y0 X1 Y1")
     nat = el.get("natural") or [1, 1]
@@ -639,7 +653,7 @@ def _change(d: dict | None) -> str:
             f"x {x0}-{x1 - 1}, y {y0}-{y1 - 1} of {d['size'][0]}x{d['size'][1]}")
 
 
-def _fig_report(deck: Deck, r: dict, a) -> None:
+def _fig_report(deck: Deck, r: dict, a, ref: str) -> None:
     if a.json:
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return
@@ -665,7 +679,7 @@ def _fig_report(deck: Deck, r: dict, a) -> None:
     replaced = r["replaced"]
     kind = f"a link to {replaced['link']}" if replaced["link"] else "the previous file"
     here = "" if a.dir == "." else f"{a.dir} "
-    print(f"  replaced {kind} (livedeck fig {here}{r['page'] or r['slide']} --undo puts it back)")
+    print(f"  replaced {kind} (livedeck fig {here}{ref} --undo puts it back)")
     if r.get("code"):
         c = r["code"]
         at = f":{c['line']}" if c.get("line") else ""
@@ -819,17 +833,20 @@ def cmd_cache(a):
             if a.json:
                 print(json.dumps(rows, ensure_ascii=False, indent=1))
                 return
+            if rows:
+                print(f"{'cache id':<34} {'check':<12} {'page slide/element':<40} code")
             for r in rows:
                 check = r.get("check") or {}
                 state = "ok" if check.get("ok") else (f"{check.get('pixels_changed')} px differ" if check.get("pixels_changed") is not None
                                                      else "failed" if check.get("error") else "unchecked")
                 entry = r.get("entry") or {}
                 where = f"{entry.get('file')}:{entry.get('line')}" if entry else "not built"
-                print(f"{r['id']:<34} {state:<12} {', '.join(r.get('slides') or ['(on no slide)'])[:40]:<40} {where}")
-            print(f"{len(rows)} cached figure(s)")
+                used = ", ".join(f"p{u['page'] or '-'} {u['at']}" for u in r.get("used") or []) or "(on no slide)"
+                print(f"{r['id']:<34} {state:<12} {used:<40} {where}")
+            print(f"{len(rows)} cached figure(s)" + ("; name one by its cache id or by the slide/element beside it" if rows else ""))
             return
         if key is None:
-            raise SystemExit(f"livedeck cache {a.action} [DIR] FIGURE (a cache id, slide id or page)")
+            raise SystemExit(f"livedeck cache {a.action} [DIR] FIGURE (a cache id, a page, a slide id or slide/element)")
         if a.action == "check":
             r = cache.check(Path(deck_dir), key, a.which)
             if a.json:
@@ -947,8 +964,8 @@ def main(argv=None) -> None:
     s.add_argument("slide"); s.add_argument("--json", action="store_true")
     s.add_argument("--no-provider", action="store_true", help="do not ask the deck's figure provider (faster)")
     s = add("fig", cmd_fig, "redraw a figure through the deck's figure provider and swap it in")
-    s.add_argument("target", help="page number, slide id or figure (id, file name or stem)")
-    s.add_argument("--figure", help="which figure, when the slide has several")
+    s.add_argument("target", help="page number, slide id, slide/element, or the figure's id on its slide or in the cache")
+    s.add_argument("--figure", help="which figure, when the slide has several: its id on the slide or its cache id")
     s.add_argument("--set", nargs="+", action="extend", default=[], metavar="KEY=VALUE", help="settings for this redraw (JSON values)")
     s.add_argument("--unset", nargs="+", action="extend", default=[], metavar="KEY", help="drop settings kept in recipe.set")
     s.add_argument("--reset", action="store_true", help="drop every setting kept in recipe.set")
@@ -959,7 +976,8 @@ def main(argv=None) -> None:
     s.add_argument("--force", action="store_true", help="with --undo: even if the file changed since the redraw")
     s.add_argument("--json", action="store_true")
     s = add("callout", cmd_callout, "highlight part of a figure on a slide, with an annotation beside it")
-    s.add_argument("target", help="page number, slide id or figure"); s.add_argument("--figure", help="which figure, when the slide has several")
+    s.add_argument("target", help="page number, slide id, slide/element or figure (as for fig)")
+    s.add_argument("--figure", help="which figure, when the slide has several: its id on the slide or its cache id")
     s.add_argument("--frac", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"), help="the region in fractions of the image")
     s.add_argument("--px", nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"), help="the region in pixels of the image file")
     s.add_argument("--text", help="the annotation (15.5 pt italic, beside the highlight)"); s.add_argument("--step", type=int)

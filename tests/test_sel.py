@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cache, cli, ops, selection, weekly
+from livedeck import cache, cli, figs, ops, selection, weekly
 from livedeck.model import Deck
 from livedeck.server import Background
 
@@ -116,6 +116,12 @@ def test_a_selected_figure_with_its_cache_code_data_and_redraw_command(deck: Pat
     assert info["element"] == {"id": "auc", "kind": "image", "role": "figure", "at": f"{TWO}/auc", "src": "figures/auc/figure.png"}
     assert info["figure"]["redraw"] == command and info["figure"]["redraw_missing"] is None
     assert info["figure"]["cache"]["dir"] == "figures/auc" and info["figure"]["provider"]["data"].endswith("figures/auc/data")
+    # what it prints names that one figure for the lookup every command uses (figs.resolve): the page with --figure,
+    # and the op address as it stands
+    resolved = Deck.load(deck).resolved()
+    for key, figure in ((str(n), "auc"), (info["element"]["at"], None)):
+        ref = figs.resolve(resolved, key, figure, want="figure", deck_dir=deck)
+        assert (ref.slide["id"], ref.el["id"]) == (TWO, "auc"), (key, figure)
     # the command it prints is one that works: the same words, with a setting, redraw the figure
     words = shlex.split(command.replace("KEY=VALUE", 'color="red"'))[1:]
     cli.main([*words, "--dry"])

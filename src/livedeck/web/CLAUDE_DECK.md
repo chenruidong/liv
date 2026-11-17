@@ -20,7 +20,9 @@ a second and shows a banner (with the line number) if the YAML does not parse. N
 p6 · auc"). `livedeck sel .` prints it: page, slide, step and element, and for a figure its cache, `draw.py` line,
 data, settings and the redraw command, with the record's age. Exit 0 only when an element is selected and the record
 is current; otherwise it lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same
-to each prompt as a `livedeck selection:` line (the SELECTION of an agent's brief).
+to each prompt as a `livedeck selection:` line (the SELECTION of an agent's brief). `sel` names the element as
+`slide/element`, which `show`, `fig` and `callout` take as it is; a figure the user names instead goes by any of its
+names (the note under `fig` in Commands).
 
 1. **Start with `livedeck show . N`** (N = the page number the user says, or a slide id). One call prints the slide
    and its line in `deck.yaml`, its elements and, for each figure, the file (a real file, or a link and where it goes),
@@ -94,7 +96,11 @@ livedeck lint . --json              # findings {slide, el, rule, level, value, m
 livedeck lint . --measure           # also measure text overflow in headless Chrome
 livedeck show . 8 [--json]          # page 8 (or a slide id): elements, boxes, steps, lint, figure files and code
 livedeck sel . [--json]             # what is selected in the editor ("this figure"): page, element, code, redraw command
-livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo, --figure ID
+livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo
+                                    # for 8 (show, shot, fig, callout, lint --slide): a page, a slide id,
+                                    # slide/element (as in an op's `at`) or a figure's id; a slide with two
+                                    # figures: --figure ITS_ID. A name that fits several is refused with the list
+                                    # to pick from; none is guessed.
 livedeck outline .                  # titles, takeaways and lint per slide
 livedeck op . '{"op": "set_text", "at": "slug/title", "text": "...", "expect": "old text"}'
 livedeck op . - < ops.jsonl          # many ops, one JSON per line, applied atomically

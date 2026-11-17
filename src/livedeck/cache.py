@@ -91,31 +91,24 @@ def folders(deck_dir: Path) -> list[Path]:
 
 
 def resolve(deck_dir: Path, key: str, figure: str | None = None) -> Path:
-    """A cache folder by id (``figures/<id>``), by a path inside it, or by slide id / page number (its figure, or
-    ``figure`` when it has several)."""
-    deck_dir = Path(deck_dir)
-    key = str(key).strip()
-    direct = deck_dir / "figures" / key
-    if (direct / CARD).is_file():
-        return direct
-    as_path = Path(os.path.expanduser(key))
-    candidate = as_path if as_path.is_absolute() else deck_dir / as_path
-    probe = candidate if candidate.is_dir() else candidate.parent
-    if probe != deck_dir and (probe / CARD).is_file():
-        return probe
+    """The cache folder a reference names, through the one lookup of every command (figs.resolve): a cache id
+    (``figures/<id>``, on a slide or not), a path inside the folder, a page number, a slide id, ``slide/element`` or a
+    figure's id on its slide; ``figure`` picks one figure of the slide.  A reference that names several cached figures
+    is refused with the list.  A deck.yaml that does not load still finds a cache by its id or path."""
     from . import figs
-    from .model import Deck
+    from .model import Deck, DeckError
+    deck_dir = Path(deck_dir)
     try:
-        deck = Deck.load(deck_dir)
-        slide = figs.find_slide(deck.resolved(), key)
-        el = figs.pick_figure(slide, key, figure)
+        resolved = Deck.load(deck_dir).resolved()
+    except DeckError as error:
+        direct = figs.cache_folder(deck_dir, key)
+        if direct is None:
+            raise CacheError(str(error)) from None
+        return direct
+    try:
+        return figs.resolve(resolved, key, figure, want="cache", deck_dir=deck_dir).folder
     except figs.FigError as error:
-        ids = ", ".join(p.name for p in folders(deck_dir)) or "none yet"
-        raise CacheError(f"{error}; cached figures: {ids}") from None
-    found = folder_of(deck_dir, el.get("src"))
-    if found is None:
-        raise CacheError(f"{el.get('src')} (slide {slide['id']}) is not in the figure cache: livedeck add . <its path>")
-    return found
+        raise CacheError(str(error)) from None
 
 
 def read_card(folder: Path) -> dict:
@@ -711,15 +704,19 @@ def _versions(py: str) -> dict | None:
 
 
 def listing(deck_dir: Path) -> list[dict]:
+    """One row per cache folder: its id, source, code entry, data, last check, and ``used``: every element that shows
+    it, as {page, slide, element, at} (``at`` is ``slide/element``, the name every command takes for exactly that
+    figure; the cache id is the folder's name, the element id the figure's name on its slide)."""
     deck_dir = Path(deck_dir).resolve()
-    used: dict[str, list[str]] = {}
+    used: dict[str, list[dict]] = {}
     try:
         from .model import Deck
         for s in Deck.load(deck_dir).resolved()["slides"]:
             for el in s["elements"]:
                 f = folder_of(deck_dir, el.get("src")) if el.get("kind") == "image" else None
                 if f is not None:
-                    used.setdefault(f.name, []).append(f"p{s['number'] or '-'} {s['id']}")
+                    used.setdefault(f.name, []).append({"page": s["number"], "slide": s["id"], "element": el["id"],
+                                                        "at": f"{s['id']}/{el['id']}"})
     except Exception:                                   # noqa: BLE001 - a broken deck still lists its cache
         pass
     rows = []
@@ -732,7 +729,9 @@ def listing(deck_dir: Path) -> list[dict]:
         code = card.get("code") if isinstance(card.get("code"), dict) else {}
         data = card.get("data") if isinstance(card.get("data"), list) else []
         size = sum(p.stat().st_size for p in (folder / "data").rglob("*") if p.is_file()) if (folder / "data").is_dir() else 0
-        rows.append({"id": folder.name, "source": (card.get("source") or {}).get("path"), "slides": used.get(folder.name, []),
+        on = used.get(folder.name, [])
+        rows.append({"id": folder.name, "source": (card.get("source") or {}).get("path"),
+                     "slides": [f"p{u['page'] or '-'} {u['slide']}" for u in on], "used": on,
                      "entry": code.get("entry"), "data_files": len(data), "data_bytes": size, "check": card.get("check"),
                      "python": card.get("python")})
     return rows

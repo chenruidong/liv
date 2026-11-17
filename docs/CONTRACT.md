@@ -212,21 +212,40 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 
 `serve [DIR] [--port 8781] [--no-open]`, `export [DIR] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
 `shot [DIR] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [DIR] SLIDE [--json] [--no-provider]`, `outline [DIR] [--json]`,
-`lint [DIR] [--json] [--measure]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
+`lint [DIR] [--json] [--measure] [--slide SLIDE]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
 `op [DIR] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the YAML diff),
-`fig [DIR] SLIDE [--figure ID] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
+`fig [DIR] SLIDE [--figure NAME] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
 `new DIR --from FIGURES_DIR [--title T]`, `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
-`add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure ID] [--json]`
+`add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure NAME] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
-FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure ID] (--frac | --px) X0 Y0 X1 Y1
+FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure NAME] (--frac | --px) X0 Y0 X1 Y1
 [--text T] [--step N] [--pad PT] [--id ID]`, `import SLIDES_PY -o DIR`, `guide [DIR]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
 `.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`.
-`FIGURE` (cache, py) is a cache id, a path inside a cache folder, or a slide id / page number (its figure).
-`DIR` defaults to the current folder; every command works without a running server. `SLIDE` (show, shot, fig) is a
-slide id, a page number (`8` or `p8`; hidden slides have none) or a figure (its id, file name, stem or src); an id
-wins over a page number. Give `DIR` and `SLIDE` before the options (`fig . 8 --set k=v`): `--set` takes every word
-after it.
+`DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
+options (`fig . 8 --set k=v`): `--set` takes every word after it.
+
+**References.** `SLIDE` (show, shot, `lint --slide`, fig, callout) and `FIGURE` (cache, py) go through one lookup,
+`figs.resolve(resolved, key, figure=None, *, want="slide" | "figure" | "cache", deck_dir=None) -> Ref(slide, el,
+folder)`. A reference is one of:
+
+- a page number (`8` or `p8`; hidden slides have none) or a slide id;
+- `slide/element`, the `at` of an op. Before the slash: a slide id, or a page number when no slide has that id. After
+  it: an element id, or, when the slide has no such element, another name of one of its figures (`4/learning-curve`).
+  An address names only that element;
+- a figure's name: its id on the slide, its cache id or cache folder (`figures/<id>`, §8), its `src`, file name or stem;
+- a path inside a cache folder (absolute, or from the deck folder); for cache and py also the id of a cache that no
+  slide shows.
+
+Names are compared exactly, never by similarity. Every match counts and none wins over another: a slide id does not
+win over a page number or over a cache of the same name. show, shot and lint take the one slide the reference names
+or leads to; fig and callout the one figure (a slide named by id or page stands for its figures, unless the reference
+also names one of them); cache and py the one cache folder (a cache shown on two slides is one cache and two figures).
+`--figure NAME` picks one figure of the slide the reference leads to: by its id on the slide, else by another of its
+names. A reference that names none or several is refused (exit 1); for several, with one line per candidate that
+starts with a reference naming only it: `slide/element` for a figure, `pN` for a slide (its id when it has no page),
+`figures/<id>` for a cache folder. `figs.find_slide` and `figs.pick_figure` are for a caller that holds a slide id
+and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): there the slide id is the slide.
 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
@@ -240,7 +259,8 @@ redraws it (`<DIR>/ld` when the deck has that wrapper, else `livedeck` when it i
 <python> -m livedeck`; then `fig DIR PAGE --figure ID --set KEY=VALUE`; every word quoted for the shell, so the
 command can be pasted when the deck's path has spaces), with the record's age and whether the editor page that made
 it is open. When `fig` could not work (a cache holding leads only, no provider) it says what is
-missing instead of a command. Exit 1 when the deck does not load.
+missing instead of a command. Exit 1 when the deck does not load. Both the page with `--figure ID` and the op address
+it prints (`slide/element`) are references of the lookup above that name that one figure.
 
 | status | exit | meaning | printed with it |
 | --- | --- | --- | --- |
@@ -345,6 +365,12 @@ scripts}` (a plot added from another figure's `analysis/`).
 settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly. `livedeck py` runs a script
 through `runpy` from the folder (so `analysis/numbers.py` cannot shadow Python's `numbers` module) with `code/` on
 `PYTHONPATH`, `MPLBACKEND=Agg` and `LIVEDECK_FIG`.
+
+`<id>` is the cache id (`add` makes it from the file name, or takes `--id`). The figure's id on a slide (`id` under
+`figures:`) is another name and may differ; every command takes either (§6, References). `cache list` prints, per
+cache folder, its id, the last check, `pN slide/element` for every element that shows it, and its code entry;
+`--json`: `[{id, source, slides: ["pN slide"], used: [{page, slide, element, at: "slide/element"}], entry, data_files,
+data_bytes, check, python}]`.
 
 `add` (status `added`, `cached` for the same file again, `refreshed` when the file changed: original and figure
 replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied, `copied` for
