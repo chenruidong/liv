@@ -142,18 +142,25 @@ font too small, built for the author's own iteration rather than for an audience
     any app that exports a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides). It reads the file with the
     standard library (`zipfile`, `xml.etree`: no python-pptx), never executes anything in it, follows no link out of
     it and refuses a part with a DTD. Each slide gets a template, by what it holds:
-    - a cover, or a centred title with a subtitle: `title`;
+    - a cover (the first slide: a title, short texts and at most one small picture), or a centred title with a
+      subtitle: `title`; a small picture stays small, as an image extra at its box (never the hero), and a title of
+      three or more lines gets a taller box with the subtitle under it;
     - a title, one to three pictures side by side and at most a caption: `figure`, with the caption as the takeaway
       and a `Source:` line as the cite;
     - a title and one block of text: `text`, with sub-bullets as `level`;
     - anything else: `free`, with every element at its box in pt, tables as one text extra per cell, and rules,
-      connectors and decorative pictures as image extras.
+      connectors, icons (a picture under 100 pt on both sides), decorative pictures and an image shown more than once
+      on the slide (by its bytes, not its name) as image extras. A statement, a title of 40 pt or more whose box runs
+      below the title band, keeps its box and type (`boxes.title`, `styles.title`) instead of moving to the top of an
+      empty page.
     The page scales to 960 x 540, centred when it is not 16:9, and font sizes scale with it. Text is never shrunk (a
     recorded autofit is ignored) and never moved into the notes, so overflow and word counts show up as ordinary lint
-    findings in livedeck's own renderer. The notes hold the speaker notes word for word, hidden slides stay hidden, and
+    findings in livedeck's own renderer. A text's line spacing comes in as its `leading` (exact points divided by the
+    size, a percentage as a share of a single line, 1.2 sizes), because its box was drawn for that spacing: a Claude
+    Slides export lost seven 1-2 pt overflows to this. The notes hold the speaker notes word for word, hidden slides stay hidden, and
     sections become the agenda (slides carry `section`). Shapes without text, charts, SmartArt, animations, colours and
-    paragraph spacing are not imported, and the import says so.
-    Every picture that is not decoration becomes a figure cache folder (decision 18) with its code part empty: `figure.yaml`
+    the space before and after paragraphs are not imported, and the import says so.
+    Every picture that is not decoration (not thin, small, marked decorative or repeated) becomes a figure cache folder (decision 18) with its code part empty: `figure.yaml`
     records where it was found (`source: {presentation, part, sha256, ...}`, with no `path`, so it is never stale) and
     leaves `code`, `data` and `python` empty, and `draw.py` is the skeleton. That folder is the manifest the user
     meant. A person, or an agent the user asks (the deck guide's "Linking a picture to its code"), fills it in, and
