@@ -42,9 +42,10 @@ Do these in order, without asking, then report in 3 to 6 lines:
      a new point: `{"op": "add_point", "section": "neural-analysis", "label": "World decoding", "text": "<one
      sentence: the result, attempt or question>", "slide": {"body": [...], "figures": [...]}}`.
    - When the first real section exists, remove the template's example: `{"op": "remove_section", "section": "example"}`.
-4. **Fit each figure to its slot:** after its cache check passes, `./ld fig . PAGE --figure ID --set fit_slot=true`
-   redraws it at the slot's size in the presentation style (figure-style's poster profile: 20 pt text, thick lines,
-   no top or right spines, a transparent background). Read the report and the diff it names.
+4. **Fit each figure to its slot:** after its cache check passes, `./ld fig . ID --set fit_slot=true` (ID: its
+   cache id, as in `cache check`) redraws it at the slot's size in the presentation style (figure-style's poster
+   profile: 20 pt text, thick lines, no top or right spines, a transparent background). Read the report and the
+   diff it names.
 5. **Look:** `./ld shot . PAGE -o /tmp/pN.png --step S` for the slides you wrote, and `./ld lint . --measure`.
    Fix what the lint says without shrinking text.
 
@@ -71,8 +72,9 @@ Do these in order, without asking, then report in 3 to 6 lines:
   `./ld add . ../<last week>/figures/<id>/figure.png` (the cache comes along).
 - **Summary:** what you found and the proposed next steps, two to four bullets.
 - **Figures:** axes labelled, a legend, units; the subagent records gaps in `checklist` and the lint shows them.
-  Call out what matters: `./ld callout . PAGE --figure ID --frac X0 Y0 X1 Y1 --text "…" --step S` draws a
-  highlight over that part of the image (fractions of its width and height) and a 15.5 pt annotation beside it.
+  Call out what matters: `./ld callout . ID --frac X0 Y0 X1 Y1 --text "…" --step S` (ID: the figure's cache id, or
+  `SLIDE/ELEMENT`) draws a highlight over that part of the image (fractions of its width and height) and a 15.5 pt
+  annotation beside it.
 - Dense detail (method, reading guide, caveats) goes in the slide's `notes`, never on the slide.
 
 ## The slide format
@@ -99,8 +101,8 @@ slides:
       - {text: 'AUC 0.71 for PP vs PM (null 0.50 ± 0.03): the world is in the population before the outcome.', step: 2}
       - {text: The difference starts 1 s before the outcome., step: 3}
     figures:
-      - {id: auc, src: figures/decoding-auc/figure.png, step: 2}
-      - {id: time, src: figures/decoding-time/figure.png, step: 3}
+      - {id: decoding-auc, src: figures/decoding-auc/figure.png, step: 2}     # id: the cache id, so it has one name
+      - {id: decoding-time, src: figures/decoding-time/figure.png, step: 3}
     extras:                                                    # callouts: highlight + annotation
       - {id: hl, type: rect, box: [760, 360, 70, 60], stroke: callout, width: 2, step: 3}
       - {id: hl-note, type: text, text: the epoch that matters, box: [830, 360, 120, 50], style: annotation, step: 3}
@@ -130,8 +132,15 @@ draw.py        PYTHON draw.py OUT [--set JSON] [--box W_IN H_IN]: draws from cod
 code/  data/  analysis/
 ```
 
-- `./ld cache list .` (state of every figure), `./ld cache check . ID` (redraw with the defaults == original?),
-  `./ld cache show . ID` (the card and settings), `./ld show . PAGE` (the slide, its figures and their cache).
+- `./ld cache list .` (every cached figure: its check, and the page and `slide/element` that show it),
+  `./ld cache check . ID` (redraw with the defaults == original?), `./ld cache show . ID` (the card and settings),
+  `./ld show . PAGE` (the slide, its figures and their cache).
+- **A figure can have two names:** its cache id (the folder `figures/<id>/`; `add` and `cache list` print it) and its
+  id on the slide (`id:` under `figures:`; write the cache id there for a new figure, never rename an existing one).
+  Where a command takes a figure or a slide (`fig`, `callout`, `show`, `shot`, `cache`, `py`), any of these works: the
+  cache id, the id on the slide, a page (`6`), a slide id, or `slide/element` (as in an op's `at`). `--figure NAME`
+  picks one figure of a slide that has two. A name that fits several figures is refused with the `slide/element` of
+  each to choose from; a similar name is never guessed.
 - **Tweaks** ("thicker lines on page 6"): `./ld fig . 6 --set linewidth=3` when the knob exists (the value is
   written into settings.json, the old drawing kept for `--undo`); when it does not, add it: a keyword in
   `draw.py`/`code/` with a default that keeps the old drawing, an entry in settings.json, then `fig --set`.

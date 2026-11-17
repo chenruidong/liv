@@ -172,6 +172,12 @@ file (a link is replaced, its target is never written) and keeps the setting in 
 replaces nothing, `--undo` puts the previous file or link back, and `--edit` copies the drawing code into the
 deck's overlay when a setting does not exist yet. The protocol is in [docs/CONTRACT.md](docs/CONTRACT.md) §8.
 
+`8` is a page number. Wherever a command takes a slide or a figure (`show`, `shot`, `fig`, `callout`, `lint --slide`,
+`cache`, `py`) it also takes a slide id, `slide/element` (the address ops use) or a figure's name: its id on the
+slide, its cache id, its file name. All of them go through one lookup, which matches names exactly and takes no first
+match: a name that fits several slides or figures (`figure`, on four slides of `examples/talk`) is refused with the
+list, each line starting with what to type instead.
+
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
 each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
 its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
@@ -202,11 +208,17 @@ of its own, built in one Claude conversation from figure paths:
 livedeck new --weekly "$DROPBOX/projects/presentation/weekly/2026-10-15"   # only the template; Last week from last week's deck
 cd "$DROPBOX/projects/presentation/weekly/2026-10-15" && ./ld serve .     # or the browser pane: .claude/launch.json
 ./ld add . PATH1 PATH2                    # each figure into figures/<id>/, with leads to its code, data and threads
+./ld cache list .                         # every cached figure: its check, and the page and slide/element showing it
 ./ld cache check . ID                     # does the cached code redraw the original pixel for pixel?
-./ld fig . 6 --figure ID --set fit_slot=true   # redraw it for its slot in the presentation style
+./ld fig . ID --set fit_slot=true         # redraw it for its slot in the presentation style
 ./ld py . ID -c "..."                     # a quick analysis against the figure's cached data
-./ld callout . 6 --figure ID --frac 0.6 0.1 0.9 0.4 --text "this epoch" --step 3
+./ld callout . ID --frac 0.6 0.1 0.9 0.4 --text "this epoch" --step 3
 ```
+
+`ID` is the figure's cache id (its folder, `figures/<id>/`). A figure may be called something else on its slide
+(`id:` under `figures:`), so every command that takes a figure or a slide takes any of its names: the cache id, the
+id on the slide, a page (`6`), a slide id, or `slide/element` as in an op. `--figure NAME` picks one figure of a slide
+that has two.
 
 The deck looks like the template (Helvetica Neue on grey, Section / Point headers, italic sentence bullets, figures on
 the right, builds of one new thing each) and lints by it instead of the talk's rules. Its sections and points are one
@@ -260,7 +272,7 @@ src/livedeck/
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
   importer.py    converts a v0 slides.py deck into a livedeck folder
-  figs.py        figures for agents: slides by page, `protect`, the figure provider, redraw, pixel diff, undo
+  figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
   guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`)
