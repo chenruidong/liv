@@ -5,13 +5,38 @@
 subagent), and ``.claude/agents/`` holds those subagents (``web/agents/``: deck-edit, figure-cache, livedeck-dev).
 ``livedeck new`` and ``import`` write them; ``livedeck guide DIR`` brings an older deck's up to date and keeps every
 file it replaces under ``.livedeck/guide-<time>/``.
+
+They also install the selection hook: ``.claude/hooks/livedeck-selection.sh`` runs ``livedeck sel DECK --hook`` and
+``.claude/settings.json`` names it under ``hooks.UserPromptSubmit``, so Claude Code gets one line with every prompt
+saying what is selected in the deck's editor (plain stdout of that hook is added to the conversation as context).
+The settings file is merged into, never replaced: everything else in it stays, and the hook is there once.
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import json
+import sys
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent / "web"
+HOOK = ".claude/hooks/livedeck-selection.sh"
+SETTINGS = ".claude/settings.json"
+HOOK_ENTRY = {"type": "command", "command": f'"$CLAUDE_PROJECT_DIR"/{HOOK}', "timeout": 10}
+"""The hook in settings.json: Claude Code runs it from any working directory (``CLAUDE_PROJECT_DIR`` is the folder
+the session started in, the deck), waits at most ``timeout`` seconds and adds what it prints to the prompt."""
+HOOK_SCRIPT = """#!/bin/sh
+# livedeck, for Claude Code (written by `livedeck new` and `livedeck guide`; .claude/settings.json runs it with every
+# prompt): one line saying what is selected in this deck's editor, which is what "this figure" in the prompt means.
+# It prints nothing when no editor of the deck is running, when nothing is selected or when anything goes wrong, and
+# always exits 0, so it never holds up or blocks a prompt.
+DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || exit 0
+PY="{python}"; SRC="{src}"
+if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
+[ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ] || exit 0
+PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m livedeck sel "$DECK" --hook 2>/dev/null </dev/null
+exit 0
+"""
 
 
 def shipped(weekly: bool) -> dict[str, Path]:
@@ -45,4 +70,62 @@ def install(folder: Path, weekly: bool, replace: bool = True) -> list[tuple[str,
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
         out.append((rel, "written" if old is None else f"replaced (the old one: {(keep / rel).relative_to(folder)})"))
-    return out
+    return out + install_hook(folder, keep, replace)
+
+
+def hook_script() -> str:
+    """The hook script for this livedeck: its python and source folder, else the standard clone (as ``ld`` does)."""
+    return HOOK_SCRIPT.format(python=sys.executable, src=Path(__file__).resolve().parents[1])
+
+
+def install_hook(folder: Path, keep: Path, replace: bool = True) -> list[tuple[str, str]]:
+    """Write the selection hook's script and name it in ``.claude/settings.json`` (module docstring).  The settings
+    file keeps everything it holds (other hooks, permissions, unknown keys); a file that is not a JSON object, or
+    whose ``hooks`` are not shaped as Claude Code's, is left alone and said so."""
+    folder = Path(folder)
+    out = []
+    script, text = folder / HOOK, hook_script()
+    old = script.read_text(encoding="utf-8") if script.is_file() else None
+    if old == text:
+        out.append((HOOK, "unchanged"))
+    elif old is not None and not replace:
+        out.append((HOOK, "kept"))
+    else:
+        if old is not None:
+            (keep / HOOK).parent.mkdir(parents=True, exist_ok=True)
+            (keep / HOOK).write_text(old, encoding="utf-8")
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(text, encoding="utf-8")
+        out.append((HOOK, "written" if old is None else f"replaced (the old one: {(keep / HOOK).relative_to(folder)})"))
+    script.chmod(0o755)
+
+    path = folder / SETTINGS
+    old = path.read_text(encoding="utf-8") if path.is_file() else None
+    left = "kept as it is: {why}, so the selection hook is not in it (add it by hand under hooks.UserPromptSubmit)"
+    try:
+        before = json.loads(old) if old is not None and old.strip() else {}
+    except ValueError:
+        return out + [(SETTINGS, left.format(why="it is not valid JSON"))]
+    data = copy.deepcopy(before)
+    hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
+    groups = hooks.setdefault("UserPromptSubmit", []) if isinstance(hooks, dict) else None
+    if not isinstance(groups, list):
+        return out + [(SETTINGS, left.format(why="its hooks are not an object of lists"))]
+    found = False
+    for group in groups:
+        entries = group.get("hooks") if isinstance(group, dict) else None
+        for k, entry in enumerate(entries if isinstance(entries, list) else []):
+            if isinstance(entry, dict) and "livedeck-selection" in str(entry.get("command", "")):
+                found = True
+                entries[k] = {**entry, **HOOK_ENTRY}
+    if not found:
+        groups.append({"hooks": [dict(HOOK_ENTRY)]})
+    if data == before:
+        return out + [(SETTINGS, "unchanged")]
+    if old is not None:
+        (keep / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
+        (keep / SETTINGS).write_text(old, encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    what = "written" if old is None else f"selection hook added, the rest kept (the old one: {(keep / SETTINGS).relative_to(folder)})"
+    return out + [(SETTINGS, what)]

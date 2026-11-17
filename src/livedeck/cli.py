@@ -1,12 +1,13 @@
 """Command line: ``livedeck serve | export | shot | show | fig | add | cache | py | outline | lint | check | fmt | op | new |
-import | guide | save | verify``.
+import | guide | save | verify | sel``.
 
 Every command works on a deck folder (default: the current folder) and without a running editor; ``export`` and
 ``shot`` start a temporary server when none is running.  ``lint --json``, ``show --json`` and ``op`` are the
 machine-readable surface for agents (docs/CONTRACT.md §6).  ``show``, ``shot`` and ``fig`` take a slide id or a page
 number (``8``); ``fig`` redraws a figure through the deck's figure provider (figs.py, CONTRACT.md §8).  ``add`` puts
 figures into the deck's figure cache, ``cache`` checks and lists it, ``py`` runs a quick analysis against a cached
-figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.
+figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.  ``sel`` says what the user
+has selected in the editor (selection.py): what "this figure" means in a request.
 """
 from __future__ import annotations
 
@@ -14,8 +15,10 @@ import argparse
 import difflib
 import json
 import os
+import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -217,6 +220,185 @@ def _measured(deck: Deck) -> dict | None:
         return json.loads((deck.dir / ".livedeck" / "layout.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+# ------------------------------------------------------------------------------------- the editor's selection ---
+def cmd_sel(a):
+    """What is selected in the editor (selection.py): the slide, the step and the element and, for a figure, its cache
+    folder, draw.py line, data, settings and the command that redraws it.  Exit 0 only when an element is selected and
+    the record is current; otherwise the candidates and exit 3 (a slide, no element), 4 (stale or gone) or 5 (nothing
+    recorded).  ``--hook``: one line for Claude Code's prompt hook, or nothing; never fails."""
+    if a.hook:
+        import signal
+        timed = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+        try:
+            if timed:                                   # a hook that hangs holds the prompt up: give up after 4 s
+                before = signal.signal(signal.SIGALRM, _hook_timeout)
+                signal.setitimer(signal.ITIMER_REAL, 4)
+            _sel_hook(a)
+        except BaseException:                           # noqa: BLE001 - a prompt hook must never fail or block a prompt
+            pass
+        finally:
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, before)
+        return
+    from . import selection
+    deck = _deck(a.dir)
+    info = _selection(deck, a.dir, use_provider=not a.no_provider)
+    if a.json:
+        print(json.dumps(info, ensure_ascii=False, indent=1))
+    else:
+        print("\n".join(_sel_lines(info)))
+    sys.exit(selection.EXIT[info["status"]])
+
+
+def _hook_timeout(*_):
+    raise TimeoutError("livedeck sel --hook took too long")
+
+
+def _sel_hook(a) -> None:
+    from . import selection
+    deck = Deck.load(Path(a.dir))
+    rec = selection.read(deck.dir)
+    if not rec.get("editor"):                           # no editor running: nobody is looking at a selection
+        return
+    text = selection.line(selection.resolve(deck.resolved(), rec), f"{_program(deck, a.dir)} sel {shlex.quote(a.dir)}")
+    if text:
+        print(text)
+
+
+def _program(deck: Deck, dir_arg: str) -> str:
+    """How to run livedeck for this deck, so that a command printed with it works as it stands, pasted into a shell
+    (quoted: decks live under paths with spaces): the deck's ``ld`` wrapper when it has one (weekly decks), else
+    ``livedeck`` when that is installed, else this python and source."""
+    import shutil
+    if (deck.dir / "ld").is_file():
+        return shlex.quote(os.path.join(dir_arg, "ld"))
+    if shutil.which("livedeck"):
+        return "livedeck"
+    return f"PYTHONPATH={shlex.quote(str(Path(__file__).resolve().parents[1]))} {shlex.quote(sys.executable)} -m livedeck"
+
+
+def _selection(deck: Deck, dir_arg: str, use_provider: bool = True) -> dict:
+    """selection.resolve for this deck, plus the slide's line in deck.yaml and, for a selected figure, ``figure``: its
+    details as in ``show`` with ``redraw`` (the command, or None with ``redraw_missing`` saying what is missing)."""
+    from . import figs, selection
+    resolved = deck.resolved()
+    info = selection.resolve(resolved, selection.read(deck.dir))
+    if info["slide"]:
+        slide = next(s for s in resolved["slides"] if s["id"] == info["slide"]["id"])
+        info["slide"]["line"] = figs.slide_line(deck, slide)
+        el = info["element"]
+        if el and el.get("role") == "figure":
+            one = dict(slide, elements=[e for e in slide["elements"] if e["id"] == el["id"]])
+            fig = _figure_details(deck, one, use_provider=use_provider)[0]
+            missing = _redraw_missing(deck, fig) if use_provider else None
+            command = (f"{_program(deck, dir_arg)} fig {shlex.quote(dir_arg)} {shlex.quote(str(slide['number'] or slide['id']))} "
+                       f"--figure {shlex.quote(el['id'])} --set KEY=VALUE")
+            info["figure"] = dict(fig, redraw=None if missing or not use_provider else command, redraw_missing=missing)
+    info["exit"] = selection.EXIT[info["status"]]
+    return info
+
+
+def _redraw_missing(deck: Deck, fig: dict) -> str | None:
+    """Why ``livedeck fig`` cannot redraw this figure as things are (None when it can)."""
+    from . import cache
+    folder = cache.folder_of(deck.dir, fig.get("src"))
+    if folder is not None:
+        draw = folder / cache.DRAW
+        text = draw.read_text(encoding="utf-8") if draw.is_file() else None
+        if text is None or "draw.py is not filled in yet" in text:
+            return (f"{_rel(deck, draw)} is not {'there' if text is None else 'filled in'} yet (the cache holds leads only): build it "
+                    f"first (a figure-cache agent with DECK and ID {folder.name}; the deck's CLAUDE.md, 'The figure cache')")
+        return None
+    if fig.get("provider_error"):
+        return f"the deck's figure provider failed: {fig['provider_error'].splitlines()[0][:160]}"
+    if not fig.get("provider"):
+        return ("the figure is not in the figure cache and deck.yaml has no figure_provider "
+                "(livedeck add DIR <the original's path> puts it in the cache)")
+    return None
+
+
+def _sel_lines(info: dict) -> list[str]:
+    from . import selection
+    out = []
+    slide, el, status = info["slide"], info["element"], info["status"]
+    when = selection.age(info["age_s"])
+    state = selection.live(info, address=True)
+    step = f", step {info['step']} of {slide['steps']}" if slide and slide["steps"] > 1 else ""
+    spot = f"{selection.where(info)}{' / ' + el['id'] if el else ''}{step}" if slide else ""
+    if status == "selected":
+        out.append(f"selected   {spot}  ({when}; {state})")
+    elif status == "slide":
+        out.append(f"slide      {spot}: no element is selected  (recorded {when}; {state})")
+    else:
+        out.append(f"{status:<10} {info['why']}")
+        if slide:
+            out.append(f"last       {spot}  ({when}; {state})")
+    if slide and status in ("selected", "slide"):
+        out.append(f"           {slide['template']} slide{' ' + json.dumps(slide['title'], ensure_ascii=False) if slide['title'] else ''}, deck.yaml line {slide.get('line') or '?'}")
+    if el and status == "selected":
+        kind = "figure" if el.get("role") == "figure" else f"{el.get('kind')} ({el.get('role')})"
+        out.append(f"element    {kind}  {el.get('src') or ''}  op address {el['at']}".replace("    op", "  op"))
+        if el.get("kind") == "text":
+            out.append(f"text       {json.dumps(el.get('text') or '', ensure_ascii=False)[:300]}")
+        if info.get("figure"):
+            out += _sel_figure_lines(info["figure"])
+    if status != "selected":
+        cands = info["candidates"]
+        head = "the figures on this slide" if info["candidates_from"] == "slide" else "the deck's figures"
+        if not cands:
+            out.append(f"candidates {head}: none")
+        for k, c in enumerate(cands):
+            place = "" if info["candidates_from"] == "slide" else f"p{c['page'] or '-'} {c['slide']} / "
+            only = "   (the only figure on this slide)" if len(cands) == 1 and info["candidates_from"] == "slide" else ""
+            out.append(f"{'candidates' if k == 0 else '          '} {place}{c['figure']}  {c['src']}{only}")
+        if status != "slide":
+            out.append("           " + ("ask the user whether they mean the last selection; do not assume it" if status == "stale"
+                                        else "ask the user which one they mean; do not pick one"))
+    return out
+
+
+def _sel_figure_lines(fig: dict) -> list[str]:
+    out = []
+    cache = fig.get("cache")
+    info = fig.get("provider") or {}
+    if cache:
+        check = cache.get("check") or {}
+        state = ("redraws the original exactly" if check.get("ok") else f"redraw differs: {check.get('pixels_changed')} px"
+                 if check.get("pixels_changed") is not None else "check failed" if check.get("error") else "not checked yet")
+        out.append(f"cache      {cache.get('dir')}/  ({'built' if cache.get('built') else 'leads only'}; {state})"
+                   + ("  [STALE: the original changed]" if cache.get("stale") else ""))
+    entry = info.get("entry") or {}
+    if entry and not fig.get("redraw_missing"):
+        out.append(f"draw       {_short(fig, entry.get('file'))}:{entry.get('line', '?')}")
+    chain = " -> ".join(f"{fn.get('name')} {_short(fig, fn.get('file'))}:{fn.get('line', '?')}" for fn in info.get("functions") or [])
+    if chain:
+        out.append(f"draws      {chain}")
+    if info.get("data"):
+        out.append(f"data       {_short(fig, info['data'])}")
+    recipe = fig.get("recipe") if isinstance(fig.get("recipe"), dict) else {}
+    chosen = recipe.get("set") or {}
+    settings = []
+    for s in info.get("settings") or []:
+        value = chosen.get(s["name"], s.get("value"))
+        default = f" (default {json.dumps(s['default'])})" if "default" in s and s["default"] != value else ""
+        settings.append(f"{s['name']}={json.dumps(value, ensure_ascii=False)[:40]}{default}")
+    if settings:
+        out.append("settings   " + "\n           ".join(_wrap(settings, 100)))
+    if fig.get("redraw"):
+        out.append(f"redraw     {fig['redraw']}   (--dry draws without replacing, --undo goes back)")
+    elif fig.get("redraw_missing"):
+        out.append(f"redraw     not possible yet: {fig['redraw_missing']}")
+    return out
+
+
+def _short(fig: dict, path) -> str:
+    """A path inside the figure's cache folder as ``figures/<id>/...``; any other path as it is."""
+    text, folder = str(path or "?"), (fig.get("cache") or {}).get("dir")
+    mark = f"/{folder}/" if folder else None
+    return text[text.index(mark) + 1:] if mark and mark in text else text
 
 
 def cmd_outline(a):
@@ -702,7 +884,8 @@ def cmd_import(a):
 
 
 def cmd_guide(a):
-    """Bring a deck's agent guides (CLAUDE.md, .claude/orchestrator.md, .claude/agents/) up to this livedeck's (guide.py)."""
+    """Bring a deck's agent guides (CLAUDE.md, .claude/orchestrator.md, .claude/agents/) and its selection hook
+    (.claude/hooks/, .claude/settings.json) up to this livedeck's (guide.py)."""
     from . import guide
     deck = _deck(a.dir)
     for rel, what in guide.install(deck.dir, weekly=deck.doc.get("kind") == "weekly"):
@@ -810,9 +993,14 @@ def main(argv=None) -> None:
     s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
     s = add("import", cmd_import, "convert an old slides.py deck", dir_positional=False)
     s.add_argument("slides_py"); s.add_argument("-o", "--out", required=True); s.add_argument("--figures")
-    add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/")
+    add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
+                            "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")
     add("verify", cmd_verify, "export twice and compare bytes")
+    s = add("sel", cmd_sel, "what is selected in the editor: slide, element and, for a figure, its code, data and redraw command")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--no-provider", action="store_true", help="do not ask the figure's provider for its code and settings")
+    s.add_argument("--hook", action="store_true", help="one line for Claude Code's prompt hook, or nothing; always exit 0")
     a = p.parse_args(argv)
     a.fn(a)
 

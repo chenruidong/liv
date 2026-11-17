@@ -16,6 +16,12 @@ a second and shows a banner (with the line number) if the YAML does not parse. N
 
 ## Fast path: "page N" requests
 
+**"This figure", "this slide", "here"** mean what the user has selected in the editor (its chip reads "Claude sees:
+p6 · auc"). `livedeck sel .` prints it: page, slide, step and element, and for a figure its cache, `draw.py` line,
+data, settings and the redraw command, with the record's age. Exit 0 only when an element is selected and the record
+is current; otherwise it lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same
+to each prompt as a `livedeck selection:` line (the SELECTION of an agent's brief).
+
 1. **Start with `livedeck show . N`** (N = the page number the user says, or a slide id). One call prints the slide
    and its line in `deck.yaml`, its elements and, for each figure, the file (a real file, or a link and where it goes),
    whether it is protected, and, if the deck has a `figure_provider`, the code that draws it (`entry` and `draws` with
@@ -87,6 +93,7 @@ livedeck check .                    # schema and files, with line numbers
 livedeck lint . --json              # findings {slide, el, rule, level, value, message, fix}; exit 1 on errors
 livedeck lint . --measure           # also measure text overflow in headless Chrome
 livedeck show . 8 [--json]          # page 8 (or a slide id): elements, boxes, steps, lint, figure files and code
+livedeck sel . [--json]             # what is selected in the editor ("this figure"): page, element, code, redraw command
 livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo, --figure ID
 livedeck outline .                  # titles, takeaways and lint per slide
 livedeck op . '{"op": "set_text", "at": "slug/title", "text": "...", "expect": "old text"}'
@@ -104,5 +111,6 @@ promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks 
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text or box you saw) so a stale edit is
 refused instead of overwriting someone else's change.
 
-`.livedeck/state.json` holds the slide, step and selection currently open in the editor ("this slide" means that
-one); `.livedeck/lint.json` and `.livedeck/layout.json` hold the latest lint and measured boxes.
+`.livedeck/state.json` is the selection record behind `livedeck sel` (use `sel`: it checks the record against the
+deck and says when it is stale); `.livedeck/lint.json` and `.livedeck/layout.json` hold the latest lint and measured
+boxes.

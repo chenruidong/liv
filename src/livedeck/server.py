@@ -20,6 +20,8 @@ import hashlib
 import json
 import os
 import re
+import select
+import socket
 import subprocess
 import sys
 import threading
@@ -48,12 +50,22 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/api/upload", "api.upload"), ("/api/figure/set", "api.figure.redraw"),
           ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"), ("/api/*", "api")]
 """Route classes of the access log (exact paths, or prefixes ending in *; first match wins), never the path itself:
-``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` and ``api.layout`` the
-editor's own posts after a move or a render, ``health`` other livedeck commands asking which deck runs here."""
+``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` the editor's posts of the
+selection and ``livedeck sel`` reading it, ``api.layout`` the editor's own posts after a render, ``health`` other
+livedeck commands asking which deck runs here."""
 
 
 def _now() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _when(text) -> dt.datetime | None:
+    """The time in a record's ``at`` (ISO, with its offset), or None."""
+    try:
+        when = dt.datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.astimezone()
 
 
 def _lint(resolved: dict, measured: dict | None) -> list[dict]:
@@ -88,7 +100,9 @@ class Session:
         self.bad_text: str | None = None                # the file text behind `error`, so catch_up reads it once
         self.state_dir = self.dir / STATE_DIR
         self.state_dir.mkdir(exist_ok=True)
-        self.state = self._read_json("state.json") or {}
+        self.state = self._read_json("state.json") or {}   # what the editor has selected (set_state, `livedeck sel`)
+        self.pages: dict[str, int] = {}                 # editor pages with an open event stream, by their tab id
+        self.state_seq = 0                              # moves when the record or its page's being open does (wait)
         self.measured = None                      # a browser posts the measured layout after its first render
         self.last_lint: str | None = None
         self.port: int | None = None
@@ -191,7 +205,7 @@ class Session:
             findings = [f.as_dict() for f in (self.deck.findings if self.deck is not None else [])]
             return {
                 "rev": self.rev.rev, "deck": resolved, "lint": _lint(resolved, self.measured) if self.deck else [],
-                "findings": findings, "error": self.error, "state": self.state,
+                "findings": findings, "error": self.error, "state": self.state, "state_open": self.state_open(),
                 "can_undo": bool(self.undo), "can_redo": bool(self.redo), "git": self.git_info(),
                 "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
                 "journal": self._journal_tail(8),
@@ -281,13 +295,83 @@ class Session:
             self.rev.bump(summary)
             return {"rev": self.rev.rev, "summary": summary}
 
-    def set_state(self, state: dict) -> dict:
+    def set_state(self, body: dict) -> dict:
+        """Record what the user has selected in the editor (``.livedeck/state.json``; ``livedeck sel`` and the prompt
+        hook read it): ``{slide, step, selection, tab, at, n, rev}``.  Only the page the user is using writes it:
+
+        * ``ago`` (ms): the user's click or key in page ``tab``, that long before the post (the page's own clock
+          measures it, so a device whose clock is off records the right time).  It becomes the record, with that
+          time, unless another page holds a newer one (a page left in the background posting late);
+        * ``adopt``: the page that made the record is closed, and this open page shows the same selection (a reload)
+          or the record names a slide or element the deck no longer has: the record moves to it, keeping its time
+          when the selection is the same.  Refused while the page that made it is open;
+        * neither: the page that holds the record corrects it without a user action (the selected element was
+          removed, an op selected the element it made).  From any other page it is a re-render: ignored.
+
+        A re-render or a background page therefore never overwrites the selection.  Returns ``{state, open}`` (and
+        ``kept: true`` when the post was ignored)."""
         with self.lock:
-            self.state = {k: state.get(k) for k in ("slide", "step", "selection") if k in state}
-            self.state["rev"] = self.rev.rev
-            self.state["at"] = _now()
+            new = {k: body.get(k) for k in ("slide", "step", "selection")}
+            tab = str(body["tab"])[:40] if body.get("tab") else None
+            old = self.state
+            same = all(old.get(k) == new[k] for k in new)
+            other = tab is not None and tab != old.get("tab")
+            now = dt.datetime.now().astimezone()
+            before = _when(old.get("at"))
+            ago = body.get("ago")
+            if isinstance(ago, (int, float)) and not isinstance(ago, bool):
+                when = now - dt.timedelta(milliseconds=min(max(float(ago), 0.0), 7 * 86400e3))
+                if other and before is not None and when < before:
+                    return {"state": old, "open": self.state_open(), "kept": True}
+            elif body.get("adopt"):
+                if other and self.state_open():
+                    return {"state": old, "open": True, "kept": True}
+                when = before if same and before is not None else now
+            elif other:
+                return {"state": old, "open": self.state_open(), "kept": True}
+            else:
+                when = before if same and before is not None else now
+            self.state = {**new, "tab": tab, "at": when.isoformat(timespec="seconds"),
+                          "n": int(old.get("n") or 0) + 1, "rev": self.rev.rev}
             self._write_json("state.json", self.state)
-            return {}
+            self._state_moved()
+            return {"state": self.state, "open": self.state_open()}
+
+    def state_open(self) -> bool:
+        """Whether the editor page that made the selection record is open now (its event stream is)."""
+        tab = self.state.get("tab")
+        return bool(tab) and self.pages.get(tab, 0) > 0
+
+    def state_info(self) -> dict:
+        """``GET /api/state``: the record, whether the page that made it is still open, and how many editor pages are."""
+        with self.lock:
+            return {"state": self.state, "open": self.state_open(), "pages": len(self.pages), "rev": self.rev.rev,
+                    "dir": str(self.dir)}
+
+    def page_stream(self, tab: str, opened: bool) -> None:
+        """An editor page opened or closed its event stream (a page that reconnects holds two for a moment)."""
+        if not tab:
+            return
+        with self.lock:
+            was = self.state_open()
+            n = self.pages.get(tab, 0) + (1 if opened else -1)
+            if n > 0:
+                self.pages[tab] = n
+            else:
+                self.pages.pop(tab, None)
+            if was != self.state_open():                       # the other pages hear that the record's page closed
+                self._state_moved()
+
+    def _state_moved(self) -> None:
+        with self.rev.cond:                                  # every open page hears of it (`event: state`)
+            self.state_seq += 1
+            self.rev.cond.notify_all()
+
+    def wait(self, rev: int, seq: int, timeout: float = 15.0) -> tuple[int, int]:
+        """Block until the revision or the selection record (``state_seq``) moves; returns both as they are now."""
+        with self.rev.cond:
+            self.rev.cond.wait_for(lambda: self.rev.rev != rev or self.state_seq != seq, timeout=timeout)
+            return self.rev.rev, self.state_seq
 
     def set_layout(self, measured: dict) -> dict:
         """Store the browser's measured page model; when it changes the lint, push the new findings to every page."""
@@ -506,6 +590,7 @@ def build_app(session: Session) -> App:
     app.post["/api/undo"] = lambda b: session.step("undo")
     app.post["/api/redo"] = lambda b: session.step("redo")
     app.post["/api/state"] = session.set_state
+    app.get["/api/state"] = lambda q: session.state_info()
     app.post["/api/layout"] = session.set_layout
     app.post["/api/save"] = lambda b: session.save_git(str(b.get("message", "")))
     app.post["/api/export"] = lambda b: session.export(bool(b.get("final")), bool(b.get("handout")), b.get("out"))
@@ -524,19 +609,41 @@ def build_app(session: Session) -> App:
         handler.send_header("Connection", "keep-alive")
         handler.send_header("X-Accel-Buffering", "no")
         handler.end_headers()
-        rev = -1
+        tab = str(query.get("tab") or "")[:40]            # an editor page names itself; the projector does not
+        session.page_stream(tab, True)
+
+        def closed() -> bool:                               # the page went away: its end of the stream reads as empty
+            try:
+                ready, _, _ = select.select([handler.connection], [], [], 0)
+                return bool(ready) and handler.connection.recv(1, socket.MSG_PEEK) == b""
+            except (OSError, ValueError):
+                return True
+
+        rev, seq, quiet = -1, -1, 0.0
         try:
             while True:
-                new = session.rev.wait(rev, timeout=15.0)
-                if new == rev:
-                    handler.wfile.write(b"event: ping\ndata: {}\n\n")
-                else:
-                    rev = new
-                    body = json.dumps(session.payload(), ensure_ascii=False)
+                new, moved = session.wait(rev, seq, timeout=2.0)
+                if new != rev:
+                    rev, seq, quiet = new, moved, 0.0
+                    body = json.dumps(session.payload(), ensure_ascii=False)   # carries the selection record too
                     handler.wfile.write(b"event: deck\ndata: " + body.encode("utf-8") + b"\n\n")
+                elif moved != seq:
+                    seq, quiet = moved, 0.0
+                    body = json.dumps({"state": session.state, "open": session.state_open()}, ensure_ascii=False)
+                    handler.wfile.write(b"event: state\ndata: " + body.encode("utf-8") + b"\n\n")
+                else:
+                    quiet += 2.0
+                    if closed():
+                        return
+                    if quiet < 15.0:
+                        continue
+                    quiet = 0.0
+                    handler.wfile.write(b"event: ping\ndata: {}\n\n")
                 handler.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            session.page_stream(tab, False)
 
     app.stream["/events"] = events
     # the editor at the root must come last among raw prefixes: "/" matches everything

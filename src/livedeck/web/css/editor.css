@@ -21,6 +21,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .pill.warn { background: var(--ui-warn-soft); color: var(--ui-warn); }
 .pill.bad { background: #fdecea; color: var(--ui-danger); }
 .pill.ok { background: #e6f6ea; color: var(--ui-ok); }
+/* the chip: what `livedeck sel` gives Claude Code. In a narrow window the deck title gives way first, then the chip;
+   the buttons on the right keep their size */
+#claude-sees { display: inline-block; min-width: 0; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
+#bar .group:last-child { flex: none; }
+#deck-title { flex-shrink: 1000; }
 .btn { border: 1px solid var(--ui-line); background: #fff; border-radius: 7px; padding: 4px 11px; cursor: pointer; white-space: nowrap; }
 .btn:hover:not(:disabled) { border-color: #aeb6c0; background: #f7f8fa; }
 .btn:disabled { opacity: .45; cursor: default; }
