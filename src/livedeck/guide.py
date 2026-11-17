@@ -6,10 +6,8 @@ subagent), and ``.claude/agents/`` holds those subagents (``web/agents/``: deck-
 ``livedeck new`` and ``import`` write them; ``livedeck guide DIR`` brings an older deck's up to date and keeps every
 file it replaces under ``.livedeck/guide-<time>/``.
 
-They also install the selection hook: ``.claude/hooks/livedeck-selection.sh`` runs ``livedeck sel DECK --hook`` and
-``.claude/settings.json`` names it under ``hooks.UserPromptSubmit``, so Claude Code gets one line with every prompt
-saying what is selected in the deck's editor (plain stdout of that hook is added to the conversation as context).
-The settings file is merged into, never replaced: everything else in it stays, and the hook is there once.
+The shared selection script runs ``livedeck sel DECK --hook``. Claude Code's ``.claude/settings.json`` and
+Codex's ``.codex/hooks.json`` register it for UserPromptSubmit. Both add its stdout to the conversation.
 """
 from __future__ import annotations
 
@@ -25,6 +23,9 @@ SETTINGS = ".claude/settings.json"
 HOOK_ENTRY = {"type": "command", "command": f'"$CLAUDE_PROJECT_DIR"/{HOOK}', "timeout": 10}
 """The hook in settings.json: Claude Code runs it from any working directory (``CLAUDE_PROJECT_DIR`` is the folder
 the session started in, the deck), waits at most ``timeout`` seconds and adds what it prints to the prompt."""
+CODEX_SETTINGS = ".codex/hooks.json"
+# Codex runs project hooks in the session's working directory. Open the chat in the deck folder.
+CODEX_HOOK_ENTRY = {"type": "command", "command": f"if [ -x ./{HOOK} ]; then ./{HOOK}; fi", "timeout": 10}
 HOOK_SCRIPT = """#!/bin/sh
 # livedeck, for Claude Code (written by `livedeck new` and `livedeck guide`; .claude/settings.json runs it with every
 # prompt): one line saying what is selected in this deck's editor, which is what "this figure" in the prompt means.
@@ -79,9 +80,7 @@ def hook_script() -> str:
 
 
 def install_hook(folder: Path, keep: Path, replace: bool = True) -> list[tuple[str, str]]:
-    """Write the selection hook's script and name it in ``.claude/settings.json`` (module docstring).  The settings
-    file keeps everything it holds (other hooks, permissions, unknown keys); a file that is not a JSON object, or
-    whose ``hooks`` are not shaped as Claude Code's, is left alone and said so."""
+    """Write the shared script and register it in each agent's project hook settings."""
     folder = Path(folder)
     out = []
     script, text = folder / HOOK, hook_script()
@@ -99,33 +98,42 @@ def install_hook(folder: Path, keep: Path, replace: bool = True) -> list[tuple[s
         out.append((HOOK, "written" if old is None else f"replaced (the old one: {(keep / HOOK).relative_to(folder)})"))
     script.chmod(0o755)
 
-    path = folder / SETTINGS
+    for settings, entry in ((SETTINGS, HOOK_ENTRY), (CODEX_SETTINGS, CODEX_HOOK_ENTRY)):
+        out.append((settings, _register_hook(folder, keep, settings, entry)))
+    return out
+
+
+def _register_hook(folder: Path, keep: Path, settings: str, hook: dict) -> str:
+    """Merge the selection hook into a settings file, backing up its previous contents."""
+    path = folder / settings
     old = path.read_text(encoding="utf-8") if path.is_file() else None
     left = "kept as it is: {why}, so the selection hook is not in it (add it by hand under hooks.UserPromptSubmit)"
     try:
         before = json.loads(old) if old is not None and old.strip() else {}
     except ValueError:
-        return out + [(SETTINGS, left.format(why="it is not valid JSON"))]
+        return left.format(why="it is not valid JSON")
     data = copy.deepcopy(before)
     hooks = data.setdefault("hooks", {}) if isinstance(data, dict) else None
     groups = hooks.setdefault("UserPromptSubmit", []) if isinstance(hooks, dict) else None
     if not isinstance(groups, list):
-        return out + [(SETTINGS, left.format(why="its hooks are not an object of lists"))]
+        return left.format(why="its hooks are not an object of lists")
     found = False
     for group in groups:
         entries = group.get("hooks") if isinstance(group, dict) else None
         for k, entry in enumerate(entries if isinstance(entries, list) else []):
-            if isinstance(entry, dict) and "livedeck-selection" in str(entry.get("command", "")):
+            if not isinstance(entry, dict):
+                continue
+            command = entry.get("command", "")
+            if command == hook["command"] or (settings == SETTINGS and "livedeck-selection" in str(command)):
                 found = True
-                entries[k] = {**entry, **HOOK_ENTRY}
+                entries[k] = {**entry, **hook}
     if not found:
-        groups.append({"hooks": [dict(HOOK_ENTRY)]})
+        groups.append({"hooks": [dict(hook)]})
     if data == before:
-        return out + [(SETTINGS, "unchanged")]
+        return "unchanged"
     if old is not None:
-        (keep / SETTINGS).parent.mkdir(parents=True, exist_ok=True)
-        (keep / SETTINGS).write_text(old, encoding="utf-8")
+        (keep / settings).parent.mkdir(parents=True, exist_ok=True)
+        (keep / settings).write_text(old, encoding="utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    what = "written" if old is None else f"selection hook added, the rest kept (the old one: {(keep / SETTINGS).relative_to(folder)})"
-    return out + [(SETTINGS, what)]
+    return "written" if old is None else f"selection hook added, the rest kept (the old one: {(keep / settings).relative_to(folder)})"

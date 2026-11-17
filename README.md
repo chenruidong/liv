@@ -184,11 +184,11 @@ list, each line starting with what to type instead.
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
 each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
 its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
-**"This figure" is what you selected.** Click a plot in the editor and type "add a dashed line at chance to this
-figure": the editor records the selection when you make it (the chip in the top bar shows it), and a hook that
-`livedeck new` and `livedeck guide` put into the deck's `.claude/settings.json` gives Claude Code one line with every
-prompt, such as `livedeck selection: p6 neural-decoding / auc (figure, figures/auc/figure.png), step 2 of 3, selected
-14 s ago; the editor page is open`. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
+**"This figure" is what you selected.** Click a plot in the editor and ask Claude Code or Codex to “make this line thicker.”
+LiveDeck includes the selected slide and element with each prompt, so you can leave out the slide number.
+For Codex, start the chat in the deck folder. Trust the project and review and enable the LiveDeck
+`UserPromptSubmit` hook with `/hooks` in the Codex CLI. For an existing deck, run `livedeck guide mydeck` first.
+The editor’s top bar shows the selection. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
 the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook. It exits
 non-zero with the candidates when nothing is selected, when the element is gone, or when the record is stale (the
 editor page that made it is closed and the selection is more than 10 minutes old); the agents then ask instead of
@@ -208,8 +208,8 @@ goes to that agent. Each agent reports back in a few lines, and its questions co
 conversation. The guide is [src/livedeck/web/CLAUDE_ORCHESTRATOR.md](src/livedeck/web/CLAUDE_ORCHESTRATOR.md); the
 agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck new` puts both into the deck's
 `.claude/`. `livedeck guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
-`.livedeck/`. It also installs the selection hook, merging it into a `.claude/settings.json` that is already there
-and leaving the rest of that file as it is.
+`.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json` and Codex’s
+`.codex/hooks.json` alongside any existing hooks.
 
 ## Weekly decks
 
@@ -288,7 +288,7 @@ src/livedeck/
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
   guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`),
-                 and the prompt hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)
+                 and the editor selection hook for Claude Code and Codex (.claude/settings.json, .codex/hooks.json)
   selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
