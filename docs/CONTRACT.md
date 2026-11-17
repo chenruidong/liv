@@ -174,6 +174,10 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
   comes through `tailscale serve` (`tailscale serve --bg --https=8781 http://127.0.0.1:8781`): `Host` this node's
   MagicDNS name and `Tailscale-User-Login` its owner, both read from `tailscale status --json` (`httpbase.Tailnet`).
   Anything else gets 403. POSTs carry the header `X-Livedeck: 1`.
+- What the server prints (stderr): `GET /path: 404` for each answer of 400 or more, and the traceback of an
+  exception in a request (a route's error also answers 500). A browser that drops a connection (a `ConnectionError`:
+  reset, broken pipe, aborted; before its request, while it is answered, or as an event stream starts) prints
+  nothing, neither a traceback nor a `: 500` line for an answer nobody gets (`httpbase.Server`, `_send`).
 - Ports: `serve` binds 127.0.0.1:8781 (`httpbase.DEFAULT_PORT`, the port published on the tailnet) or the port asked
   for (`server.bind_editor`). When an editor of the same deck answers there (`GET /api/health` → `{ok, rev, dir}`),
   it prints that URL and starts none; when the port is busy otherwise it binds the next free one of the next 19 and

@@ -147,9 +147,12 @@ def make_handler(app: App):
             self.send_header("Cache-Control", cache)
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            try:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except ConnectionError:                    # the browser dropped the connection: nobody to answer
+                self.close_connection = True
 
         def _json(self, obj, status: int = 200):
             self._send(status, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
@@ -162,7 +165,11 @@ def make_handler(app: App):
             route, query = url.path, {k: v[-1] for k, v in parse_qs(url.query).items()}
             try:
                 if route in app.stream:
-                    return app.stream[route](self, query)
+                    try:
+                        return app.stream[route](self, query)
+                    except ConnectionError:            # the page went away before its stream began
+                        self.close_connection = True
+                        return
                 if route in app.get:
                     return self._json(app.get[route](query))
                 for prefix, folder in app.static.items():
@@ -227,12 +234,21 @@ PORT_TRIES = 20
 """``serve`` binds the first free port of ``port .. port + PORT_TRIES - 1``."""
 
 
-def serve(app: App, port: int, tries: int = PORT_TRIES) -> ThreadingHTTPServer:
+class Server(ThreadingHTTPServer):
+    """A browser that drops a connection (reset, broken pipe, aborted: a ``ConnectionError``) prints nothing; any
+    other exception that escapes a request prints socketserver's traceback as before."""
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
+def serve(app: App, port: int, tries: int = PORT_TRIES) -> Server:
     """Bind the first free port from ``port``; the caller runs ``serve_forever`` (and says so when it is not ``port``)."""
     last = None
     for p in range(port, port + tries):
         try:
-            server = ThreadingHTTPServer(("127.0.0.1", p), make_handler(app))
+            server = Server(("127.0.0.1", p), make_handler(app))
             server.daemon_threads = True
             return server
         except OSError as error:
