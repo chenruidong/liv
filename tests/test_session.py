@@ -196,6 +196,75 @@ def test_tailnet_requests_need_this_nodes_name_and_its_owner(deck_dir: Path):
         assert "Remote" in (deck_dir / "deck.yaml").read_text()
 
 
+# ---------------------------------------------------------------------------------- dropped connections ---
+def _connections(bg):
+    """A semaphore released as each connection to ``bg`` ends (every one ends in ``shutdown_request``)."""
+    import threading
+    ended, shutdown = threading.Semaphore(0), bg.server.shutdown_request
+    bg.server.shutdown_request = lambda request: (shutdown(request), ended.release())
+    return ended
+
+
+def _reset(sock) -> None:
+    """Close with a reset, as a browser drops a connection it opened around a page load."""
+    import socket
+    import struct
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
+
+
+def test_a_dropped_connection_prints_nothing(deck_dir: Path, capfd):
+    """Reset before a request (the user's `ConnectionResetError ... readline`), an event stream reset at once, and a
+    reset while the server writes its answer: no traceback, and no `: 500` line for an answer nobody gets."""
+    import socket
+    import threading
+    import time
+
+    from livedeck.server import Background
+    with Background(deck_dir) as bg:
+        ended, entered, release = _connections(bg), threading.Event(), threading.Event()
+        bg.app.get["/slow"] = lambda q: (entered.set(), release.wait(5), {"pad": "x" * 2_000_000})[2]
+        addr = ("127.0.0.1", bg.server.server_port)
+        _reset(socket.create_connection(addr))
+        for path in ("/events", "/slow"):
+            s = socket.create_connection(addr)
+            s.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+            if path == "/slow":
+                assert entered.wait(5)
+            _reset(s)
+        time.sleep(0.2)                                                   # the reset reaches the server first
+        release.set()
+        assert all(ended.acquire(timeout=10) for _ in range(3))
+        assert capfd.readouterr().err == ""
+
+
+def test_other_errors_in_a_request_still_print_their_traceback(deck_dir: Path, capfd):
+    """A route's own error (even a BrokenPipeError of its own, a provider's pipe) prints and answers 500; an error
+    outside the routes (a bad Content-Length) prints socketserver's `Exception occurred` block as before."""
+    import socket
+    import urllib.error
+    import urllib.request
+
+    from livedeck.server import Background
+    with Background(deck_dir) as bg:
+        ended = _connections(bg)
+
+        def provider(query):
+            raise BrokenPipeError("the provider's pipe")
+        bg.app.get["/provider"] = provider
+        with pytest.raises(urllib.error.HTTPError) as answer:
+            urllib.request.urlopen(bg.base + "/provider", timeout=5)
+        assert answer.value.code == 500
+        s = socket.create_connection(("127.0.0.1", bg.server.server_port))
+        s.sendall(b"POST /api/op HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Livedeck: 1\r\nContent-Length: abc\r\n\r\n")
+        assert s.recv(100) == b""                                         # no answer: the request failed outside the routes
+        s.close()
+        assert all(ended.acquire(timeout=10) for _ in range(2))
+        err = capfd.readouterr().err
+        assert "Traceback" in err and "BrokenPipeError: the provider's pipe" in err and "GET /provider: 500" in err
+        assert "Exception occurred during processing of request from" in err and "ValueError: invalid literal" in err
+
+
 # ------------------------------------------------------------------------------------------------- ports ---
 def _other_deck(root: Path) -> Path:
     root.mkdir()
