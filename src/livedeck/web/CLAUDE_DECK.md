@@ -43,6 +43,34 @@ names (the note under `fig` in Commands).
      the figure was drawn with.
 4. Look at the slide: `livedeck shot . N -o /tmp/pN.png`. A running editor reloads by itself.
 
+## Linking a picture to its code (only when the user asks)
+
+A deck made by `livedeck import` from a .pptx shows every plot as a picture in the figure cache. Its folder
+`figures/<id>/` holds:
+
+- `original.png` and `figure.png`: the picture;
+- `figure.yaml`: where it was found (`source.presentation`, `source.part`, `source.alt`), with `code`, `data` and
+  `python` empty;
+- `settings.json` and a `draw.py` skeleton.
+
+Nothing has to be linked: the deck works as it is. livedeck never looks for a picture's code, and neither do you
+unless the user asks you to link one. When they do:
+
+1. **Find the script with the user.** Show them the picture (`livedeck show . N`, `figures/<id>/original.png`) and
+   ask which script or notebook made it, with which python (conda env) and data. Do not guess from file names. If
+   nobody knows, say so and stop: the picture stays a picture.
+2. **Write the entry in `figures/<id>/`.** Never write into the analysis repository or its outputs.
+   - `figure.yaml`: `python:` (that environment's python), `code: {entry: {file, function, line}, files: [{path,
+     from, lines}], command}` and `data: [{file, from, sha256, rule}]`.
+   - `draw.py`: fill `draw(out, s, box)` so it draws the figure into `out` from `code/` (the plotting function and
+     the helpers it needs, copied) and `data/` (the tables it reads, copied). Keep `fit_slot` and `font_pt` as the
+     skeleton has them.
+3. **Redraw it.** `livedeck fig . N --figure ID --dry` draws and compares without swapping anything; read the
+   `diff.png` it names. Then `livedeck fig . N --figure ID` swaps the drawing in, and `--undo` puts the picture back.
+4. **Compare by eye.** Put `livedeck shot . N -o /tmp/pN.png` beside `figures/<id>/original.png`. The app that made
+   the .pptx often resized or compressed the picture, so the pixels never match exactly (`livedeck cache check . ID`
+   counts them). What matters is the same data, axes and labels. Tell the user what differs.
+
 ## The slide format
 
 ```yaml

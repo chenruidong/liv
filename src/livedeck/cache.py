@@ -207,12 +207,7 @@ def _add_one(deck_dir: Path, path: Path, wanted: str | None, leads: bool) -> dic
         update_card(found, source=_source(path, sha), check=None,
                     refreshed={"at": _now(), "previous_sha256": (card.get("source") or {}).get("sha256")})
         return _record(deck_dir, found, "refreshed")
-    taken = {p.name for p in root.iterdir()}
-    fid = base = slug(wanted or path.stem)
-    n = 2
-    while fid in taken:
-        fid = f"{base}-{n}"
-        n += 1
+    fid = _free_id(root, wanted or path.stem)
     folder = root / fid
     folder.mkdir()
     _copy_images(path, folder)
@@ -231,13 +226,63 @@ def _add_one(deck_dir: Path, path: Path, wanted: str | None, leads: bool) -> dic
         leads = False
     if leads:
         card.update(collect_leads(path))
+    _write_new(folder, card)
+    return _record(deck_dir, folder, "added")
+
+
+def add_image(deck_dir: Path, path: Path, wanted: str, source: dict) -> dict:
+    """A new cache folder for an image that has no file of its own (a picture inside a presentation, ``livedeck
+    import``): ``path`` is a copy of it, ``source`` what the card records about where it was found (it has no
+    ``path``, so the figure is never reported stale).  Nothing is searched: there are no leads, and ``code``,
+    ``data`` and ``python`` stay empty, ``draw.py`` the skeleton, until a person or an agent who knows the code fills
+    them in (``livedeck fig`` then redraws it).  Returns the record of :func:`add` (status ``added``)."""
+    deck_dir = Path(deck_dir).resolve()
+    root = deck_dir / "figures"
+    root.mkdir(exist_ok=True)
+    folder = root / _free_id(root, wanted)
+    folder.mkdir()
+    _copy_images(Path(path), folder)
+    _write_new(folder, {"id": folder.name, "added": _now(), "source": source})
+    return _record(deck_dir, folder, "added")
+
+
+def _free_id(root: Path, wanted: str) -> str:
+    taken = {p.name for p in root.iterdir()}
+    fid = base = slug(wanted)
+    n = 2
+    while fid in taken:
+        fid = f"{base}-{n}"
+        n += 1
+    return fid
+
+
+def _write_new(folder: Path, card: dict) -> None:
+    """The card (with the parts the cache builder fills, empty), the default settings, the draw.py skeleton and the
+    code/ data/ analysis/ folders of a new cache folder."""
     card.update({"code": None, "data": None, "context": None, "numbers": None, "checklist": None, "check": None})
     (folder / CARD).write_text(CARD_HEADER + yamlio.dumps(card), encoding="utf-8")
     write_settings(folder, dict(DEFAULT_SETTINGS))
     (folder / DRAW).write_text(DRAW_SKELETON, encoding="utf-8")
     for sub in ("code", "data", "analysis"):
         (folder / sub).mkdir(exist_ok=True)
-    return _record(deck_dir, folder, "added")
+
+
+def image_info(path: Path) -> dict:
+    """``size`` [w, h] px, ``dpi`` and ``metadata`` (PNG text chunks: the software that drew it) of an image."""
+    out: dict = {}
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            out["size"] = [im.width, im.height]
+            dpi = im.info.get("dpi")
+            if dpi and dpi[0]:
+                out["dpi"] = round(float(dpi[0]), 2)
+            meta = {k: str(v)[:200] for k, v in im.info.items() if k not in ("dpi", "icc_profile", "exif", "transparency", "gamma")}
+            if meta:
+                out["metadata"] = meta
+    except Exception:                                   # noqa: BLE001 - an SVG or a PDF
+        pass
+    return out
 
 
 def _copy_images(path: Path, folder: Path) -> None:
@@ -261,18 +306,7 @@ def _source(path: Path, sha: str) -> dict:
     stat = path.stat()
     out = {"path": _home(path.resolve()), "sha256": sha, "bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns,
            "modified": dt.datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")}
-    try:
-        from PIL import Image
-        with Image.open(path) as im:
-            out["size"] = [im.width, im.height]
-            dpi = im.info.get("dpi")
-            if dpi and dpi[0]:
-                out["dpi"] = round(float(dpi[0]), 2)
-            meta = {k: str(v)[:200] for k, v in im.info.items() if k not in ("dpi", "icc_profile", "exif", "transparency", "gamma")}
-            if meta:
-                out["metadata"] = meta
-    except Exception:                                   # noqa: BLE001 - an SVG or a PDF
-        pass
+    out.update(image_info(path))
     return out
 
 

@@ -50,6 +50,36 @@ livedeck serve mydeck                         # editor at http://127.0.0.1:8781/
 livedeck export mydeck                        # PDF to mydeck/build/mydeck.pdf
 ```
 
+### From a PowerPoint, Google Slides, Keynote or Claude Slides deck
+
+```bash
+livedeck import talk.pptx -o mydeck           # a new deck folder: deck.yaml, figures/, the agent guides
+livedeck lint mydeck --measure                # what does not fit livedeck's rules, measured in its own renderer
+```
+
+Every app exports a `.pptx`:
+
+- **PowerPoint:** the file itself (File > Save As > PowerPoint Presentation for an old `.ppt`).
+- **Google Slides:** File > Download > Microsoft PowerPoint (.pptx).
+- **Keynote:** File > Export To > PowerPoint (untested: no Keynote file was at hand).
+- **Claude Slides:** its `.pptx` download.
+
+The import executes nothing in the file and follows no link out of it. Each slide gets a template: a cover (or a
+centred title with a subtitle) the title slide; a title, one to three pictures side by side and at most a caption
+the figure slide (the caption becomes the takeaway, a `Source:` line the cite); a title and one block of bullets the
+text slide; anything else a free slide with every element where it was. Speaker notes stay notes, word for word,
+hidden slides stay hidden and sections become the agenda. Text is never shrunk and never moved off the slide, so too
+many words or too small a type shows up as lint findings to fix. Tables come in as one text per cell. Shapes without
+text, charts, SmartArt, animations and paragraph spacing do not come in, and sub-bullets keep their `level` without
+being indented. The import prints what it kept and what it left out.
+
+Every picture is a plain image in the figure cache, `figures/<id>/` (see Weekly decks), and the deck works without
+anything else: editor, lint, export. **Linking a picture to the code that draws it is not a livedeck function:**
+livedeck never looks for, matches or hashes a figure against analysis code. A picture is linked by filling its folder:
+`figure.yaml` (`code`, `python`, `data`) and `draw.py`, by hand or by asking Claude to walk you through it (the deck's
+`CLAUDE.md`, "Linking a picture to its code"). `livedeck fig` then redraws it from code. A slides.py of the v0 deck
+still imports the same way.
+
 The projector window is at `http://127.0.0.1:8781/present` (or press `P` in the editor). If port 8781 is busy, the
 server says what holds it (another deck's editor, or another program) and takes the next free one (8782, ...); if
 this deck's own editor is already there, it says so and starts no second one. `livedeck serve --no-open` does not
@@ -283,7 +313,8 @@ src/livedeck/
   httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
-  importer.py    converts a v0 slides.py deck into a livedeck folder
+  importer.py    `livedeck import`: a .pptx (through pptx.py) or a v0 slides.py into a livedeck folder; refuses the rest
+  pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
@@ -310,3 +341,5 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
   between commits, and a GUI for figure recipes.
 - **Weekly decks (2026-10-08):** the weekly template as `kind: weekly`, `new --weekly`, the figure cache (`add`,
   `cache`, `py`, the built-in provider for `fig` and the editor's figure settings), `callout`, and the weekly lint.
+- **PowerPoint import (2026-11-17):** `livedeck import FILE.pptx` (DESIGN 24). Importing an edited .pptx again into
+  the same deck is not planned.

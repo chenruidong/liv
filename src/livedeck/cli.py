@@ -7,7 +7,8 @@ machine-readable surface for agents (docs/CONTRACT.md §6).  ``show``, ``shot`` 
 number (``8``); ``fig`` redraws a figure through the deck's figure provider (figs.py, CONTRACT.md §8).  ``add`` puts
 figures into the deck's figure cache, ``cache`` checks and lists it, ``py`` runs a quick analysis against a cached
 figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.  ``sel`` says what the user
-has selected in the editor (selection.py): what "this figure" means in a request.
+has selected in the editor (selection.py): what "this figure" means in a request.  ``import`` makes a deck from a .pptx
+(pptx.py) or a v0 slides.py (importer.py).
 """
 from __future__ import annotations
 
@@ -191,7 +192,8 @@ def _print_figure(deck: Deck, slide: dict, fig: dict, dir_arg: str) -> None:
         state = ("redraws the original exactly" if check.get("ok") else f"redraw differs: {check.get('pixels_changed')} px"
                  if check.get("pixels_changed") is not None else f"check failed: {str(check.get('error', ''))[:80]}"
                  if check.get("error") else "not checked yet (livedeck cache check)")
-        print(f"    cache     {cache.get('dir')}/  from {cache.get('source')}  ({'built' if cache.get('built') else 'leads only'}; {state})"
+        where = f"  from {cache['source']}" if cache.get("source") else ""
+        print(f"    cache     {cache.get('dir')}/{where}  ({'built' if cache.get('built') else 'not built'}; {state})"
               + ("  [STALE: the original changed]" if cache.get("stale") else ""))
     info = fig.get("provider")
     if not info:
@@ -327,8 +329,17 @@ def _redraw_missing(deck: Deck, fig: dict) -> str | None:
         draw = folder / cache.DRAW
         text = draw.read_text(encoding="utf-8") if draw.is_file() else None
         if text is None or "draw.py is not filled in yet" in text:
-            return (f"{_rel(deck, draw)} is not {'there' if text is None else 'filled in'} yet (the cache holds leads only): build it "
-                    f"first (a figure-cache agent with DECK and ID {folder.name}; the deck's CLAUDE.md, 'The figure cache')")
+            try:
+                found = bool((cache.read_card(folder).get("source") or {}).get("path"))
+            except cache.CacheError:
+                found = True
+            missing = f"{_rel(deck, draw)} is not {'there' if text is None else 'filled in'} yet (no drawing code in the cache): "
+            if found:                       # added from a file (livedeck add): a cache builder starts from it
+                return missing + (f"build it first (a figure-cache agent with DECK and ID {folder.name}; the deck's CLAUDE.md, "
+                                  "'The figure cache')")
+            # a picture from `livedeck import` has no file of its own to start from: only the user knows its code
+            return missing + ("nothing links this imported picture to code; when the user wants that, link it with them "
+                              "(the deck's CLAUDE.md, 'Linking a picture to its code')")
         return None
     if fig.get("provider_error"):
         return f"the deck's figure provider failed: {fig['provider_error'].splitlines()[0][:160]}"
@@ -386,7 +397,7 @@ def _sel_figure_lines(fig: dict) -> list[str]:
         check = cache.get("check") or {}
         state = ("redraws the original exactly" if check.get("ok") else f"redraw differs: {check.get('pixels_changed')} px"
                  if check.get("pixels_changed") is not None else "check failed" if check.get("error") else "not checked yet")
-        out.append(f"cache      {cache.get('dir')}/  ({'built' if cache.get('built') else 'leads only'}; {state})"
+        out.append(f"cache      {cache.get('dir')}/  ({'built' if cache.get('built') else 'not built'}; {state})"
                    + ("  [STALE: the original changed]" if cache.get("stale") else ""))
     entry = info.get("entry") or {}
     if entry and not fig.get("redraw_missing"):
@@ -888,16 +899,67 @@ def cmd_py(a):
 
 
 def cmd_import(a):
+    """A .pptx (PowerPoint, Google Slides, Keynote, Claude Slides) or a v0 slides.py into a new deck folder."""
     from . import importer
     out = Path(a.out).resolve()
-    figures_dir = Path(a.figures) if a.figures else Path(a.slides_py).resolve().parent / "figures"
-    path = importer.import_slides_py(Path(a.slides_py), out, figures_dir if figures_dir.exists() else None)
+    source = Path(a.file).expanduser()
+    figures_dir = Path(a.figures) if a.figures else source.resolve().parent / "figures"
+    try:
+        report = importer.import_file(source, out, figures_dir if figures_dir.exists() else None)
+    except DeckError as error:
+        raise SystemExit(f"livedeck import: {error}") from None
     from . import guide
     guide.install(out, weekly=False, replace=False)
     deck = Deck.load(out)
-    print(f"wrote {path} with {len(deck.plain().get('slides') or [])} slides; {len(deck.findings)} finding(s)")
-    for f in deck.findings:
-        print(f"  {f.level}: {f.message}")
+    path = report["path"]
+    if report["kind"] != "pptx":
+        print(f"wrote {path} with {len(deck.plain().get('slides') or [])} slides; {len(deck.findings)} finding(s)")
+        for f in deck.findings:
+            print(f"  {f.level}: {f.message}")
+        return
+    _print_pptx_report(report, deck, out)
+
+
+TEMPLATE_ORDER = ("title", "figure", "text", "free")
+
+
+def _print_pptx_report(r: dict, deck: Deck, out: Path) -> None:
+    counts = r["counts"]
+    page = "x".join(f"{v:g}" for v in r["page"])
+    by = ", ".join(f"{counts[t]} {t}" for t in TEMPLATE_ORDER if counts.get(t))
+    hidden = f", {r['hidden']} hidden" if r["hidden"] else ""
+    print(f"wrote {path_rel(path=r['path'])} from {r.get('generator') or 'a .pptx'} ({page} pt page, scaled {r['scale']:g}): "
+          f"{r['slides']} slides ({by}){hidden}")
+    figs = r["figures"]
+    print(f"  figures    {len(figs)} pictures as figures in the figure cache (figures/<id>/), none linked to code"
+          + (f": {', '.join(f['id'] for f in figs[:6])}{' ...' if len(figs) > 6 else ''}" if figs else ""))
+    n = lambda k, one, many: f"{k} {one if k == 1 else many}"                   # noqa: E731
+    kept = [f"speaker notes of {n(counts['notes'], 'slide', 'slides')}" if counts.get("notes") else None,
+            f"{n(r['sections'], 'section', 'sections')} as the agenda (slides carry `section`)" if r["sections"] else None,
+            f"{n(counts['tables'], 'table', 'tables')} as one text per cell" if counts.get("tables") else None,
+            f"{n(counts['decorations'], 'thin or decorative picture', 'thin or decorative pictures')} as image extras"
+            if counts.get("decorations") else None,
+            f"{n(counts['levels'], 'text', 'texts')} with sub-levels (written as `level`, which talk slides do not indent)"
+            if counts.get("levels") else None,
+            f"{n(counts['mixed_sizes'], 'text', 'texts')} of mixed sizes, set at the largest" if counts.get("mixed_sizes") else None]
+    for line in filter(None, kept):
+        print(f"  kept       {line}")
+    dropped = r.get("dropped") or {}
+    if dropped:
+        print("  not kept   " + "; ".join(f"{v} x {k}" for k, v in sorted(dropped.items(), key=lambda kv: -kv[1])))
+    for sid, message in r["messages"]:
+        print(f"  {sid or '-':<11}{message}")
+    errors = [f for f in deck.findings if f.level == "error"]
+    print(f"  check      {len(deck.findings)} finding(s), {len(errors)} error(s); next: livedeck lint {out} --measure, "
+          f"livedeck serve {out}")
+    print("  link a figure to the code that draws it (optional): the deck's CLAUDE.md, 'Linking a picture to its code'")
+
+
+def path_rel(path: Path) -> str:
+    try:
+        return str(Path(path).resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
 
 
 def cmd_guide(a):
@@ -1009,8 +1071,11 @@ def main(argv=None) -> None:
     s.add_argument("-c", "--code"); s.add_argument("--script"); s.add_argument("--save", help="keep the code as analysis/NAME.py with its output")
     s.add_argument("--arg", action="append", default=[], help="an argument for the script (repeatable)")
     s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
-    s = add("import", cmd_import, "convert an old slides.py deck", dir_positional=False)
-    s.add_argument("slides_py"); s.add_argument("-o", "--out", required=True); s.add_argument("--figures")
+    s = add("import", cmd_import, "make a deck from a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides) or a v0 slides.py",
+            dir_positional=False)
+    s.add_argument("file", help="the .pptx (also .pptm, .ppsx) or the v0 slides.py")
+    s.add_argument("-o", "--out", required=True, help="the new deck folder")
+    s.add_argument("--figures", help="slides.py only: the folder its figures are in (default: figures/ beside it)")
     add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
                             "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")

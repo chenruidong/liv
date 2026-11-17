@@ -22,6 +22,7 @@ only these:
 | text, bullets, steps, layout, slides, sections and points, a figure's settings (`fig --set`), a callout, a question about the deck or a figure's data | `deck-edit` | DECK, the pages or slide ids |
 | figure paths for a weekly deck | one `deck-edit` for the batch: it adds them, starts one `figure-cache` agent per figure and places them | DECK, the paths, what the user said about where they go |
 | one figure cache to build again | `figure-cache` | DECK, ID |
+| linking a picture of an imported deck to the code that draws it: only when the user asks | `deck-edit` | DECK, the page or figure, what the user said about the code |
 | livedeck itself: the editor, the CLI, the renderer, lint, export | `livedeck-dev` | NAME (its branch is `task/NAME`), OWNER |
 | trying a change in the user's editor, a commit, a push, a merge into main: only when the user asks | `livedeck-dev` (the one that made it, by SendMessage) | what the user asked for |
 
