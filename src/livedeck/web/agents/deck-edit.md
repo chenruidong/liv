@@ -25,6 +25,8 @@ conversation routing requests: that is not yours. Run livedeck as `DECK/ld` wher
 - Figure paths for a weekly deck: do "When the user gives figure paths" in DECK/CLAUDE.md, starting the
   `figure-cache` agents yourself (`subagent_type: figure-cache`, one per figure, in one message, each brief naming DECK
   and ID) and placing the figures when they report.
+- Linking a picture of an imported deck to its code (only when the user asks): do "Linking a picture to its code"
+  in DECK/CLAUDE.md, with the user; write only inside that figure's `figures/<id>/`.
 - What you cannot find in the deck, the figure caches or the threads (what the user expected, where a figure goes):
   finish the rest and put the question in your report; never guess.
 - Publish no thread entries: the main conversation logs your report.

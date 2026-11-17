@@ -1,0 +1,431 @@
+"""livedeck import of a .pptx: a synthetic presentation, written here with zipfile, read with the standard library and
+mapped onto the templates (order, hidden slides, notes word for word, levels, crops, pictures in the figure cache with
+nothing linked, sections, the template each slide gets); foreign files are refused and never executed; the written
+deck loads, lints, takes an op and round-trips through Deck.save()."""
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from livedeck import cache, cli, figs, importer, ops, pptx, yamlio
+from livedeck.model import Deck
+
+EMU = 12700
+NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+      'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+K = 960 / 720                                   # the page is 720 x 405 pt: everything scales by 4/3
+
+
+def emu(v: float) -> int:
+    return int(round(v * EMU))
+
+
+def xfrm(box) -> str:
+    if box is None:
+        return ""
+    x, y, w, h = box
+    return f'<a:xfrm><a:off x="{emu(x)}" y="{emu(y)}"/><a:ext cx="{emu(w)}" cy="{emu(h)}"/></a:xfrm>'
+
+
+def para(text: str, lvl: int = 0, sz: float | None = None, bold: bool = False, extra: str = "") -> str:
+    rpr = f'<a:rPr lang="en"{f" sz={chr(34)}{int(sz * 100)}{chr(34)}" if sz else ""}{" b=" + chr(34) + "1" + chr(34) if bold else ""}/>'
+    runs = "".join(f"<a:r>{rpr}<a:t>{part}</a:t></a:r>" + ("<a:br/>" if k < len(text.split("|")) - 1 else "")
+                   for k, part in enumerate(text.split("|")))
+    return f'<a:p><a:pPr lvl="{lvl}"/>{runs}{extra}</a:p>'
+
+
+def sp(name: str, paras: str, box=None, ph: str | None = None) -> str:
+    nv = f"<p:nvPr>{ph or ''}</p:nvPr>"
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="{name}"/><p:cNvSpPr/>{nv}</p:nvSpPr>'
+            f'<p:spPr>{xfrm(box)}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>')
+
+
+def pic(name: str, rid: str, box, crop: str = "", descr: str = "", decorative: bool = False, link: bool = False) -> str:
+    deco = ('<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative '
+            'xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>') if decorative else ""
+    blip = f'<a:blip r:link="{rid}"/>' if link else f'<a:blip r:embed="{rid}"/>'
+    return (f'<p:pic><p:nvPicPr><p:cNvPr id="3" name="{name}" descr="{descr}">{deco}</p:cNvPr><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+            f'<p:blipFill>{blip}{crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+            f'<p:spPr>{xfrm(box)}<a:prstGeom prst="rect"/></p:spPr></p:pic>')
+
+
+def slide_xml(body: str, hidden: bool = False) -> str:
+    return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld {NS}{" show=" + chr(34) + "0" + chr(34) if hidden else ""}>'
+            f'<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            f'{body}</p:spTree></p:cSld></p:sld>')
+
+
+def rels(items: list[tuple[str, str, str]], external: tuple = ()) -> str:
+    rows = "".join(f'<Relationship Id="{i}" Type="{REL}/{t}" Target="{target}"{" TargetMode=" + chr(34) + "External" + chr(34) if i in external else ""}/>'
+                   for i, t, target in items)
+    return f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>'
+
+
+def png(color, size=(400, 300)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def tiff() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (200, 150), "green").save(buffer, "TIFF")
+    return buffer.getvalue()
+
+
+NOTES = "  Indented first line\n\nDouble  spaces\tand a tab_x000B_after a vertical tab_x0001_"
+NOTES_READ = "  Indented first line\n\nDouble  spaces\tand a tab\nafter a vertical tab"
+
+MASTER = (f'<?xml version="1.0" encoding="UTF-8"?><p:sldMaster {NS}><p:cSld><p:spTree>'
+          + sp("Title", "", (36, 20, 648, 60), '<p:ph type="title"/>')
+          + sp("Body", "", (36, 100, 648, 270), '<p:ph type="body" idx="1"/>')
+          + '</p:spTree></p:cSld><p:txStyles>'
+          '<p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle>'
+          '<p:bodyStyle><a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr><a:lvl2pPr><a:defRPr sz="2000"/></a:lvl2pPr></p:bodyStyle>'
+          '<p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>')
+LAYOUT = (f'<?xml version="1.0" encoding="UTF-8"?><p:sldLayout {NS}><p:cSld name="Title and Content"><p:spTree>'
+          + sp("Title", "", None, '<p:ph type="title"/>')
+          + sp("Content", "", (40, 110, 640, 260), '<p:ph idx="1"/>')
+          + sp("Sub", "", (60, 220, 600, 60), '<p:ph type="subTitle" idx="2"/>')
+          + '</p:spTree></p:cSld></p:sldLayout>')
+
+TABLE = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+         f'<p:xfrm><a:off x="{emu(360)}" y="{emu(250)}"/><a:ext cx="{emu(300)}" cy="{emu(60)}"/></p:xfrm>'
+         '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>'
+         f'<a:tblGrid><a:gridCol w="{emu(100)}"/><a:gridCol w="{emu(200)}"/></a:tblGrid>'
+         f'<a:tr h="{emu(30)}"><a:tc><a:txBody><a:bodyPr/>{para("Session", sz=12, bold=True)}</a:txBody></a:tc>'
+         f'<a:tc><a:txBody><a:bodyPr/>{para("Units", sz=12, bold=True)}</a:txBody></a:tc></a:tr>'
+         f'<a:tr h="{emu(30)}"><a:tc><a:txBody><a:bodyPr/>{para("08_26", sz=12)}</a:txBody></a:tc>'
+         f'<a:tc><a:txBody><a:bodyPr/>{para("182 / 393", sz=12)}</a:txBody></a:tc></a:tr>'
+         '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>')
+CHART = ('<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+         '<p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic>'
+         '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic></p:graphicFrame>')
+GROUP = ('<p:grpSp><p:nvGrpSpPr><p:cNvPr id="11" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>'
+         f'<a:off x="{emu(400)}" y="{emu(100)}"/><a:ext cx="{emu(200)}" cy="{emu(100)}"/>'
+         f'<a:chOff x="0" y="0"/><a:chExt cx="{emu(400)}" cy="{emu(200)}"/></a:xfrm></p:grpSpPr>'
+         + pic("Grouped", "rId4", (0, 0, 200, 100)) + '</p:grpSp>')
+
+
+def build_pptx(path: Path, page=(720, 405), dtd: bool = False) -> Path:
+    slides = {
+        # 1 a cover: ctrTitle + subTitle with an empty spPr (box from the layout), notes with odd whitespace
+        1: (sp("T", para("A small deck"), None, '<p:ph type="ctrTitle"/>')
+            + sp("S", para("Ruidong, Cheng, Tara"), None, '<p:ph type="subTitle" idx="2"/>'), False, []),
+        # 2 bullets: levels, a line break, a slide number field and a footer (both skipped)
+        2: (sp("T", para("Roadmap"), None, '<p:ph type="title"/>')
+            + sp("B", para("Point one") + para("Sub point", lvl=1) + para("Point two|second line"), None, '<p:ph idx="1"/>')
+            + sp("N", '<a:p><a:fld id="{1}" type="slidenum"><a:t>2</a:t></a:fld></a:p>', (600, 380, 60, 20), '<p:ph type="sldNum" idx="12"/>')
+            + sp("F", para("Lab meeting"), (40, 380, 300, 20), '<p:ph type="ftr" idx="11"/>'), False, []),
+        # 3 two pictures side by side, a caption and a Source line: the figure template
+        3: (sp("T", para("Learning curves differ"), None, '<p:ph type="title"/>')
+            + pic("Left", "rId2", (40, 100, 300, 200), '<a:srcRect l="10000" r="20000"/>', descr="Learning curve, monkey R")
+            + pic("Right", "rId3", (380, 100, 300, 200))
+            + sp("Cap", para("Both learn within ten sessions"), (40, 310, 640, 30))
+            + sp("Src", para("Source: tables/curves.csv"), (40, 370, 640, 20)), False, []),
+        # 4 anything else: free, with boxes in pt
+        4: (sp("T", para("Everything else"), None, '<p:ph type="title"/>')
+            + pic("Again", "rId2", (40, 100, 200, 120))
+            + sp("Small", para("a 12 pt note", sz=12), (40, 240, 200, 40))
+            + TABLE
+            + pic("Line", "rId3", (250, 100, 100, 4))
+            + pic("Logo", "rId3", (650, 20, 40, 40), decorative=True)
+            + GROUP + CHART
+            + '<p:sp><p:nvSpPr><p:cNvPr id="12" name="Frame"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>', False, []),
+        # 5 hidden
+        5: (sp("T", para("Backup"), None, '<p:ph type="title"/>')
+            + sp("B", para("Only if asked"), None, '<p:ph idx="1"/>'), True, []),
+        # 6 a TIFF (converted), an EMF (not shown by browsers) and a linked picture (never followed)
+        6: (pic("Tiff", "rId2", (40, 40, 200, 150)) + pic("Emf", "rId3", (300, 40, 200, 150))
+            + pic("Linked", "rId4", (40, 220, 200, 150), link=True), False, []),
+    }
+    media = {"rId2": ("image1.png", png("red")), "rId3": ("image2.png", png("blue")), "rId4": ("image3.png", png("gray", (200, 100)))}
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        z.writestr("_rels/.rels", rels([("rId1", "officeDocument", "ppt/presentation.xml")]))
+        ids = "".join(f'<p:sldId id="{255 + n}" r:id="rId{n + 10}"/>' for n in slides)
+        sections = ('<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}">'
+                    '<p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">'
+                    '<p14:section name="Intro" id="{A}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section>'
+                    '<p14:section name="Results" id="{B}"><p14:sldIdLst><p14:sldId id="258"/><p14:sldId id="259"/>'
+                    '<p14:sldId id="260"/><p14:sldId id="261"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>')
+        doctype = '<!DOCTYPE p [<!ENTITY x "boom">]>' if dtd else ""
+        z.writestr("ppt/presentation.xml",
+                   f'<?xml version="1.0" encoding="UTF-8"?>{doctype}<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst>'
+                   f'<p:sldSz cx="{emu(page[0])}" cy="{emu(page[1])}"/><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/>'
+                   f'</a:lvl1pPr></p:defaultTextStyle>{sections}</p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", rels([(f"rId{n + 10}", "slide", f"slides/slide{n}.xml") for n in slides]))
+        z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]))
+        for n, (body, hidden, _) in slides.items():
+            z.writestr(f"ppt/slides/slide{n}.xml", slide_xml(body, hidden))
+            items = [("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")]
+            external = ()
+            if n == 6:
+                z.writestr("ppt/media/image6.tiff", tiff())
+                z.writestr("ppt/media/image7.emf", b"\x01\x00\x00\x00 not really an emf")
+                items += [("rId2", "image", "../media/image6.tiff"), ("rId3", "image", "../media/image7.emf"),
+                          ("rId4", "image", "file:///Users/someone/secret.png")]
+                external = ("rId4",)
+            else:
+                items += [(rid, "image", f"../media/{name}") for rid, (name, _) in media.items()]
+            if n == 1:
+                items.append(("rId9", "notesSlide", "../notesSlides/notesSlide1.xml"))
+            z.writestr(f"ppt/slides/_rels/slide{n}.xml.rels", rels(items, external))
+        for name, data in media.values():
+            z.writestr(f"ppt/media/{name}", data)
+        z.writestr("ppt/notesSlides/notesSlide1.xml", slide_xml(
+            sp("Img", "", None, '<p:ph type="sldImg"/>')
+            + sp("Notes", "".join(f"<a:p><a:r><a:t xml:space=\"preserve\">{line}</a:t></a:r></a:p>" for line in NOTES.split("\n")),
+                 None, '<p:ph type="body" idx="1"/>')).replace("<p:sld ", "<p:notes ").replace("</p:sld>", "</p:notes>"))
+    return path
+
+
+@pytest.fixture
+def deck(tmp_path: Path) -> tuple[Path, dict]:
+    source = build_pptx(tmp_path / "talk.pptx")
+    report = importer.import_file(source, tmp_path / "deck")
+    return tmp_path / "deck", report
+
+
+def plain(folder: Path) -> dict:
+    return Deck.load(folder).plain()
+
+
+def test_reader_reads_order_size_sections_and_inherited_boxes(tmp_path: Path):
+    pres = pptx.read(build_pptx(tmp_path / "talk.pptx"))
+    assert pres.page == (720, 405) and [s.order for s in pres.slides] == [1, 2, 3, 4, 5, 6]
+    assert [s.hidden for s in pres.slides] == [False, False, False, False, True, False]
+    assert pres.sections == [("Intro", ["256", "257"]), ("Results", ["258", "259", "260", "261"])]
+    cover = pres.slides[0].shapes
+    assert cover[1].ph == "subTitle" and cover[1].box == pytest.approx([60, 220, 600, 60])    # from the layout, by idx
+    assert cover[0].box == pytest.approx([36, 20, 648, 60])                                  # title: layout has none -> master
+    body = pres.slides[1].shapes[1]
+    assert [(p.text, p.level, p.size) for p in body.paras] == [("Point one", 0, 24), ("Sub point", 1, 20),
+                                                              ("Point two\nsecond line", 0, 24)]
+    assert pres.slides[0].notes == NOTES_READ
+    group = [s for s in pres.slides[3].shapes if s.name == "Grouped"][0]
+    assert group.box == pytest.approx([400, 100, 100, 50])                                   # the group's half scale
+
+
+def test_import_maps_slides_onto_the_templates(deck):
+    folder, report = deck
+    doc = plain(folder)
+    slides = doc["slides"]
+    assert [s["id"] for s in slides] == ["a-small-deck", "roadmap", "learning-curves-differ", "everything-else", "backup", "slide6"]
+    assert [s["template"] for s in slides] == ["title", "text", "figure", "free", "text", "free"]
+    cover, roadmap, curves, free, backup, pictures = slides
+    assert cover["title"] == "A small deck" and cover["subtitle"] == "Ruidong, Cheng, Tara"
+    assert cover["notes"] == NOTES_READ                                                     # word for word
+    assert roadmap["body"] == ["Point one", {"text": "Sub point", "level": 2}, "Point two\nsecond line"]
+    assert "Lab meeting" not in json.dumps(roadmap)                                         # footer and number: the layout's
+    assert backup["hidden"] is True and "hidden" not in roadmap
+    assert doc["agenda"] == [{"id": "intro", "text": "Intro"}, {"id": "results", "text": "Results"}]
+    assert [s.get("section") for s in slides] == ["intro", "intro", "results", "results", "results", "results"]
+    assert curves["takeaway"] == "Both learn within ten sessions" and curves["cite"] == "Source: tables/curves.csv"
+    left, right = curves["figures"]
+    assert left == {"id": "image1", "src": "figures/image1/figure.png", "crop": [0.1, 0.0, 0.8, 1.0]}
+    assert right == {"id": "image2", "src": "figures/image2/figure.png"} and "boxes" not in curves
+    assert report["counts"]["title"] == 1 and report["counts"]["free"] == 2 and report["hidden"] == 1
+
+
+def test_free_slides_keep_boxes_sizes_tables_and_decorations(deck):
+    folder, report = deck
+    free = plain(folder)["slides"][3]
+    assert [f["id"] for f in free["figures"]] == ["image1", "image3"]                      # the same picture again: one cache
+    assert free["boxes"]["image1"] == [pytest.approx(40 * K, abs=0.1), pytest.approx(100 * K, abs=0.1), pytest.approx(200 * K, abs=0.1),
+                                       pytest.approx(120 * K, abs=0.1)]
+    extras = {e["id"]: e for e in free["extras"]}
+    note = extras["text1"]
+    assert note["text"] == "a 12 pt note" and note["style"] == {"size": 16}               # 12 pt x 4/3, never shrunk
+    assert note["box"][0] == pytest.approx((40 + 7.2) * K, abs=0.1)                         # inside the text inset
+    cells = [e for e in free["extras"] if e["id"].startswith("table1-")]
+    assert [c["text"] for c in cells] == ["Session", "Units", "08_26", "182 / 393"]
+    assert cells[0]["style"] == {"size": 16, "weight": "bold"}
+    assert cells[1]["box"][0] == pytest.approx((360 + 100 + 7.2) * K, abs=0.1)
+    images = [e for e in free["extras"] if e["type"] == "image"]
+    assert [e["src"] for e in images] == ["figures/image2.png", "figures/image2.png"]       # a 4 pt line and a decorative logo
+    assert report["dropped"] == {"a chart": 1, "a shape without text (a frame, fill or line)": 1,
+                                 "a linked picture (its file is outside the .pptx; livedeck follows no link)": 1}
+
+
+def test_pictures_are_figure_caches_with_nothing_linked(deck):
+    folder, report = deck
+    assert sorted(p.name for p in cache.folders(folder)) == ["image1", "image2", "image3", "image6"]
+    card = cache.read_card(folder / "figures" / "image1")
+    assert card["code"] is None and card["data"] is None and "leads" not in card and "python" not in card
+    source = card["source"]
+    assert "path" not in source and source["presentation"].endswith("talk.pptx") and source["part"] == "ppt/media/image1.png"
+    assert source["size"] == [400, 300] and source["alt"] == "Learning curve, monkey R" and len(source["sha256"]) == 64
+    assert "draw.py is not filled in yet" in (folder / "figures" / "image1" / "draw.py").read_text()
+    resolved = Deck.load(folder).resolved()
+    fig = next(e for e in resolved["slides"][2]["elements"] if e["id"] == "image1")
+    assert fig["cache"]["stale"] is None and fig["cache"]["built"] is False                # never stale, not built
+    assert figs.resolve(resolved, "image1", want="cache", deck_dir=folder).folder.name == "image1"
+    with pytest.raises(figs.FigError):                                                    # shown on two slides: say which
+        figs.resolve(resolved, "image1", want="figure", deck_dir=folder)
+    assert figs.resolve(resolved, "3/image1", want="figure").el["id"] == "image1"
+    tiff = cache.read_card(folder / "figures" / "image6")
+    assert (folder / "figures" / "image6" / "figure.png").is_file() and tiff["source"]["part"] == "ppt/media/image6.tiff"
+    messages = " ".join(m for _, m in report["messages"])
+    assert "image7.emf" in messages and "not imported" in messages
+    assert "linked picture" in json.dumps(report["dropped"])
+    assert not any("secret" in str(p) for p in folder.rglob("*"))
+
+
+def test_the_imported_deck_lints_takes_an_op_and_round_trips(deck):
+    folder, _ = deck
+    loaded = Deck.load(folder)
+    assert [f for f in loaded.findings if f.level == "error"] == []
+    text = (folder / "deck.yaml").read_text()
+    assert yamlio.dumps(yamlio.loads(text)) == text
+    from livedeck import lint
+    assert isinstance(lint.lint(loaded.resolved()), list)
+    ops.commit(loaded, [{"op": "set_text", "at": "roadmap/title", "text": "The plan", "expect": "Roadmap"}])
+    again = Deck.load(folder)
+    assert again.plain()["slides"][1]["title"] == "The plan"
+    assert again.plain()["slides"][0]["notes"] == NOTES_READ                              # Deck.save kept the notes as they were
+    with pytest.raises(importer.ImportFailed, match="holds a deck already"):
+        importer.import_file(folder.parent / "talk.pptx", folder)
+
+
+LINKED_DRAW = '''
+import sys
+from pathlib import Path
+from PIL import Image
+
+Image.new("RGB", (400, 300), "purple").save(Path(sys.argv[1]))      # "the code that draws it"
+'''
+
+
+def test_editing_the_cache_folder_links_a_picture_and_fig_redraws_it(deck):
+    """The manifest is the figure's cache folder: fill draw.py (and figure.yaml's code), and the existing redraw draws
+    the picture from code; nothing else in livedeck is involved."""
+    folder, _ = deck
+    fig_dir = folder / "figures" / "image2"
+    before = (fig_dir / "figure.png").read_bytes()
+    (fig_dir / "draw.py").write_text(LINKED_DRAW, encoding="utf-8")
+    cache.update_card(fig_dir, code={"entry": {"file": "~/analysis/plot_curves.py", "function": "main", "line": 1},
+                                     "files": [], "command": "python plot_curves.py"})
+    report = figs.redraw(folder, "3/image2", control=False, sheet=False)
+    assert report["replaced"] and (fig_dir / "figure.png").read_bytes() != before
+    assert Image.open(fig_dir / "figure.png").convert("RGB").getpixel((5, 5)) == (128, 0, 128)
+    assert (fig_dir / "original.png").read_bytes() == before                                # the picture as imported
+    resolved = Deck.load(folder).resolved()
+    assert next(e for e in resolved["slides"][2]["elements"] if e["id"] == "image2")["cache"]["built"] is True
+
+
+def test_a_4_by_3_page_is_centred(tmp_path: Path):
+    importer.import_file(build_pptx(tmp_path / "square.pptx", page=(720, 540)), tmp_path / "deck")
+    free = plain(tmp_path / "deck")["slides"][3]
+    assert free["boxes"]["image1"] == [160, 100, 200, 120]                                   # scale 1, 120 pt in from the left
+
+
+def test_sel_and_show_say_how_to_link_an_imported_picture(deck, capsys):
+    folder, _ = deck
+    with pytest.raises(SystemExit):
+        cli.main(["fig", str(folder), "3", "--figure", "image2", "--dry"])
+    cli.main(["show", str(folder), "3"])
+    out = capsys.readouterr().out
+    assert "figures/image2/  (not built; " in out and "from None" not in out
+    deck = Deck.load(folder)
+    fig = cli._figure_details(deck, dict(deck.resolved()["slides"][2]), use_provider=True)[1]
+    assert "Linking a picture to its code" in cli._redraw_missing(deck, fig)
+
+
+def test_cli_import_prints_what_was_kept_and_dropped(tmp_path: Path, capsys):
+    cli.main(["import", str(build_pptx(tmp_path / "talk.pptx")), "-o", str(tmp_path / "deck")])
+    out = capsys.readouterr().out
+    assert "6 slides (1 title, 1 figure, 2 text, 2 free), 1 hidden" in out
+    assert "4 pictures as figures in the figure cache" in out and "1 table as one text per cell" in out
+    assert "1 x a chart" in out and "image7.emf" in out
+    assert (tmp_path / "deck" / "CLAUDE.md").is_file()
+
+
+@pytest.mark.parametrize("name, content, why", [
+    ("deck.pdf", b"%PDF-1.4 not slides", "a PDF holds pictures"),
+    ("notes.txt", b"SLIDES = []\nopen(MARKER, 'w').write('ran')\n", "not .txt"),
+    ("deck.key", b"keynote", "Export To > PowerPoint"),
+    ("slides.py", b"open(MARKER, 'w').write('ran')\n", "does not assign SLIDES"),
+    ("broken.pptx", b"open(MARKER, 'w').write('ran')\n", "not a .pptx package"),
+])
+def test_foreign_files_are_refused_and_never_run(tmp_path: Path, name: str, content: bytes, why: str):
+    marker = tmp_path / "ran.txt"
+    path = tmp_path / name
+    path.write_bytes(content.replace(b"MARKER", repr(str(marker)).encode()))
+    with pytest.raises(importer.ImportFailed, match=why):
+        importer.import_file(path, tmp_path / "deck")
+    assert not marker.exists() and not (tmp_path / "deck" / "deck.yaml").exists()
+
+
+def test_a_part_with_a_dtd_is_refused(tmp_path: Path):
+    with pytest.raises(importer.ImportFailed, match="DTD"):
+        importer.import_file(build_pptx(tmp_path / "evil.pptx", dtd=True), tmp_path / "deck")
+
+
+def test_a_v0_slides_py_still_imports_through_import_file(tmp_path: Path):
+    old = tmp_path / "old" / "slides.py"
+    old.parent.mkdir()
+    old.write_text("SLIDES = [dict(id='t', kind='title', title='Old deck')]\n", encoding="utf-8")
+    report = importer.import_file(old, tmp_path / "deck")
+    assert report["kind"] == "slides.py" and plain(tmp_path / "deck")["slides"][0]["title"] == "Old deck"
+
+
+def test_clean_text_and_one_row():
+    assert pptx.clean_text("a_x000B_b_x0007_  \r\nc d") == "a\nb\nc\nd"
+    assert pptx.one_row([[0, 0, 100, 100], [120, 10, 100, 100]])
+    assert not pptx.one_row([[0, 0, 100, 100], [0, 110, 100, 30]])                           # a strip under a plot
+    assert not pptx.one_row([[0, 0, 100, 100], [50, 0, 100, 100]])                           # overlapping
+
+
+def test_a_damaged_member_is_refused_and_leaves_nothing(tmp_path: Path):
+    good = build_pptx(tmp_path / "good.pptx")
+    bad = tmp_path / "bad.pptx"
+    with zipfile.ZipFile(good) as src, zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as dst:
+        for info in src.infolist():
+            dst.writestr(info.filename, src.read(info.filename))
+    data = bytearray(bad.read_bytes())
+    with zipfile.ZipFile(bad) as z:
+        info = z.getinfo("ppt/slides/slide3.xml")
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    for k in range(start + 5, start + min(info.compress_size, 60)):
+        data[k] ^= 0x5A                                                                     # garble the compressed data
+    bad.write_bytes(bytes(data))
+    with pytest.raises(importer.ImportFailed, match="could not be read|not well-formed"):
+        importer.import_file(bad, tmp_path / "deck")
+    assert not (tmp_path / "deck").exists()
+
+
+def test_a_failed_import_takes_back_what_it_wrote(tmp_path: Path, monkeypatch):
+    source = build_pptx(tmp_path / "talk.pptx")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("a bug in the mapping")
+    monkeypatch.setattr(pptx, "_free_extras", boom)                # slide 4 is free: slide 3's figures are written by then
+    with pytest.raises(importer.ImportFailed, match="a bug in the mapping"):
+        importer.import_file(source, tmp_path / "new")
+    assert not (tmp_path / "new").exists()
+    mine = tmp_path / "mine"
+    (mine / "figures").mkdir(parents=True)
+    (mine / "figures" / "keep.png").write_bytes(png("white"))
+    with pytest.raises(importer.ImportFailed):
+        importer.import_file(source, mine)
+    assert sorted(p.name for p in (mine / "figures").iterdir()) == ["keep.png"] and not (mine / "deck.yaml").exists()
+
+
+def test_cite_cover_and_caption_rules():
+    assert pptx.SOURCE_RE.match("Source: tables/x.csv") and pptx.SOURCE_RE.match("Image credit: NASA")
+    assert not pptx.SOURCE_RE.match("Data: the bullets of a slide") and not pptx.SOURCE_RE.match("From: Ruidong")
+    title = pptx.Shape("text", ph="title", box=[0, 0, 100, 20], paras=[pptx.Para("Roadmap")])
+    bullets = pptx.Shape("text", ph="obj", box=[0, 30, 100, 100], paras=[pptx.Para(t) for t in ("a", "b", "c")])
+    lines = pptx.Shape("text", box=[0, 30, 100, 20], paras=[pptx.Para("Lab meeting")])
+    c = {"title": title, "subtitle": None, "cite": None, "figs": [], "decor": [], "tables": [], "other": []}
+    assert pptx._template(None, 0, dict(c, others=[bullets])) == "text"        # a first slide of bullets is no cover
+    assert pptx._template(None, 0, dict(c, others=[lines])) == "title"
+    assert pptx._template(None, 1, dict(c, others=[lines])) == "text"

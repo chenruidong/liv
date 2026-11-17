@@ -223,7 +223,7 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 `add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure NAME] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
 FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure NAME] (--frac | --px) X0 Y0 X1 Y1
-[--text T] [--step N] [--pad PT] [--id ID]`, `import SLIDES_PY -o DIR`, `guide [DIR]` (writes this livedeck's
+[--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
 `.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`.
 `DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
@@ -251,6 +251,38 @@ starts with a reference naming only it: `slide/element` for a figure, `pN` for a
 `figures/<id>` for a cache folder. `figs.find_slide` and `figs.pick_figure` are for a caller that holds a slide id
 and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): there the slide id is the slide.
 
+**`import FILE -o DIR`** (`importer.import_file`) goes by the file's suffix. `.pptx` (also `.pptm`, `.ppsx`) is read
+by `pptx.py` (DESIGN 24), and a `.py` that assigns `SLIDES` at its top level is a v0 slides.py (parsed first, then run;
+`--figures` is its figures folder). Anything else is refused (exit 1) with what to do instead: a `.pdf`, a `.key` or a
+`.ppt` names the export to make first, and a file that is neither a zip with `ppt/presentation.xml` nor such a `.py` is
+refused before anything in it runs. Nothing in a .pptx is ever executed, no relationship with `TargetMode="External"`
+and no `r:link` picture is followed, and a part that declares a DTD or entities is refused (expat sees the
+declaration, in any encoding, before anything is expanded). A damaged or encrypted member is refused too. The .pptx
+import refuses a `DIR` that holds a deck.yaml already, and a failed import takes back what it wrote.
+- **What it writes:** `deck.yaml` (`meta: {title, imported_from, imported}`; `agenda` from the sections, each slide
+  `section` and `hidden`), the figure cache folders and plain files under `figures/`, and the guides as `new` does.
+- **Templates:** `title` (the first slide with a title, no picture or table and no other text of more than two
+  paragraphs, or a `ctrTitle` with a `subTitle` and at most one picture, as `hero`). `figure` (a title, one to three
+  pictures that share at least half their height and do not overlap, at most one other text of at most two
+  paragraphs as the `takeaway`). `text` (a title and one other text: one body line per paragraph, `{text, level: n +
+  1}` for `lvl` n > 0). `free` for the rest: figures with `boxes`, texts as text extras with `style: {size, weight?,
+  italic?, align?}`, a table as one text extra per cell (`table<k>-r<i>c<j>`), and a picture under 12 pt across or
+  marked decorative as an image extra (a plain file `figures/<name>`).
+- **Every slide:** a one-paragraph text starting `Source:` (also `Sources:`, `Credit:`, `Image credit:`) becomes `cite`.
+  The layout's slide number, date and footer placeholders, and a text that is only the slide's number near the
+  bottom, are dropped.
+- **Geometry and text:** boxes and sizes are in pt on the 960 x 540 page, scaled by `min(960 / w, 540 / h)` and
+  centred. A text's box starts inside its shape's left, top and right insets and keeps the shape's height (livedeck
+  sets lines a little taller than PowerPoint and Google Slides). A size comes from the largest run, else the
+  placeholder chain (slide, layout, master, `txStyles`, `defaultTextStyle`); a text of mixed sizes takes the largest.
+  `normAutofit` is ignored.
+- **Pictures:** one cache folder per media part (§8), whatever the number of slides that show it. The cache id is the
+  part's file stem (`image3`), and the figure's id on each slide is that id. `srcRect` becomes `crop`. TIFF and BMP
+  become PNG; EMF, WMF and damaged images are not imported, and the report names them.
+- **Report:** `import_file` returns `{path, kind: "pptx" | "slides.py", slides, hidden, sections, page, scale, counts:
+  {<template>: n, figures, tables, decorations, levels, notes, mixed_sizes}, dropped: {what: n}, figures: [cache
+  records], messages: [[slide id, text]], generator}`, which the CLI prints.
+
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
 provider_error?}` (`provider` only when the figure has a provider, its cache's or the deck's, and it answered).
@@ -262,8 +294,9 @@ address and, for a figure, its cache folder, the `draw.py` line, the data folder
 redraws it (`<DIR>/ld` when the deck has that wrapper, else `livedeck` when it is on the PATH, else `PYTHONPATH=<src>
 <python> -m livedeck`; then `fig DIR PAGE --figure ID --set KEY=VALUE`; every word quoted for the shell, so the
 command can be pasted when the deck's path has spaces), with the record's age and whether the editor page that made
-it is open. When `fig` could not work (a cache holding leads only, no provider) it says what is
-missing instead of a command. Exit 1 when the deck does not load. Both the page with `--figure ID` and the op address
+it is open. When `fig` could not work it says what is missing instead of a command: a cache without drawing code
+(for a picture added from a file, a figure-cache agent builds it; for a picture from `import`, nothing links it to
+code until the user links it), or no provider. Exit 1 when the deck does not load. Both the page with `--figure ID` and the op address
 it prints (`slide/element`) are references of the lookup above that name that one figure.
 
 | status | exit | meaning | printed with it |
@@ -363,6 +396,11 @@ the cache builder fills: `code: {entry:
 versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
 this python's), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`, `derived_from: {figure, folder,
 scripts}` (a plot added from another figure's `analysis/`).
+A picture from `livedeck import` (§6, `cache.add_image`) has no file of its own: its card's `source` is `{presentation
+(the .pptx, ~ for home), part (the media part in it, e.g. ppt/media/image3.png), sha256, bytes, size, dpi?, metadata?,
+alt? (the picture's alt text)}`. It has no `path`, so it is never stale, and it has no `leads`, because nothing is
+searched. `code`, `data`, `python` and the rest stay empty, and `draw.py` is the skeleton, until someone fills them
+in; that is how the picture is tied to code. The redraw then works as for any cached figure.
 `settings.json` is `{name: {value, default?, min?, max?, step?, choices?, label?}}`; `fit_slot` (default false) and
 `font_pt` (20) are always there. `draw.py` is run as `PYTHON draw.py OUT [--set JSON] [--box W_IN H_IN]` in the folder
 (PYTHON = the card's `python`), with `MPLBACKEND=Agg` and `LIVEDECK_PAPER` (the slide's paper colour); it reads

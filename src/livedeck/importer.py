@@ -1,4 +1,5 @@
-"""Import a v0 ``slides.py`` deck (``SLIDES = [dict(...), ...]``) into a livedeck folder.
+"""Import a presentation into a livedeck folder: :func:`import_file` takes a .pptx (pptx.py reads it) or a v0
+``slides.py`` deck (``SLIDES = [dict(...), ...]``, below) by the file's suffix and refuses anything else.
 
 The old format (``build_pdf.py`` beside it) described each page as a dict with ``kind`` title | figure | text, a figure
 or a list of figures with optional crops, a reading guide (``heading`` + ``bullets``) next to the figure and, for text
@@ -28,10 +29,14 @@ into ``<out_dir>/figures/``; a destination that is already byte-identical is lef
 """
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import filecmp
+import os
 import re
 import shutil
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,14 +63,116 @@ class ImportFailed(DeckError):
     """The old deck could not be read, or the written deck.yaml does not load cleanly."""
 
 
+# ------------------------------------------------------------------------------------------- which file is it ---
+PPTX_SUFFIXES = (".pptx", ".pptm", ".ppsx")
+"""PowerPoint packages (the same parts; a macro is never run): read by pptx.py."""
+REFUSED = {
+    ".pdf": "a PDF holds pictures of the slides, not their text and figures: import the .pptx it was made from "
+            "(PowerPoint, Google Slides: File > Download > .pptx; Keynote: File > Export To > PowerPoint)",
+    ".key": "a Keynote file: export it first (File > Export To > PowerPoint), then import the .pptx",
+    ".ppt": "an old binary PowerPoint file: open it in PowerPoint and save it as .pptx, then import that",
+    ".pps": "an old binary PowerPoint file: open it in PowerPoint and save it as .pptx, then import that",
+    ".odp": "an OpenDocument presentation: save it as .pptx (LibreOffice: File > Save As > PowerPoint), then import that",
+}
+
+
+def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None) -> dict:
+    """Import a presentation into ``out_dir`` by the file's type: a .pptx (also .pptm, .ppsx) through pptx.py, a v0
+    ``slides.py`` through :func:`import_slides_py`; anything else is refused with what to do instead.  Nothing in a
+    foreign file is ever executed.  Returns the report: {path, kind, ...} (pptx: the counts and messages of
+    pptx.build)."""
+    path = Path(path).expanduser()
+    if not path.exists():
+        raise ImportFailed(f"no such file: {path}")
+    if path.is_dir():
+        raise ImportFailed(f"{path} is a folder; livedeck import reads a .pptx or a v0 slides.py file")
+    suffix = path.suffix.lower()
+    if suffix in PPTX_SUFFIXES:
+        return import_pptx(path, out_dir)
+    if suffix == ".py":
+        return {"path": import_slides_py(path, out_dir, figures_dir), "kind": "slides.py"}
+    why = REFUSED.get(suffix, f"livedeck import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
+                              f"export one) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
+    raise ImportFailed(f"{path.name}: {why}")
+
+
+def import_pptx(path: Path, out_dir: Path) -> dict:
+    """Convert a .pptx into ``<out_dir>/deck.yaml`` and its figures (pptx.py); refuses a folder that holds a deck
+    already (importing again into an edited deck is not supported).  The written file is round-trip checked and
+    loaded with ``Deck.load``; an error finding raises ImportFailed."""
+    from . import pptx
+    path, out_dir = Path(path).resolve(), Path(out_dir)
+    if (out_dir / "deck.yaml").exists():
+        raise ImportFailed(f"{out_dir} holds a deck already; import into a new folder")
+    try:
+        pres = pptx.read(path)
+    except pptx.PptxError as error:
+        raise ImportFailed(f"{path.name}: {error}") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError,
+            KeyError) as error:                          # a damaged or encrypted member of the package
+        raise ImportFailed(f"{path.name} could not be read: {error.__class__.__name__}: {error}") from None
+    if not pres.slides:
+        raise ImportFailed(f"{path.name} has no slides")
+    made_dir = not out_dir.exists()
+    figures = out_dir / "figures"
+    before = set(os.listdir(figures)) if figures.is_dir() else None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    deck_path = out_dir / "deck.yaml"
+    try:
+        doc, report = pptx.build(pres, out_dir)
+        text = yamlio.dumps(doc)
+        if yamlio.plain(yamlio.loads(text)) != yamlio.plain(doc):
+            raise ImportFailed("the generated deck.yaml would not reload to the same deck")
+        yamlio.write_atomic(deck_path, text)
+        deck = Deck.load(out_dir)
+        errors = [f for f in deck.findings if f.level == "error"]
+        if errors:
+            lines = "\n".join(f"  {f.slide or '-'}: {f.message}" for f in errors)
+            raise ImportFailed(f"the deck.yaml it made has {len(errors)} error(s):\n{lines}")
+    except Exception as error:                           # noqa: BLE001 - leave the folder as it was, whatever failed
+        _undo_import(out_dir, made_dir, figures, before)
+        if isinstance(error, ImportFailed):
+            raise
+        raise ImportFailed(f"{path.name}: the import failed: {error.__class__.__name__}: {error}") from error
+    return dict(report, path=deck_path, kind="pptx")
+
+
+def _undo_import(out_dir: Path, made_dir: bool, figures: Path, before: set | None) -> None:
+    """Take back what a failed import wrote: the folder when it made it, else deck.yaml and the new figure entries."""
+    if made_dir:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return
+    (out_dir / "deck.yaml").unlink(missing_ok=True)
+    if before is None:
+        shutil.rmtree(figures, ignore_errors=True)
+        return
+    for name in set(os.listdir(figures)) - before if figures.is_dir() else ():
+        target = figures / name
+        shutil.rmtree(target, ignore_errors=True) if target.is_dir() else target.unlink(missing_ok=True)
+
+
 # -------------------------------------------------------------------------------------------- reading the old deck ---
 def load_slides(slides_py: Path) -> list[dict]:
-    """The ``SLIDES`` list of a v0 ``slides.py``, read by executing the file in its own namespace."""
+    """The ``SLIDES`` list of a v0 ``slides.py``, read by executing the file in its own namespace.  The file must be
+    Python that assigns ``SLIDES`` at its top level (checked by parsing it first); anything else is refused before
+    anything runs."""
     slides_py = Path(slides_py)
     if not slides_py.exists():
         raise ImportFailed(f"no such file: {slides_py}")
+    if slides_py.suffix.lower() != ".py":
+        raise ImportFailed(f"{slides_py.name} is not a slides.py")
+    try:
+        source = slides_py.read_text(encoding="utf-8")
+        tree = ast.parse(source, str(slides_py))
+    except (UnicodeDecodeError, SyntaxError, ValueError) as error:
+        raise ImportFailed(f"{slides_py.name} is not a v0 slides.py (Python defining SLIDES = [dict(...), ...]): "
+                           f"{error.__class__.__name__}") from None
+    if not any(isinstance(node, (ast.Assign, ast.AnnAssign)) and any(
+            isinstance(t, ast.Name) and t.id == "SLIDES" for t in (node.targets if isinstance(node, ast.Assign) else [node.target]))
+            for node in tree.body):
+        raise ImportFailed(f"{slides_py.name} does not assign SLIDES at its top level: not a v0 slides.py")
     namespace: dict[str, Any] = {"__name__": "livedeck_import_slides", "__file__": str(slides_py)}
-    code = compile(slides_py.read_text(encoding="utf-8"), str(slides_py), "exec")
+    code = compile(tree, str(slides_py), "exec")
     try:
         exec(code, namespace)                                   # noqa: S102 - the user's own deck description
     except Exception as error:                                  # noqa: BLE001

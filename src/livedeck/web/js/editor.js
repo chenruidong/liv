@@ -460,7 +460,7 @@ function renderFigurePanel(slide, el) {
   const rest = settings.map((s, i) => [s, i]).filter(([s]) => !(s.label || s.min != null || Array.isArray(s.choices)));
   const entryAt = info.entry ? `${relPath(info.entry.file)}:${info.entry.line}` : "";
   const cache = info.cache, check = (cache && cache.check) || {};
-  const cacheRow = cache ? `<div class="fcache muted" title="${esc(cache.source || "")}">cache ${esc(cache.dir)} · ${cache.built ? (check.ok ? "redraws the original exactly" : check.pixels_changed != null ? `${check.pixels_changed} px differ from the original` : check.error ? "check failed" : "not checked") : "leads only: the drawing code is not cached yet"}${cache.commit ? ` · ${esc(cache.commit)}` : ""}</div>` : "";
+  const cacheRow = cache ? `<div class="fcache muted" title="${esc(cache.source || "")}">cache ${esc(cache.dir)} · ${cache.built ? (check.ok ? "redraws the original exactly" : check.pixels_changed != null ? `${check.pixels_changed} px differ from the original` : check.error ? "check failed" : "not checked") : "not built: the drawing code is not in the cache yet"}${cache.commit ? ` · ${esc(cache.commit)}` : ""}</div>` : "";
   const fns = (info.functions || []).map(f => `${f.name} ${relPath(f.file).split("/").pop()}:${f.line}`).join(" → ");
   const rep = FIG.report[key];
   const pct = (d) => d && d.changed != null && d.pixels ? `${(100 * d.changed / d.pixels).toFixed(1)}% of pixels changed` : d && d.size_before ? "size changed" : "";

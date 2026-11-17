@@ -132,7 +132,7 @@ def test_a_cache_that_was_never_built_gets_no_redraw_command(deck: Path, editor:
     """`show` prints a redraw hint for a cache holding leads only although `fig` then fails; `sel` says what is missing."""
     select(editor, TWO, "time", step=3)
     code, out = sel(capsys, deck)
-    assert code == 0 and "cache      figures/time/  (leads only; " in out
+    assert code == 0 and "cache      figures/time/  (not built; " in out
     assert "redraw     not possible yet: figures/time/draw.py is not filled in yet" in out and "ID time" in out
     assert "--set KEY=VALUE" not in out and "draw       " not in out
     info = json.loads(sel(capsys, deck, "--json")[1])

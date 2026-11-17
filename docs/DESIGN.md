@@ -136,6 +136,36 @@ font too small, built for the author's own iteration rather than for an audience
     `selectivity-windows` is the other figure of that slide), and an order of precedence between kinds of names,
     which is still a guess. The editor sends a slide id and an element id, and those stay exact (`find_slide`,
     `pick_figure`).
+24. **PowerPoint files come in; tying a picture to its code stays outside livedeck** *(2026-11-17)*. The user: "we
+    should be able to import pptx. and link from picture to code should be done outside of livedeck with agents or
+    manually, but not a function of livedeck repo." So `livedeck import FILE.pptx -o DECK` makes a normal deck from
+    any app that exports a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides). It reads the file with the
+    standard library (`zipfile`, `xml.etree`: no python-pptx), never executes anything in it, follows no link out of
+    it and refuses a part with a DTD. Each slide gets a template, by what it holds:
+    - a cover, or a centred title with a subtitle: `title`;
+    - a title, one to three pictures side by side and at most a caption: `figure`, with the caption as the takeaway
+      and a `Source:` line as the cite;
+    - a title and one block of text: `text`, with sub-bullets as `level`;
+    - anything else: `free`, with every element at its box in pt, tables as one text extra per cell, and rules,
+      connectors and decorative pictures as image extras.
+    The page scales to 960 x 540, centred when it is not 16:9, and font sizes scale with it. Text is never shrunk (a
+    recorded autofit is ignored) and never moved into the notes, so overflow and word counts show up as ordinary lint
+    findings in livedeck's own renderer. The notes hold the speaker notes word for word, hidden slides stay hidden, and
+    sections become the agenda (slides carry `section`). Shapes without text, charts, SmartArt, animations, colours and
+    paragraph spacing are not imported, and the import says so.
+    Every picture that is not decoration becomes a figure cache folder (decision 18) with its code part empty: `figure.yaml`
+    records where it was found (`source: {presentation, part, sha256, ...}`, with no `path`, so it is never stale) and
+    leaves `code`, `data` and `python` empty, and `draw.py` is the skeleton. That folder is the manifest the user
+    meant. A person, or an agent the user asks (the deck guide's "Linking a picture to its code"), fills it in, and
+    the existing redraw (`livedeck fig`) then draws the figure from code. Until then the figure is a plain image and
+    every other function works.
+    livedeck never looks for a picture's code. The design study before this proposed a `relink` command matching
+    pictures to analysis outputs by sha256, dHash and pixels; the user rejected it, and with it any search or
+    "suggest a script". The import does not collect the leads `livedeck add` collects. Also not chosen:
+    - plain files with a new manifest beside them: a second file to read, while the cache already ties a figure to
+      its code;
+    - a deck-level `figure_provider`: a script every imported deck would have to carry.
+    Re-importing an edited .pptx into the same deck (a three-way merge) stays cut.
 
 ## Spec: `deck.yaml`
 
@@ -282,4 +312,6 @@ stale_figure and four rules of their own:
 
 The Python layout engine and matplotlib PDF renderer, FreeType wrapping, shrink-to-fit, "(cont.)" pages, the
 side/below reading-guide templates, folder-overlay versions (git replaces them), editing figure text through source
-mapping, PPTX import with three-way merge, Google Slides, Keynote scripting, Moveable/Selecto.
+mapping, re-importing an edited .pptx with a three-way merge (the import itself is in: decision 24), the Google Slides
+API and Keynote scripting (both export a .pptx), matching or searching figures against analysis code (decision 24),
+Moveable/Selecto.
