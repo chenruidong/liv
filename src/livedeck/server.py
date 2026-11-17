@@ -43,9 +43,9 @@ EARLIER_PORTS = range(8765, DEFAULT_PORT)
 """Where editors ran before 8781 was the default (8765 for ``serve``, 8780 in the weekly decks' launch.json)."""
 ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"), ("/print*", "page.print"),
           ("/snapshot*", "page.print"), ("/handout*", "page.handout"), ("/web", "static"), ("/web/*", "static"),
-          ("/files/*", "files"), ("/events", "events"), ("/api/health", "health"), ("/api/deck", "api.deck"),
-          ("/api/state", "api.state"), ("/api/layout", "api.layout"), ("/api/op", "api.op"), ("/api/ops", "api.op"),
-          ("/api/undo", "api.undo"), ("/api/redo", "api.undo"), ("/api/save", "api.save"),
+          ("/favicon.ico", "static"), ("/files/*", "files"), ("/events", "events"), ("/api/health", "health"),
+          ("/api/deck", "api.deck"), ("/api/state", "api.state"), ("/api/layout", "api.layout"), ("/api/op", "api.op"),
+          ("/api/ops", "api.op"), ("/api/undo", "api.undo"), ("/api/redo", "api.undo"), ("/api/save", "api.save"),
           ("/api/export", "api.export"), ("/api/reload", "api.reload"), ("/api/files", "api.files"),
           ("/api/upload", "api.upload"), ("/api/figure/set", "api.figure.redraw"),
           ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"), ("/api/*", "api")]
@@ -583,6 +583,14 @@ def build_app(session: Session) -> App:
         return 200, target.read_bytes(), ctype, {"Cache-Control": "no-cache", "ETag": etag}
 
     app.raw["/files/"] = files
+
+    def favicon(rest: str, query: dict):
+        """A browser (headless Chrome too) asks for the page's icon once: there is none, and no 404 line for it."""
+        if rest:
+            return 404, b"not found", "text/plain", {}
+        return 204, b"", "image/x-icon", {"Cache-Control": "max-age=86400"}
+
+    app.raw["/favicon.ico"] = favicon
     app.get["/api/deck"] = lambda q: session.payload()
     app.get["/api/health"] = lambda q: {"ok": True, "rev": session.rev.rev, "dir": str(session.dir)}
     app.post["/api/op"] = session.apply

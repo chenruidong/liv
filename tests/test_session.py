@@ -238,6 +238,28 @@ def test_a_dropped_connection_prints_nothing(deck_dir: Path, capfd):
         assert capfd.readouterr().err == ""
 
 
+def test_favicon_is_answered_quietly(deck_dir: Path, capfd):
+    """A browser asks for /favicon.ico once per origin (headless Chrome too, in `lint --measure`, `export` and `shot`):
+    there is no icon, the answer is 204 and nothing reaches stderr.  Other missing paths still print their 404."""
+    import urllib.error
+    import urllib.request
+
+    from livedeck.server import ROUTES, Background
+    assert ("/favicon.ico", "static") in ROUTES                           # the access log's class for it, not `other`
+    with Background(deck_dir) as bg:
+        ended = _connections(bg)
+        for method in ("GET", "HEAD"):
+            with urllib.request.urlopen(urllib.request.Request(bg.base + "/favicon.ico", method=method), timeout=5) as r:
+                assert r.status == 204 and r.read() == b""
+        for path in ("/favicon.icoX", "/favicon.ico/x"):                  # only the icon itself, not its prefix
+            with pytest.raises(urllib.error.HTTPError) as answer:
+                urllib.request.urlopen(bg.base + path, timeout=5)
+            assert answer.value.code == 404
+        assert all(ended.acquire(timeout=10) for _ in range(4))
+        err = capfd.readouterr().err
+    assert err.splitlines() == ["GET /favicon.icoX: 404", "GET /favicon.ico/x: 404"]
+
+
 def test_other_errors_in_a_request_still_print_their_traceback(deck_dir: Path, capfd):
     """A route's own error (even a BrokenPipeError of its own, a provider's pipe) prints and answers 500; an error
     outside the routes (a bad Content-Length) prints socketserver's `Exception occurred` block as before."""

@@ -84,7 +84,7 @@ Per deck, in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` 
 editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `lock` (the deck's write lock), `guide-<time>/`
 (guide files `livedeck guide` replaced), `figs/<stem>-<hash>/` (what each `livedeck fig`
 replaced, for `--undo`, and the last `diff.png`). Exports go to `<deck>/build/` (PDFs are
-gitignored except `tests/golden/*.pdf`). In server memory only: the undo and redo stacks, the revision counter, the
+gitignored; the repo keeps no golden PDFs). In server memory only: the undo and redo stacks, the revision counter, the
 SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
 
 ## Conventions

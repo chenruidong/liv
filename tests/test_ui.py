@@ -289,6 +289,16 @@ def test_steps(page, fx):
     expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
 
 
+def test_takeaway_text_is_light_on_the_bar(page, fx):
+    """The bar sets the ink the takeaway's text inherits, and the text carries its own colour: what the page draws is
+    light text on the dark bar (white on #5a5a5a, not #111 at 2.7:1), the same colours the PDF prints."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    ink, bar = el(page, "takeaway").locator(".bar .txt").evaluate(
+        "n => [getComputedStyle(n).color, getComputedStyle(n.parentElement).backgroundColor]")
+    assert (ink, bar) == ("rgb(255, 255, 255)", "rgb(90, 90, 90)")
+
+
 def test_drag_moves_extra(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")

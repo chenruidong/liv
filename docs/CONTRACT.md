@@ -38,7 +38,8 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
 - `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72). `version` (figures)
   changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
   redrawn figure is never shown from the browser's cache.
-- `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS).
+- `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS:
+  `ink` unless a style sets one; for the takeaway, whose text sits on the bar, `colors.bar_ink`).
 - `steps` is the slide's step count; an element shows at step `s` when `step <= s` and (`until` is null or `s < until`).
 - Element ids per template: title `title subtitle hero byline`; figure/free `title <figure ids> label.<id> takeaway cite
   number <extra ids>`; agenda `title items.<agenda id> asides.<k> number`; text/appendix `title body body.<k> number`.
@@ -158,6 +159,8 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
   is still there). `GET /api/state` → `{state, open, pages, rev, dir}`: `open` is whether the page that made the
   record is open now, `pages` how many editor pages are.
 - `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
+- `GET /favicon.ico` → 204 with no body: there is no icon, and a browser's request for it (headless Chrome in
+  `lint --measure`, `export` and `shot` too) is not a 404 line on stderr. Another path under that name is 404.
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
   (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target).

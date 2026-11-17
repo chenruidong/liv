@@ -54,6 +54,62 @@ slides:
     assert y["one"]["box"][3] == 500 - 116 - 30          # no takeaway: the band grows
 
 
+TAKEAWAY_DECK = """\
+livedeck: 1
+{theme}slides:
+  - id: f
+    template: figure
+    title: Claim
+    figure: figures/a.png
+    takeaway: {{text: So what, kind: question}}
+{styles}    extras:
+      - {{id: note, type: text, text: Borrows the look, box: [48, 300, 300, 40], style: takeaway}}
+"""
+
+
+def takeaway_colors(tmp_path: Path, theme: str = "", styles: str = "") -> tuple[str, str, str]:
+    """The resolved text colour of the takeaway, of an extra that borrows the takeaway's look, and the theme's bar_ink."""
+    deck = make(tmp_path, TAKEAWAY_DECK.format(theme=theme, styles=styles))
+    assert deck.findings == []
+    r = deck.resolved()
+    els = {e["id"]: e for e in r["slides"][0]["elements"]}
+    return els["takeaway"]["style"]["color"], els["note"]["style"]["color"], r["theme"]["colors"]["bar_ink"]
+
+
+def test_takeaway_text_is_the_bars_ink_not_the_decks_ink(tmp_path: Path):
+    """The takeaway's text sits on the bar, so its default colour is `bar_ink` (white on #5a5a5a), not `ink` (#111 on
+    the dark bar: 2.7:1).  An element that only borrows the takeaway's size and look keeps the plain ink."""
+    take, borrowed, bar_ink = takeaway_colors(tmp_path)
+    assert take == bar_ink == "#ffffff" and borrowed == "#111111"
+
+
+def test_takeaway_colour_follows_a_theme_and_an_explicit_colour_wins(tmp_path: Path):
+    deck = lambda name: tmp_path / name                                                       # noqa: E731
+    for name in ("bar", "role", "named", "slide", "file"):
+        deck(name).mkdir()
+    # a theme that changes the bar's ink: the takeaway follows it
+    assert takeaway_colors(deck("bar"), "theme: {colors: {bar: '#dddddd', bar_ink: '#222222'}}\n")[0] == "#222222"
+    # an explicit colour of the role, as a hex value or a colour name (`ink`, `accent`), is the user's call
+    assert takeaway_colors(deck("role"), "theme: {roles: {takeaway: {color: '#123456'}}}\n")[0] == "#123456"
+    assert takeaway_colors(deck("named"), "theme: {roles: {takeaway: {color: ink}}}\n")[0] == "#111111"
+    # a slide's own style for the element wins over the theme too
+    styles = "    styles: {takeaway: {color: accent}}\n"
+    assert takeaway_colors(deck("slide"), "theme: {roles: {takeaway: {color: ink}}}\n", styles)[0] == "#b42318"
+    # theme.yaml next to the deck is the same path as an inline theme
+    (deck("file") / "theme.yaml").write_text("roles: {takeaway: {size: 28}}\ncolors: {bar_ink: '#fafafa'}\n")
+    take, _, bar_ink = takeaway_colors(deck("file"), "theme: theme.yaml\n")
+    assert take == bar_ink == "#fafafa"
+
+
+def test_weekly_theme_keeps_the_takeaway_on_the_bar(tmp_path: Path):
+    """A weekly deck has no takeaway bar of its own, but a figure slide written by hand has one: the weekly colours
+    (ink #000) must not turn its text dark either."""
+    from livedeck import theme as theme_mod
+    th = theme_mod.load_theme(tmp_path, None, "weekly")
+    assert theme_mod.role_style(th, "takeaway")["color"] == th["colors"]["bar_ink"] == "#ffffff"
+    assert theme_mod.role_style(th, "body")["color"] == th["colors"]["ink"] == "#000000"
+
+
 def test_check_reports_problems_with_lines(tmp_path: Path):
     deck = make(tmp_path, """\
 livedeck: 1
