@@ -89,6 +89,10 @@ WEEKLY: dict = {
 
 KINDS = ("talk", "weekly")
 
+#: The colour of a role whose style (theme role, slide ``styles``, element ``style``) names none; ``ink`` for the
+#: rest.  The takeaway's text sits on the bar, so its own default is ``bar_ink``, not ``ink`` (dark on the dark bar).
+ROLE_COLOR = {"takeaway": "bar_ink"}
+
 
 def merge(base: dict, override: dict | None) -> dict:
     out = copy.deepcopy(base)
@@ -118,7 +122,8 @@ def load_theme(deck_dir: Path, spec, kind: str | None = None) -> dict:
 
 def role_style(theme: dict, role: str, *overrides: dict | None) -> dict:
     """The resolved style of an element: role defaults, then each override (a slide's ``styles`` entry, the element's
-    own ``style``).  Colours and families are resolved to CSS values; ``size`` stays in pt."""
+    own ``style``).  Colours and families are resolved to CSS values (``color`` is ``ROLE_COLOR`` of the element's role
+    unless a style sets one); ``size`` stays in pt."""
     style = dict(theme["roles"].get(role) or theme["roles"]["extra"])
     for override in overrides:
         if not override:
@@ -129,7 +134,7 @@ def role_style(theme: dict, role: str, *overrides: dict | None) -> dict:
         style.update({k: v for k, v in override.items() if v is not None})
     family = style.get("family", "sans")
     style["font"] = theme["fonts"].get(family, family)
-    color = style.get("color", "ink")
+    color = style.get("color", ROLE_COLOR.get(role, "ink"))
     style["color"] = theme["colors"].get(color, color)
     style.setdefault("weight", "normal")
     style.setdefault("italic", False)

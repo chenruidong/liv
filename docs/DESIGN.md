@@ -278,7 +278,10 @@ y 26-522 (one fills it, two split it with a 6 pt gap).
 
 Margins 48, content width 864. Bands: title 20-108; content 116-428 (116-500 without a takeaway); takeaway bar
 440-512; cite 494-516; page number 516-534. Colours: ink `#111`, paper `#fff`, muted `#8a8a8a`, accent `#b42318`,
-bar `#5a5a5a`, bar_ink `#fff`. Fonts: serif Liberation Serif, sans Liberation Sans.
+bar `#5a5a5a`, bar_ink `#fff`. The takeaway's text is `bar_ink` (white on the bar) unless its role (`roles.takeaway.color`),
+the slide's `styles` or the element's `style` sets a `color`; every other role defaults to `ink`, and an element
+that only borrows the takeaway's look by token name (`style: takeaway`) keeps `ink`. Fonts: serif Liberation Serif,
+sans Liberation Sans.
 
 ## Lint (badges, never blockers; `livedeck lint` exits 1 on errors)
 
