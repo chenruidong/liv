@@ -1,7 +1,12 @@
-"""The agent guides a deck carries (guide.py): CLAUDE.md, the orchestrator guide it imports, the subagents."""
+"""The agent guides a deck carries (guide.py): CLAUDE.md, the orchestrator guide it imports, the subagents, and the
+hook that gives Claude Code the editor's selection with every prompt (.claude/hooks/, .claude/settings.json)."""
+import json
+import os
+import subprocess
 from pathlib import Path
 
 from livedeck import cli, guide, weekly
+from livedeck.server import Background
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ("deck-edit", "figure-cache", "livedeck-dev")
@@ -57,3 +62,99 @@ def test_the_agents_and_where_the_guides_import_them():
     for deck_guide in ("CLAUDE_DECK.md", "CLAUDE_WEEKLY.md"):
         assert "\n@.claude/orchestrator.md\n" in (guide.WEB / deck_guide).read_text()
     assert "\n@src/livedeck/web/CLAUDE_ORCHESTRATOR.md\n" in (ROOT / "CLAUDE.md").read_text()
+
+
+# ------------------------------------------------------------------------------------------ the selection hook ---
+def _ours(settings: dict) -> list[dict]:
+    return [h for group in settings["hooks"]["UserPromptSubmit"] for h in group["hooks"] if "livedeck-selection" in h["command"]]
+
+
+def test_new_decks_get_the_selection_hook(tmp_path: Path):
+    """Both kinds of deck: a script that runs `livedeck sel DECK --hook` and a UserPromptSubmit entry naming it."""
+    weekly_deck = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
+    (tmp_path / "figs").mkdir()
+    cli.main(["new", str(tmp_path / "talk"), "--from", str(tmp_path / "figs")])
+    for folder in (weekly_deck, tmp_path / "talk"):
+        settings = json.loads((folder / ".claude" / "settings.json").read_text())
+        assert settings == {"hooks": {"UserPromptSubmit": [{"hooks": [{
+            "type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/livedeck-selection.sh', "timeout": 10}]}]}}
+        script = folder / ".claude" / "hooks" / "livedeck-selection.sh"
+        assert os.access(script, os.X_OK) and '-m livedeck sel "$DECK" --hook' in script.read_text()
+
+
+def test_the_hook_is_merged_into_settings_that_are_there_and_added_once(tmp_path: Path, capsys):
+    folder = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
+    mine = {"permissions": {"allow": ["Bash(./ld:*)"], "deny": ["Read(./secrets/**)"]}, "env": {"FOO": "1"}, "something_new": [1, {"a": None}],
+            "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "~/bin/my-hook.sh", "timeout": 3}]}],
+                      "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pre"}]}]}}
+    path = folder / ".claude" / "settings.json"
+    before = json.dumps(mine, indent=4)
+    path.write_text(before)
+    (folder / ".claude" / "hooks" / "livedeck-selection.sh").unlink()
+    cli.main(["guide", str(folder)])
+    out = capsys.readouterr().out
+    assert ".claude/hooks/livedeck-selection.sh: written" in out and ".claude/settings.json: selection hook added, the rest kept" in out
+    merged = json.loads(path.read_text())
+    assert len(_ours(merged)) == 1 and merged["hooks"]["UserPromptSubmit"][0] == mine["hooks"]["UserPromptSubmit"][0]
+    assert merged["hooks"]["UserPromptSubmit"][1] == {"hooks": [guide.HOOK_ENTRY]}
+    rest = {**merged, "hooks": {**merged["hooks"], "UserPromptSubmit": merged["hooks"]["UserPromptSubmit"][:1]}}
+    assert rest == mine and list(merged) == list(mine), "everything else is as it was, in its order"
+    kept = list((folder / ".livedeck").glob("guide-*/.claude/settings.json"))
+    assert len(kept) == 1 and kept[0].read_text() == before
+    # again: nothing changes, nothing is added twice
+    text = path.read_text()
+    cli.main(["guide", str(folder)])
+    assert ".claude/settings.json: unchanged" in capsys.readouterr().out and path.read_text() == text
+    assert all(what == "unchanged" for _, what in guide.install(folder, weekly=True))
+    # an entry of ours from an older livedeck is brought up to date where it is, with what the user added to it
+    merged["hooks"]["UserPromptSubmit"][1]["hooks"][0].update(timeout=99, statusMessage="reading the selection")
+    path.write_text(json.dumps(merged))
+    guide.install(folder, weekly=True)
+    ours = _ours(json.loads(path.read_text()))
+    assert ours == [{**guide.HOOK_ENTRY, "statusMessage": "reading the selection"}]
+
+
+def test_settings_that_cannot_be_merged_are_left_alone(tmp_path: Path):
+    folder = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
+    path = folder / ".claude" / "settings.json"
+    for text in ("{ not json", '["a list"]', '{"hooks": {"UserPromptSubmit": {"hooks": []}}}'):
+        path.write_text(text)
+        result = dict(guide.install(folder, weekly=True))
+        assert result[".claude/settings.json"].startswith("kept as it is: ") and path.read_text() == text
+    path.write_text("")                                             # an empty file is no settings yet
+    assert dict(guide.install(folder, weekly=True))[".claude/settings.json"].startswith("selection hook added")
+    assert len(_ours(json.loads(path.read_text()))) == 1
+
+
+def test_the_hook_script_prints_the_selection_or_nothing_and_never_fails(tmp_path: Path):
+    """Run as Claude Code runs it: the hook's JSON on stdin, any working directory.  It prints one line while an editor
+    of the deck runs with a selection, and nothing otherwise; it exits 0 whatever happens."""
+    folder = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
+    script = folder / ".claude" / "hooks" / "livedeck-selection.sh"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    def run(path: Path = script) -> tuple[int, str, str]:
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(folder)}
+        stdin = json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": str(elsewhere), "prompt": "make this bigger"})
+        done = subprocess.run(["/bin/sh", "-c", json.loads((folder / ".claude" / "settings.json").read_text())
+                               ["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]] if path is script else [str(path)],
+                              input=stdin, capture_output=True, text=True, cwd=elsewhere, env=env, timeout=30)
+        return done.returncode, done.stdout, done.stderr
+
+    assert run() == (0, "", "")                                    # no editor is running
+    with Background(folder, port=8950) as bg:
+        (folder / ".claude" / "launch.json").write_text(json.dumps({"configurations": [{"name": "t", "port": bg.server.server_port}]}))
+        assert run() == (0, "", "")                                # an editor, nothing selected yet
+        bg.session.page_stream("A", True)
+        bg.session.set_state({"slide": "this-week", "step": 1, "selection": "title", "tab": "A", "ago": 90_000})
+        code, out, err = run()
+        assert (code, err) == (0, "") and out == (f"livedeck selection: p2 this-week / title (title), selected 1 min ago; the editor page "
+                                                  f"is open. Details: {folder}/ld sel {folder}\n")
+        (folder / "deck.yaml").write_text("livedeck: 1\nslides: [")
+        assert run() == (0, "", "")                                # a deck that does not load
+    stray = tmp_path / "stray" / ".claude" / "hooks" / "livedeck-selection.sh"       # a copy with no deck around it
+    stray.parent.mkdir(parents=True)
+    stray.write_text(script.read_text())
+    stray.chmod(0o755)
+    assert run(stray) == (0, "", "")

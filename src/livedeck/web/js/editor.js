@@ -16,6 +16,10 @@ let S = {                                                 // editor state
   drag: null, pendingNotes: null,
 };
 const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
+// What Claude sees: the server's record of the selection (`livedeck sel` and the prompt hook read it; CONTRACT §3).
+// Only the page the user is using writes it, when they select something; the chip in the top bar shows it.
+const TAB = "t" + Math.random().toString(36).slice(2, 10);       // this page, in that record
+const LINK = { seen: initial.state || {}, open: !!initial.state_open, acted: 0, sent: 0, picked: false, posting: null };
 
 // ------------------------------------------------------------------------------------------------- server ---
 async function post(url, body) {
@@ -33,8 +37,9 @@ async function undo() { const r = await post("/api/undo"); toast(r.ok ? r.summar
 async function redo() { const r = await post("/api/redo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
 
 function connect() {
-  const es = new EventSource("/events");
+  const es = new EventSource(`/events?tab=${TAB}`);
   es.addEventListener("deck", (ev) => { $("conn").className = ""; receive(JSON.parse(ev.data)); });
+  es.addEventListener("state", (ev) => { const d = JSON.parse(ev.data); seeState(d.state, d.open, true); });
   es.onerror = () => { $("conn").className = "off"; es.close(); setTimeout(connect, 1500); };
 }
 
@@ -43,7 +48,8 @@ function receive(payload) {
   S.payload = payload; S.deck = payload.deck; S.rev = payload.rev;
   for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text.replace(/ => \S+$/, ""), "info"); }
   S.seenMessages = Math.max(S.seenMessages, payload.rev);
-  if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; }
+  if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; S.sel = null; }
+  seeState(payload.state, payload.state_open, true);
   renderAll();
 }
 
@@ -165,7 +171,7 @@ function renderSlideView() {
   measureCurrent(slide);
   renderOverlay(slide);
   if (chan) chan.postMessage({ type: "goto", slide: slide.id, step: S.step });
-  scheduleState();
+  scheduleState(); renderChip();
   if (!$("back-row").hidden) renderBackRow();
 }
 
@@ -196,10 +202,63 @@ function scheduleLayoutPost() {
     if (res && res.ok) renderBar();
   }, 500);
 }
+// The selection record. A page posts it when the user acted in it (a click or a key: how long ago goes with it),
+// when it holds the record and its selection changed by itself (the element was removed, an op selected
+// what it made), or to take over the record of a page that is closed, when it shows the same selection (a reload) or
+// the record names a slide or an element that is gone. A re-render after a deck change and a page in the background
+// post nothing.
+const view = () => ({ slide: current() ? S.slideId : null, step: S.step, selection: selected() ? S.sel : null });
+const sameView = (a, b) => (a.slide ?? null) === (b.slide ?? null) && (a.step ?? 1) === (b.step ?? 1) && (a.selection ?? null) === (b.selection ?? null);
+function recordStands() {
+  const slide = S.deck.slides.find(s => s.id === LINK.seen.slide);
+  return !!slide && (!LINK.seen.selection || !!elementMap(slide)[LINK.seen.selection]);
+}
+function intent() {                                       // what this page would record now, or null
+  const now = view(), mine = LINK.seen.tab === TAB, same = sameView(now, LINK.seen);
+  if (LINK.acted > LINK.sent && (!same || !mine || LINK.picked)) return { ...now, tab: TAB, ago: Date.now() - LINK.acted };
+  if (mine && !same) return { ...now, tab: TAB };
+  if (!mine && !LINK.open && (same || !recordStands())) return { ...now, tab: TAB, adopt: true };
+  return null;
+}
+function seeState(st, open, stream = false) {            // the event stream is in order; a post's answer may come late
+  if (!st || (!stream && (st.n || 0) < (LINK.seen.n || 0))) return;
+  LINK.seen = st; LINK.open = !!open; renderChip();
+  if (stream && intent()) scheduleState();               // the page that held the record closed: this one may take it
+}
+function noteAction() { LINK.acted = Date.now(); scheduleState(); renderChip(); }
+addEventListener("pointerdown", noteAction, true);
+addEventListener("keydown", noteAction, true);
 let stateTimer = null;
 function scheduleState() {
   clearTimeout(stateTimer);
-  stateTimer = setTimeout(() => post("/api/state", { slide: S.slideId, step: S.step, selection: S.sel }), 400);
+  stateTimer = setTimeout(async () => {
+    const body = intent();
+    LINK.sent = LINK.acted; LINK.picked = false;
+    if (!body) return renderChip();
+    LINK.posting = body;
+    const r = await post("/api/state", body).catch(() => null);
+    LINK.posting = null;
+    if (r && r.ok) seeState(r.state, r.open);
+    renderChip();
+  }, 400);
+}
+// The chip: what Claude Code gets for "this" (the visible page and the element, or the slide alone).
+function renderChip() {
+  const chip = $("claude-sees"); if (!chip) return;
+  const due = intent() || LINK.posting, st = due || LINK.seen || {};
+  const slide = S.deck.slides.find(s => s.id === st.slide);
+  const el = slide && st.selection ? elementMap(slide)[st.selection] : null;
+  const gone = !!slide && !!st.selection && !el, here = !!due || sameView(view(), st);
+  const text = !slide ? "Claude sees: nothing selected"
+    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${st.selection ? ` · ${st.selection}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
+  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : st.selection ? "" : "quiet");
+  const title = !slide ? "Nothing is recorded for Claude Code yet: click an element or a slide."
+    : `What "this" means to Claude Code (livedeck sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${st.selection ? `, element ${st.selection}` : ", no element selected"}.`
+      + (gone ? " That element is no longer on the slide." : "")
+      + (here ? " Click an element to change it; Esc selects none (the slide alone)." : " It was selected in another editor window, not this one: click anything here to make this window's selection the one Claude sees.");
+  if (chip.textContent !== text) chip.textContent = text;
+  if (chip.className !== cls) chip.className = cls;
+  if (chip.title !== title) chip.title = title;
 }
 
 function pxBox(box) { const k = S.scale / PT; return { left: box[0] * k, top: box[1] * k, width: box[2] * k, height: box[3] * k }; }
@@ -267,11 +326,11 @@ function renderOverlay(slide) {
 }
 
 function select(eid) {
-  S.sel = eid;
+  S.sel = eid; LINK.picked = true;
   const slide = current(); if (!slide) return;
   $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
   if (eid) { const n = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (n) n.classList.add("selected"); }
-  renderOverlay(slide); renderInspector(); scheduleState();
+  renderOverlay(slide); renderInspector(); scheduleState(); renderChip();
 }
 
 // --------------------------------------------------------------------------------------------- side panel ---
@@ -1057,6 +1116,10 @@ observer.observe($("stage"), { childList: true });
 
 // ---------------------------------------------------------------------------------------------------- go ---
 if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
+{ // a reload keeps the selection when its element is still on the slide
+  const st = initial.state || {}, slide = current();
+  if (slide && st.slide === slide.id && st.selection && elementMap(slide)[st.selection]) S.sel = st.selection;
+}
 renderAll();
 document.fonts.ready.then(() => renderSlideView());
 connect();

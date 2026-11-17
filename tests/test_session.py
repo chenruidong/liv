@@ -1,4 +1,5 @@
 """The server session without HTTP: apply, undo/redo with external-change protection, state and lint files."""
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -69,6 +70,82 @@ def test_state_and_layout_files(deck_dir: Path):
     assert any(f["rule"] == "overflow" for f in result["lint"])
     assert s.rev.rev > rev                                   # the new lint was pushed
     assert (deck_dir / ".livedeck" / "layout.json").exists() and (deck_dir / ".livedeck" / "lint.json").exists()
+
+
+def test_the_selection_record_is_the_users_action_in_the_page_they_use(deck_dir: Path):
+    """state.json holds what the user selected, in which editor page and when (CONTRACT §3).  A page's re-render, a
+    page in the background and a late post never overwrite it; only the page that made it corrects it."""
+    s = Session(deck_dir)
+    s.page_stream("A", True)
+    s.page_stream("B", True)
+    out = s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "A", "ago": 30_000})
+    first = json.loads((deck_dir / ".livedeck" / "state.json").read_text())
+    assert out == {"state": first, "open": True}
+    assert {k: first[k] for k in ("slide", "step", "selection", "tab", "n")} == {"slide": "f", "step": 1, "selection": "title", "tab": "A", "n": 1}
+    age = (dt.datetime.now().astimezone() - dt.datetime.fromisoformat(first["at"])).total_seconds()
+    assert 29 <= age <= 32, "the time is the user's action, not the post's"
+    # page B re-renders after a deck change (no action there): nothing changes
+    assert s.set_state({"slide": "f", "step": 1, "selection": None, "tab": "B"}) == {"state": first, "open": True, "kept": True}
+    # B, left in the background, posts an older action late: the newer record stays
+    assert s.set_state({"slide": "f", "step": 1, "selection": None, "tab": "B", "ago": 300_000})["kept"]
+    # B cannot take over while A is open
+    assert s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "B", "adopt": True})["kept"]
+    assert json.loads((deck_dir / ".livedeck" / "state.json").read_text()) == first
+    # A holds the record and corrects it without a user action (its element was removed): accepted, timed now
+    fixed = s.set_state({"slide": "f", "step": 1, "selection": None, "tab": "A"})["state"]
+    assert fixed["selection"] is None and fixed["tab"] == "A" and fixed["n"] == 2 and fixed["at"] > first["at"]
+    # the user moves to B and clicks: B's selection is the record
+    took = s.set_state({"slide": "f", "step": 1, "selection": "f", "tab": "B", "ago": 0})["state"]
+    assert (took["tab"], took["selection"], took["n"]) == ("B", "f", 3)
+    assert s.payload()["state"] == took and s.payload()["state_open"] is True
+
+
+def test_a_page_takes_over_the_record_of_a_closed_one(deck_dir: Path):
+    """A reload: the old page closes, the new one shows the same selection and takes the record over, keeping its time."""
+    s = Session(deck_dir)
+    s.page_stream("A", True)
+    made = s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "A", "ago": 120_000})["state"]
+    seq = s.state_seq
+    s.page_stream("A", False)
+    assert s.state_seq == seq + 1, "the other pages are told that the record's page closed"
+    info = s.state_info()
+    assert info["state"] == made and info["open"] is False and info["pages"] == 0 and info["dir"] == str(deck_dir.resolve())
+    s.page_stream("A2", True)
+    out = s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "A2", "adopt": True})
+    assert out["open"] is True and out["state"]["tab"] == "A2" and out["state"]["at"] == made["at"]
+    assert s.wait(s.rev.rev, seq, timeout=0.01)[1] == s.state_seq > seq
+    # a record that survives a restart is read back; a post without a page (an older caller) is still taken
+    again = Session(deck_dir)
+    assert again.state["tab"] == "A2" and again.state_info()["open"] is False
+    assert again.set_state({"slide": "f", "step": 1})["state"]["n"] == made["n"] + 2
+
+
+def test_the_event_stream_carries_the_selection_record(deck_dir: Path):
+    """GET /api/state for `livedeck sel`; /events?tab= registers an editor page and sends `event: state`."""
+    import urllib.request
+
+    from livedeck import server
+    with server.Background(deck_dir, port=8930) as bg:
+        stream = urllib.request.urlopen(bg.base + "/events?tab=A", timeout=5)
+        assert stream.readline().startswith(b"event: deck")
+        payload = json.loads(stream.readline()[len(b"data: "):])
+        assert payload["state"] == {} and payload["state_open"] is False
+        stream.readline()
+        req = urllib.request.Request(bg.base + "/api/state", headers={"X-Livedeck": "1", "Content-Type": "application/json"},
+                                     data=json.dumps({"slide": "f", "step": 1, "selection": "title", "tab": "A", "ago": 250}).encode())
+        posted = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        assert posted["ok"] and posted["open"] is True
+        assert stream.readline().startswith(b"event: state")
+        event = json.loads(stream.readline()[len(b"data: "):])
+        assert event == {"state": posted["state"], "open": True}
+        info = json.loads(urllib.request.urlopen(bg.base + "/api/state", timeout=5).read())
+        assert info["state"] == posted["state"] and info["open"] is True and info["pages"] == 1
+        stream.close()
+        import time
+        deadline = time.monotonic() + 8
+        while bg.session.pages and time.monotonic() < deadline:        # the server notices a closed page within seconds
+            time.sleep(0.1)
+        assert bg.session.state_info()["open"] is False and not bg.session.pages
 
 
 def test_files_route_serves_a_linked_figures_folder_but_not_escapes(deck_dir: Path, tmp_path_factory):

@@ -14,6 +14,11 @@ conversation routing requests: that is not yours. Run livedeck as `DECK/ld` wher
   deck.yaml yourself: those check that the file has not changed since they read it and apply their change again to
   the newer file, while a direct write can undo another agent's edit made a second earlier. A refused op means
   someone changed that text: `show` the slide again and redo the edit on what is there now.
+- "This", "it", "the figure", "here" with no page named mean SELECTION in your brief: what the user had selected in
+  the editor. With no SELECTION, run `sel DECK` first: exit 0 names the element (a figure with its cache, `draw.py`
+  line, data, settings and the redraw command); exit 3 names the open slide and its figures (one figure and the
+  request is about a figure: that one, and say so). Anything else, or several candidates: do the rest and ask the
+  user in your report with `sel`'s candidates; never pick the one that looks plausible.
 - Start with `show DECK N`. Look at what you changed: `shot DECK N -o $TMPDIR/pN.png --step S` and
   `lint DECK --measure`; fix what your change caused, never by shrinking text. Never use the browser pane: the user
   is watching it.

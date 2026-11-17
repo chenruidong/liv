@@ -14,6 +14,7 @@ import shutil
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -443,6 +444,114 @@ def test_present_follows_editor(page, fx):
     expect(slide).to_have_attribute("data-step", "1")
     page.keyboard.press(".")
     expect(slide).to_have_attribute("data-step", "2")
+
+
+# --- the selection record: what `livedeck sel` and the prompt hook give Claude Code for "this figure" ---
+def _state(fx) -> dict:
+    path = fx.dir / ".livedeck" / "state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _record(fx, **want) -> dict:
+    """Wait for state.json to hold ``want``; returns the record."""
+    poll(lambda: all(_state(fx).get(k) == v for k, v in want.items()), what=f"the record to be {want}; it is {_state(fx)}")
+    return _state(fx)
+
+
+def test_the_chip_shows_what_claude_sees(page, fx):
+    """A click records the selection (slide, step, element, the page and the time) and the chip in the top bar reads
+    it back: the visible page and the element, or the slide alone.  It is editor chrome: not on the stage, not in the
+    projector, not in the print."""
+    open_editor(page, fx)
+    chip = page.locator("#claude-sees")
+    expect(chip).to_have_text("Claude sees: p1")
+    goto_slide(page, "fig")
+    expect(chip).to_have_text("Claude sees: p2")
+    before = time.time()
+    el(page, "plot").click()
+    expect(chip).to_have_text("Claude sees: p2 · plot")
+    rec = _record(fx, slide="fig", step=1, selection="plot")
+    assert rec["tab"] and rec["n"] >= 1
+    made = datetime.fromisoformat(rec["at"]).timestamp()
+    assert before - 1.5 <= made <= time.time() + 0.5, "the record carries the time of the click"
+    info = http(fx, "/api/state")[1]
+    assert info["state"] == rec and info["open"] is True and info["pages"] == 1
+    page.keyboard.press("Escape")                                    # no element: the slide alone
+    expect(chip).to_have_text("Claude sees: p2")
+    _record(fx, slide="fig", selection=None)
+    page.keyboard.press(".")                                         # the step is part of it
+    assert _record(fx, slide="fig", step=2)["selection"] is None
+    assert page.locator("#stage #claude-sees, #overlay #claude-sees").count() == 0
+    for path in ("/present", "/print"):
+        other = page.context.new_page()
+        other.goto(fx.base + path)
+        other.wait_for_selector(".slide", state="attached")
+        assert other.locator("#claude-sees").count() == 0 and "Claude sees" not in other.content()
+        other.close()
+
+
+def test_a_second_tab_and_a_rerender_do_not_overwrite_the_selection(page, fx):
+    """Every open tab used to post its own slide after every deck change, so the last tab to render won, not the last
+    click.  Now only the tab the user acts in records, and each tab's chip shows that record."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    el(page, "plot").click()
+    first = _record(fx, slide="fig", selection="plot")
+    second = page.context.new_page()                                 # a second tab opens on the same slide and selection
+    open_editor(second, fx)
+    expect(second.locator("#stage .slide")).to_have_attribute("data-slide", "fig")
+    expect(second.locator("#sel-id")).to_have_text("plot")
+    expect(second.locator("#claude-sees")).to_have_text("Claude sees: p2 · plot")
+    time.sleep(0.7)                                                  # longer than the post's delay
+    assert _state(fx) == first, "opening a tab is not a selection"
+    # an agent edits the deck: both tabs render again, neither records
+    status, body = http(fx, "/api/op", {"op": "set_notes", "slide": "summary", "text": "From an agent.", "expect": ""})
+    assert status == 200 and body["ok"], body
+    expect(page.locator("#status")).to_be_visible()
+    poll(lambda: "From an agent." in fx.yaml.read_text(encoding="utf-8"), what="the agent's edit")
+    for pg in (page, second):
+        pg.wait_for_function("performance.now() - window.__lastRender > 600")
+    assert _state(fx) == first, "a re-render after a deck change is not a selection"
+    # the user goes to the second tab and selects there: that is the record, and the first tab says so
+    goto_slide(second, "summary")
+    took = _record(fx, slide="summary", selection=None)
+    assert took["tab"] != first["tab"] and took["n"] == first["n"] + 1
+    expect(second.locator("#claude-sees")).to_have_text("Claude sees: p4")
+    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p4 (another window)")
+    expect(page.locator("#claude-sees")).to_have_class(re.compile(r"\bwarn\b"))
+    # another deck change: the first tab, still on its figure, does not take the record back
+    status, body = http(fx, "/api/op", {"op": "set_notes", "slide": "summary", "text": "Again.", "expect": "From an agent."})
+    assert status == 200 and body["ok"], body
+    for pg in (page, second):
+        pg.wait_for_function("performance.now() - window.__lastRender > 600")
+    assert _state(fx) == took
+    el(page, "plot").click()                                         # until the user clicks in it again
+    back = _record(fx, slide="fig", selection="plot")
+    assert back["tab"] == first["tab"]
+    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2 · plot")
+    second.close()
+
+
+def test_a_reload_keeps_the_selection_and_a_removed_element_is_cleared(page, fx):
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    el(page, "bias").click()
+    first = _record(fx, slide="fig", selection="bias")
+    page.reload()
+    page.wait_for_selector('#stage .slide[data-slide="fig"]')
+    expect(page.locator("#sel-id")).to_have_text("bias")              # selected again: the inspector and the outline
+    expect(page.locator("#overlay .sel")).to_have_count(1)
+    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2 · bias")
+    poll(lambda: _state(fx).get("tab") not in (None, first["tab"]), timeout=10, what="the reloaded page to take the record over")
+    kept = _state(fx)
+    assert (kept["slide"], kept["selection"], kept["at"]) == ("fig", "bias", first["at"]), "the same selection, made when it was made"
+    # an agent removes the selected element: the page that holds the record clears it, the dead id is never passed on
+    status, body = http(fx, "/api/op", {"op": "remove_element", "at": "fig/bias", "expect": EXTRA_TEXT})
+    assert status == 200 and body["ok"], body
+    cleared = _record(fx, slide="fig", selection=None)
+    assert cleared["tab"] == kept["tab"]
+    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2")
+    expect(page.locator("#overlay .sel")).to_have_count(0)
 
 
 # --- regressions: each of these was a bug found while writing the tests above (all four fixed since) ---

@@ -130,14 +130,33 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
 - `GET /` editor, `GET /present` projector, `GET /print?steps=all|final&appendix=1|0&slides=a,b` print view,
   `GET /snapshot` all pages at scale 1 with `<pre id="layout">` holding the measured model, `GET /handout`.
 - `GET /api/deck` → `{"rev": n, "deck": <resolved>, "lint": [...], "findings": [...], "error": null|"...", "state": {...},
-  "dirty": bool, "git": {"branch": "...", "head": "...", "changed": bool} | null, "messages": [...]}`. On a YAML error
-  `deck` is the last good deck and `error` the message with its line.
+  "state_open": bool, "dirty": bool, "git": {"branch": "...", "head": "...", "changed": bool} | null, "messages": [...]}`.
+  On a YAML error `deck` is the last good deck and `error` the message with its line. `state` is the selection
+  record (below) and `state_open` whether the editor page that made it is open.
 - `GET /events` server-sent events: `event: deck` with the same payload as `/api/deck` whenever `rev` moves;
-  `event: ping` every 15 s.
+  `event: state` with `{"state": {...}, "open": bool}` when the selection record changes or the page that made it
+  opens or closes; `event: ping` after 15 s without either. An editor page connects as `/events?tab=<its id>`, which
+  is how the server knows that page is open (a closed one is noticed within about 2 s); the projector names no tab.
 - Before each op the server reads deck.yaml and reloads when it is not the deck in memory (an agent wrote it less than
   one watcher poll ago: `Session.catch_up`), so an op is never applied to an old copy.
-- `POST /api/op`, `/api/undo`, `/api/redo`, `/api/state {slide, step, selection}` (→ `.livedeck/state.json`),
-  `/api/layout {measured}` (→ `.livedeck/layout.json`), `/api/save {message}` (git commit), `/api/export {final, out?}`.
+- `POST /api/op`, `/api/undo`, `/api/redo`, `/api/layout {measured}` (→ `.livedeck/layout.json`),
+  `/api/save {message}` (git commit), `/api/export {final, out?}`.
+- **The selection record** (`.livedeck/state.json`, `Session.set_state`): `{"slide": id, "step": n, "selection":
+  element id | null, "tab": the editor page that made it, "at": ISO time, "n": serial, "rev": n}`: what the user has
+  selected in the editor, which is what "this" means in a request (`livedeck sel`, §6; the editor's chip "Claude sees:
+  p6 · auc" shows it in every open page, marked when it is another window's). Only the page the user is using writes it:
+  `POST /api/state {slide, step, selection, tab, ago?, adopt?}` → `{state, open, kept?}`.
+  - `ago` (ms before the post): the user's pointer or key action in page `tab` that selected this (a click on an
+    element, Esc, another slide or step), or their first action in a page that did not hold the record. It becomes the
+    record, timed at that action, unless another page holds a newer one.
+  - `adopt: true`: the page that made the record is closed, and this page shows the same selection (a reload: `at` is
+    kept) or the record names a slide or element the deck no longer has. Refused while the page that made it is open.
+  - neither: the page that holds the record corrects it without a user action (the selected element or the slide was
+    removed, an op selected the element it made); `at` is then the time of the correction.
+  A post that is none of these (a re-render after a deck change, a page in the background, a late post) answers
+  `kept: true` and changes nothing. A page that opens shows the record's slide, step and selection (when the element
+  is still there). `GET /api/state` → `{state, open, pages, rev, dir}`: `open` is whether the page that made the
+  record is open now, `pages` how many editor pages are.
 - `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
@@ -231,6 +250,44 @@ and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
 provider_error?}` (`provider` only when the figure has a provider, its cache's or the deck's, and it answered).
+
+`sel [DIR] [--json] [--no-provider] [--hook]` (`selection.py`) says what the user has selected in the editor: the
+selection record of §3, read from a running editor of the deck (`GET /api/state`) or else from `.livedeck/state.json`,
+and checked against the deck as it is now. It prints the slide (visible page and id), the step, the element with its op
+address and, for a figure, its cache folder, the `draw.py` line, the data folder, the settings and the command that
+redraws it (`<DIR>/ld` when the deck has that wrapper, else `livedeck` when it is on the PATH, else `PYTHONPATH=<src>
+<python> -m livedeck`; then `fig DIR PAGE --figure ID --set KEY=VALUE`; every word quoted for the shell, so the
+command can be pasted when the deck's path has spaces), with the record's age and whether the editor page that made
+it is open. When `fig` could not work (a cache holding leads only, no provider) it says what is
+missing instead of a command. Exit 1 when the deck does not load. Both the page with `--figure ID` and the op address
+it prints (`slide/element`) are references of the lookup above that name that one figure.
+
+| status | exit | meaning | printed with it |
+| --- | --- | --- | --- |
+| `selected` | 0 | an element is selected and the record is current | the element; a figure's details and `redraw` |
+| `slide` | 3 | a slide is open, no element selected, the record is current | that slide's figures as candidates ("the only figure on this slide" when one) |
+| `gone` | 4 | the recorded slide or element is no longer in the deck | the slide's figures, or the deck's |
+| `stale` | 4 | the record is not current | the last record and its slide's figures |
+| `none` | 5 | nothing was ever recorded | the deck's figures (at most 12) |
+
+A record is **current** while the editor page that made it is open, however old it is (that page shows it in its chip).
+Without that page (it closed, no editor runs, or an older livedeck's editor that cannot say) it is current only when
+the selection was made in the last 10 minutes (`selection.FRESH_S`). `--json` prints `{status, exit, why,
+slide: {id, page, template, steps, title, hidden, line}, step, element: {id, kind, role, at, text?, src?}, at, age_s,
+editor: base url | null, open: bool | null, source: "editor" | "file", candidates: [{page, slide, figure, src}],
+candidates_from: "slide" | "deck", figure?: <as in show --json> + {redraw, redraw_missing}}`.
+
+`sel --hook` is the form for Claude Code's prompt hook: one line (`livedeck selection: p6 slide / element (figure,
+src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`) when an editor of the deck
+is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. `new`,
+`new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/livedeck-selection.sh` runs
+`livedeck sel DECK --hook` with the python and source folder of the livedeck that wrote it (else the standard clone
+`~/code/presentation`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
+"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/livedeck-selection.sh", "timeout": 10}]}]`. Claude Code adds a
+`UserPromptSubmit` hook's plain stdout to the conversation with the prompt. The settings file is merged into: all
+its other keys and hooks stay, the entry is there once (an older one is updated in place), the file it replaces is
+kept under `.livedeck/guide-<time>/`, and a file that is not a JSON object or whose `hooks.UserPromptSubmit` is not
+a list is left alone and reported.
 
 ## 8. Figures: `protect`, the figure provider and `fig` (`figs.py`)
 

@@ -107,6 +107,21 @@ font too small, built for the author's own iteration rather than for an audience
     lock, and a writer that finds a newer file applies its ops again to that one (`expect` still refuses an edit of
     the same text). The alternatives were worse: a lock held from load to save blocks every writer for a redraw's
     seconds, and merging YAML texts would mean a second editing model.
+22. **"This" is the editor's selection, and it reaches the conversation** *(2026-11-17)*. The user clicked a plot and
+    typed "add a dashed line at chance to this figure". The click was in `.livedeck/state.json` within two seconds;
+    nothing read it, the agent was told the figure was not identified and picked a plausible one (right only because
+    the deck had one figure). Four changes. The record is made by the user's action in the page they are using, with
+    the time of that action: before, every open tab posted its own slide after every render, so the last tab to render
+    won and the time was a render's. `livedeck sel` reads it (a running editor first, else the file), checks it
+    against the deck and says how far it can be trusted: current while the page that made it is open, and without that
+    page only when made in the last 10 minutes, else stale; a removed element is reported as gone; anything but a
+    current selected element exits non-zero with the candidates. A `UserPromptSubmit` hook, which `new` and `guide`
+    merge into the deck's `.claude/settings.json`, prints the one-line form with every prompt, so "this" is fixed when
+    the request is sent and the main conversation, which looks nothing up, copies the line into the brief (SELECTION).
+    The editor shows the same record in a chip, "Claude sees: p6 · auc", so the user sees what "this" will mean before
+    sending. And an agent that still cannot tell asks with the candidates instead of guessing. Not chosen: telling the
+    guides to read state.json (no check for a stale record or a removed element, and the main conversation reads
+    nothing); a request box in the editor (a second place to type).
 23. **One lookup for slides and figures, and no first match** *(2026-11-17)*. A figure had two names, `curve` on
     its slide and `learning-curve` in the cache, and each command knew one of them: an agent found a figure with
     `cache list`, which printed only the cache id, and `fig . 4 --figure learning-curve` refused it. The lookups

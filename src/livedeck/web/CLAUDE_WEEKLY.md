@@ -122,6 +122,16 @@ and back), `move_point {point, section?, after?}` and `move_section {section, af
 place, its slides with it), `add_slide`, `move_slide` (a point slide moved into another section, or past another point,
 takes its point there), `remove_slide`, `split_steps`, `demote_to_notes`.
 
+## "This figure", "this slide"
+
+The user means what they have selected in the editor (its chip reads "Claude sees: p6 · auc"). `./ld sel .` prints
+it: page, slide, step and element, and for a figure its cache folder, `draw.py` line, data, settings and the redraw
+command, with the record's age. Exit 0 only when an element is selected and the record is current; otherwise it
+lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same to each prompt as a
+`livedeck selection:` line (the SELECTION of an agent's brief). `sel` names the element as `slide/element`, which
+`show`, `fig` and `callout` take as it is; a figure the user names instead goes by any of its names ("A figure can
+have two names", below).
+
 ## The figure cache: `figures/<id>/`
 
 ```

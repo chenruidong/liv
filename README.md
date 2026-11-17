@@ -82,6 +82,8 @@ the editor on 8781 logs which kind of request came from which device (never what
   buttons are in `livedeck lint` and the inspector ("To notes").
 - **Speaker notes (right, bottom):** never projected; dense material belongs here.
 - **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
+  The chip "Claude sees: p6 · auc" is what "this" means to Claude Code: the page and the element you last selected
+  (the slide alone after Esc). With two editor windows it follows the one you last clicked in, and the other says so.
 
 | Key | Action |
 | --- | --- |
@@ -152,6 +154,7 @@ livedeck lint mydeck --json                 # findings: slide, element, rule, le
 livedeck lint mydeck --measure              # also measure text overflow in headless Chrome
 livedeck outline mydeck                     # titles, takeaways and lint per slide
 livedeck show mydeck 8 [--json]             # page 8 (or a slide id): elements, boxes, lint, figure files and code
+livedeck sel mydeck [--json]                # what is selected in the editor: page, element, a figure's code and redraw command
 livedeck op mydeck '{"op": "set_text", "at": "songbird/title", "text": "...", "expect": "old title"}'
 livedeck shot mydeck 8 -o /tmp/p8.png       # look at one slide as a PNG
 livedeck fig mydeck 8 --set tick_w_scale=2  # redraw page 8's figure with one setting changed (needs a figure provider)
@@ -181,7 +184,15 @@ list, each line starting with what to type instead.
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
 each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
 its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
-`.livedeck/state.json` records the slide, step and selection open in the editor, which is what "this slide" means.
+**"This figure" is what you selected.** Click a plot in the editor and type "add a dashed line at chance to this
+figure": the editor records the selection when you make it (the chip in the top bar shows it), and a hook that
+`livedeck new` and `livedeck guide` put into the deck's `.claude/settings.json` gives Claude Code one line with every
+prompt, such as `livedeck selection: p6 neural-decoding / auc (figure, figures/auc/figure.png), step 2 of 3, selected
+14 s ago; the editor page is open`. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
+the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook. It exits
+non-zero with the candidates when nothing is selected, when the element is gone, or when the record is stale (the
+editor page that made it is closed and the selection is more than 10 minutes old); the agents then ask instead of
+guessing.
 Good prompts are goal-shaped: "make every lint error on this deck go away without making any text smaller" or "turn
 slide `switching` into a three-step build".
 
@@ -197,7 +208,8 @@ goes to that agent. Each agent reports back in a few lines, and its questions co
 conversation. The guide is [src/livedeck/web/CLAUDE_ORCHESTRATOR.md](src/livedeck/web/CLAUDE_ORCHESTRATOR.md); the
 agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck new` puts both into the deck's
 `.claude/`. `livedeck guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
-`.livedeck/`.
+`.livedeck/`. It also installs the selection hook, merging it into a `.claude/settings.json` that is already there
+and leaving the rest of that file as it is.
 
 ## Weekly decks
 
@@ -275,7 +287,9 @@ src/livedeck/
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
-  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`)
+  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`),
+                 and the prompt hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)
+  selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
                  renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md;

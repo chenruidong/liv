@@ -31,11 +31,17 @@ Do not read, look up or plan before starting the agent: that is its work. Give t
 ## The brief
 
 ```
-REQUEST: the user's words, verbatim, and what "this", "it", "the plot" refer to earlier in the conversation.
+REQUEST: the user's words, verbatim, and what "this", "it", "the plot" refer to: the editor's selection first
+  (SELECTION), earlier in the conversation second.
+SELECTION: the `livedeck selection:` line that came with this request, copied whole; no such line: leave it out.
 DECK: the deck folder (absolute path).  For livedeck-dev: NAME and OWNER (<this session's id>-<agent name>).
 OWNS: the slide ids, figure ids or the outline it may change; everything else belongs to other agents.
 CONTEXT: the user's decisions and corrections it cannot know; the agents running beside it and what they own.
 ```
+
+The `livedeck selection:` line arrives with each prompt (the deck's hook adds it): what the user had selected in the
+editor when they sent it, as the editor's chip "Claude sees: …" shows. Copy it; do not look anything up. With no
+line (no editor running, a deck made before `livedeck guide` installed the hook) the agent runs `livedeck sel`.
 
 ## The ledger
 
