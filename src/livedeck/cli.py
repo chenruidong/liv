@@ -357,10 +357,12 @@ def _sel_lines(info: dict) -> list[str]:
     from . import selection
     out = []
     slide, el, status = info["slide"], info["element"], info["status"]
+    els = info.get("elements") or ([el] if el else [])
     when = selection.age(info["age_s"])
     state = selection.live(info, address=True)
     step = f", step {info['step']} of {slide['steps']}" if slide and slide["steps"] > 1 else ""
-    spot = f"{selection.where(info)}{' / ' + el['id'] if el else ''}{step}" if slide else ""
+    named = f" / {len(els)} elements: {', '.join(e['id'] for e in els)}" if len(els) > 1 else f" / {el['id']}" if el else ""
+    spot = f"{selection.where(info)}{named}{step}" if slide else ""
     if status == "selected":
         out.append(f"selected   {spot}  ({when}; {state})")
     elif status == "slide":
@@ -371,6 +373,11 @@ def _sel_lines(info: dict) -> list[str]:
             out.append(f"last       {spot}  ({when}; {state})")
     if slide and status in ("selected", "slide"):
         out.append(f"           {slide['template']} slide{' ' + json.dumps(slide['title'], ensure_ascii=False) if slide['title'] else ''}, deck.yaml line {slide.get('line') or '?'}")
+    if len(els) > 1 and status == "selected":                 # several: each with its op address
+        for e in els:
+            kind = "figure" if e.get("role") == "figure" else f"{e.get('kind')} ({e.get('role')})"
+            text = f"  {json.dumps(e.get('text') or '', ensure_ascii=False)[:120]}" if e.get("kind") == "text" else ""
+            out.append(f"element    {e['id']}: {kind}  {e.get('src') or ''}  op address {e['at']}{text}".replace("    op", "  op"))
     if el and status == "selected":
         kind = "figure" if el.get("role") == "figure" else f"{el.get('kind')} ({el.get('role')})"
         out.append(f"element    {kind}  {el.get('src') or ''}  op address {el['at']}".replace("    op", "  op"))

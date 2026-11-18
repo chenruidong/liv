@@ -129,7 +129,8 @@ it: page, slide, step and element, and for a figure its cache folder, `draw.py` 
 command, with the record's age. Exit 0 only when an element is selected and the record is current; otherwise it
 lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same to each prompt as a
 `livedeck selection:` line (the SELECTION of an agent's brief). `sel` names the element as `slide/element`, which
-`show`, `fig` and `callout` take as it is; a figure the user names instead goes by any of its names ("A figure can
+`show`, `fig` and `callout` take as it is (several selected at once, "3 elements: ...", are each named so, and "these"
+means all of them); a figure the user names instead goes by any of its names ("A figure can
 have two names", below).
 
 ## The figure cache: `figures/<id>/`

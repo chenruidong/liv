@@ -760,6 +760,145 @@ def test_add_takeaway_from_the_slide_menu(page, fx):
     expect(button).to_be_disabled()
 
 
+def _several(fx) -> None:
+    """A free slide `many` (the fifth) with three texts, an arrow and a thin bar off the half-point grid (as an imported
+    deck has them), written before the editor opens."""
+    status, body = http(fx, "/api/op", {"op": "add_slide", "after": "summary", "slide": {"id": "many", "template": "free", "title": "Several at once"}})
+    assert status == 200 and body["ok"], body
+    for element in ({"id": "a", "type": "text", "text": "Alpha", "box": [100, 150, 200, 40], "style": {"size": 22}},
+                    {"id": "b", "type": "text", "text": "Beta", "box": [400, 150, 200, 40], "style": {"size": 22}},
+                    {"id": "go", "type": "arrow", "from": [100, 300], "to": [300, 350]},
+                    {"id": "bar", "type": "rect", "box": BAR, "style": {"fill": "#333333"}},
+                    {"id": "c", "type": "text", "text": "Gamma", "box": [600, 400, 200, 40], "style": {"size": 22}}):
+        status, body = http(fx, "/api/op", {"op": "add_element", "slide": "many", "element": element})
+        assert status == 200 and body["ok"], body
+
+
+BAR = [100.37, 230.12, 200, 3]
+
+
+def _extras(fx) -> dict:
+    return {e["id"]: e for e in fx.slide("many").get("extras") or []}
+
+
+def _screen(pg, x_pt: float, y_pt: float) -> tuple[float, float]:
+    """Where a point of the slide (pt) is on the screen (px)."""
+    box = pg.locator("#stage-box").bounding_box()
+    k = stage_scale(pg)
+    return box["x"] + x_pt / 0.75 * k, box["y"] + y_pt / 0.75 * k
+
+
+def test_a_drag_across_the_stage_selects_several_and_they_move_and_go_together(page, fx):
+    """A drag that starts on empty stage draws a rectangle; what has a part in it is selected (Claude sees the
+    ids). Arrows and a drag of any of them move them all, Delete removes them all: each is one op list, so one Cmd-Z
+    puts all of it back. Shift-click adds or drops one; a click on empty stage selects none."""
+    _several(fx)
+    open_editor(page, fx)
+    goto_slide(page, "many")
+    settle(page, fx)
+    x0, y0 = _screen(page, 80, 130)
+    x1, y1 = _screen(page, 620, 370)
+    assert page.evaluate(f"!document.elementFromPoint({x0}, {y0}).closest('.el')"), "the drag starts off every element"
+    page.mouse.move(x0, y0)
+    page.mouse.down()
+    page.mouse.move((x0 + x1) / 2, (y0 + y1) / 2, steps=5)
+    expect(page.locator("#overlay .marquee")).to_have_count(1)
+    page.mouse.move(x1, y1, steps=5)
+    page.mouse.up()
+    expect(page.locator("#overlay .marquee")).to_have_count(0)
+    expect(page.locator("#sel-id")).to_have_text("4 elements")             # c is outside the rectangle
+    expect(page.locator("#overlay .sel.many")).to_have_count(4)
+    expect(page.locator("#overlay .handle")).to_have_count(0)
+    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p5 · 4 elements")
+    rec = _record(fx, slide="many", selection=None, selections=["a", "b", "go", "bar"])
+    assert rec["tab"]
+
+    page.keyboard.press("Shift+ArrowRight")                                # all four, 10 pt
+    poll(lambda: _extras(fx)["a"]["box"][0] == 110 and _extras(fx)["b"]["box"][0] == 410 and _extras(fx)["go"]["from"] == [110, 300],
+         what="the four to move 10 pt right together")
+    assert _extras(fx)["bar"]["box"] == [110.37, 230.12, 200, 3], "moved as it is: not rounded, not made 8 pt tall"
+    assert _extras(fx)["c"]["box"] == [600, 400, 200, 40]
+    nudged = _extras(fx)
+
+    bx, by = _screen(page, 500, 170)                                       # drag b: the others come along
+    page.mouse.move(bx, by)
+    page.mouse.down()
+    page.mouse.move(bx + 60, by + 40, steps=10)
+    page.mouse.up()
+    poll(lambda: _extras(fx)["b"]["box"] != nudged["b"]["box"], what="the drag to be written")
+    moved = _extras(fx)
+    dx, dy = moved["b"]["box"][0] - nudged["b"]["box"][0], moved["b"]["box"][1] - nudged["b"]["box"][1]
+    assert dx > 20 and dy > 10, (dx, dy)
+    assert [moved["a"]["box"][0] - nudged["a"]["box"][0], moved["a"]["box"][1] - nudged["a"]["box"][1]] == [dx, dy]
+    assert moved["a"]["box"][2:] == [200, 40] and moved["b"]["box"][2:] == [200, 40] and moved["bar"]["box"][2:] == [200, 3]
+    assert [round(moved["bar"]["box"][0] - nudged["bar"]["box"][0], 2), round(moved["bar"]["box"][1] - nudged["bar"]["box"][1], 2)] == [dx, dy]
+    for end in ("from", "to"):
+        assert [moved["go"][end][0] - nudged["go"][end][0], moved["go"][end][1] - nudged["go"][end][1]] == [dx, dy]
+    assert moved["c"] == nudged["c"]
+    expect(page.locator("#sel-id")).to_have_text("4 elements")             # still all four
+    page.keyboard.press("ControlOrMeta+z")                                 # one undo: the whole drag
+    poll(lambda: _extras(fx) == nudged, what="one undo to put all four back where the arrow keys left them")
+
+    page.keyboard.press("Shift+ArrowLeft")                                 # back to where they were made, for clicking
+    poll(lambda: _extras(fx)["a"]["box"][0] == 100, what="the nudge back")
+    settle(page, fx)
+    cx, cy = _screen(page, 700, 420)
+    page.keyboard.down("Shift")
+    page.mouse.click(cx, cy)                                               # Shift-click: c joins
+    page.keyboard.up("Shift")
+    expect(page.locator("#sel-id")).to_have_text("5 elements")
+    ax, ay = _screen(page, 200, 170)
+    page.keyboard.down("Shift")
+    page.mouse.click(ax, ay)                                               # and a leaves
+    page.keyboard.up("Shift")
+    expect(page.locator("#sel-id")).to_have_text("4 elements")
+    _record(fx, slide="many", selection=None, selections=["b", "go", "bar", "c"])
+
+    before = fx.yaml.read_text(encoding="utf-8")
+    page.keyboard.press("Backspace")                                       # all four go, a stays
+    poll(lambda: set(_extras(fx)) == {"a"}, what="b, the arrow, the bar and c to leave deck.yaml")
+    expect(page.locator("#sel-id")).to_have_text("")
+    page.keyboard.press("ControlOrMeta+z")
+    poll(lambda: fx.yaml.read_text(encoding="utf-8") == before, what="one undo to bring all four back")
+
+    settle(page, fx)
+    page.keyboard.down("Shift")
+    page.mouse.click(ax, ay)
+    page.mouse.click(bx, by)
+    page.keyboard.up("Shift")
+    expect(page.locator("#sel-id")).to_have_text("2 elements")
+    _record(fx, slide="many", selection=None, selections=["a", "b"])
+    page.reload()                                                          # a reload keeps both
+    page.wait_for_selector('#stage .slide[data-slide="many"]')
+    expect(page.locator("#sel-id")).to_have_text("2 elements")
+    expect(page.locator("#overlay .sel.many")).to_have_count(2)
+    settle(page, fx)
+    page.locator("#notes").click()
+    page.mouse.click(*_screen(page, 480, 260))                             # empty stage: nothing selected
+    expect(page.locator("#sel-id")).to_have_text("")
+    assert page.evaluate("document.activeElement === document.body"), "a click on the stage takes the focus from the notes"
+    _record(fx, slide="many", selection=None, selections=None)
+    page.mouse.move(*_screen(page, 480, 260))                              # a corner of c in the rectangle is enough
+    page.mouse.down()
+    page.mouse.move(*_screen(page, 650, 420), steps=6)
+    page.mouse.up()
+    expect(page.locator("#sel-id")).to_have_text("c")
+    page.mouse.move(*_screen(page, 350, 210))                              # the right ends of the bar and the arrow
+    page.mouse.down()
+    page.mouse.move(*_screen(page, 250, 320), steps=6)
+    page.mouse.up()
+    expect(page.locator("#sel-id")).to_have_text("2 elements")
+    _record(fx, slide="many", selection=None, selections=["go", "bar"])
+    page.keyboard.down("Shift")                                            # Shift: and the corner of b, added
+    page.mouse.move(*_screen(page, 350, 210))
+    page.mouse.down()
+    page.mouse.move(*_screen(page, 420, 180), steps=6)
+    page.mouse.up()
+    page.keyboard.up("Shift")
+    expect(page.locator("#sel-id")).to_have_text("3 elements")
+    _record(fx, slide="many", selection=None, selections=["b", "go", "bar"])
+
+
 # ------------------------------------------------------------------------------------------------- weekly deck ---
 WEEKLY_YAML = """livedeck: 1
 kind: weekly
@@ -976,3 +1115,26 @@ def test_weekly_print_has_no_guidance(wpage, wfx):
     assert wpage.locator(".el.hint").count() == 0
     assert wpage.locator('.el.bullet').count() >= 3
     assert wpage.locator('.el .txt .nb').all_text_contents()[:2] == ["0.30-0.31", "09-15"]   # never broken across lines
+
+
+def test_delete_with_several_keeps_what_one_slide_cannot_remove(wpage, wfx):
+    """A rectangle round a whole point slide takes its title too, which is the section's (every slide of it shows
+    it): Delete removes the rest in one step and keeps the title, which stays selected."""
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "neural-decoding")
+    settle(wpage, wfx)
+    box = wpage.locator("#stage-box").bounding_box()
+    wpage.mouse.move(box["x"] - 6, box["y"] + 2)                           # from the grey left of the slide
+    wpage.mouse.down()
+    wpage.mouse.move(box["x"] + box["width"] + 40, box["y"] + box["height"] + 6, steps=8)   # past its far corner
+    wpage.mouse.up()
+    expect(wpage.locator("#sel-id")).to_have_text("4 elements")
+    _record(wfx, slide="neural-decoding", selection=None, selections=["title", "subtitle", "body", "plot"])
+    before = wfx.yaml.read_text(encoding="utf-8")
+    wpage.keyboard.press("Backspace")
+    poll(lambda: "body" not in wfx.slide("neural-decoding") and "figures" not in wfx.slide("neural-decoding"), what="the body and the figure to go")
+    assert wfx.slide("neural-decoding")["subtitle"] == ""                  # this slide's point label, cleared here only
+    assert wfx.doc()["sections"][0]["title"] == "Neural analysis"           # the section's title stays
+    expect(wpage.locator("#sel-id")).to_have_text("title")
+    wpage.keyboard.press("ControlOrMeta+z")
+    poll(lambda: wfx.yaml.read_text(encoding="utf-8") == before, what="one undo to bring all of it back")

@@ -212,6 +212,27 @@ font too small, built for the author's own iteration rather than for an audience
       original's smallest text size; the stepper and `min_pt` read it) and a three-line title is a lint warning, not an error.
     - Not done: table styles applied by id, charts and SmartArt (kept as dropped), bullets and run styles inside a line
       beyond the first run, preset shapes beyond those listed, elbow and curved connectors, text rotation, `normAutofit`.
+26. **Several elements at once** *(2026-11-18)*. The user: "in main editor when mouse drag create selection of
+    multiple objects so i can delete or move many objects together." A drag that starts on empty stage, or on the grey
+    around the slide, draws a rectangle and selects every element **with a part in it**. The user chose that ("select
+    anything that has a part in the box") over wholly inside (PowerPoint, Google Slides), knowing that an imported
+    deck copies its master's and layout's decorations (a full-width bar, a logo) onto every slide as elements, so a
+    rectangle near them takes them too. Shift keeps what is selected and adds; Shift-click adds
+    or drops one element. Only top-level elements join (a body line stands for its box),
+    never the page number or the template's guidance. Several selected move together (a drag of any of them snaps
+    their common box; the arrow keys): the move is rounded once and added to each box as it is, so sizes and the
+    places to each other stay (a 3 pt bar stays 3 pt). They go together (Delete). Each is one op list, so one undo,
+    and every op carries `expect` as a single one would. A move is all or none; the removals are `optional` (CONTRACT
+    §2), because a whole-slide rectangle takes what one slide cannot remove (a weekly title is its section's, an
+    agenda slide's title is inherited, the asides are a group of the agenda): those are kept and stay selected (no
+    message: the user wants none after an edit, only for a failure), and a text someone else changed since is kept
+    too, never removed. The removals go last first, so an id that counts
+    places (`extra<k>`, `figure<k>`) still names what the page saw (`figure1` names the first figure without an id
+    when it is left alone). The selection record names them (`selections`, with `selection` null) so "these" in a
+    request is the group: `sel` prints each with its op address and the hook's line lists them. Not chosen: one
+    member as `selection` (an agent would act on one of them); `selection` as a string or a list (every reader of the
+    record would have to tell them apart); the editor deciding what is removable (the server's rules, `extends` and
+    the weekly sections, would have a second copy); resizing several at once, and an inspector that edits their style.
 
 ## Spec: `deck.yaml`
 

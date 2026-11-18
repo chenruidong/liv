@@ -96,6 +96,9 @@ class Target:
             default = "figure" if len(figs) == 1 else f"figure{k + 1}"
             if str(fid or default) == self.eid:
                 return figs, k
+        if (len(figs) == 1 and self.eid == "figure1" and not (isinstance(figs[0], dict) and figs[0].get("id"))
+                and self.extra() is None):
+            return figs, 0          # the first of several without ids, now alone (an op list that removes them last first)
         return None
 
     def extra(self) -> tuple[CommentedSeq, int] | None:
@@ -470,11 +473,23 @@ def apply(deck: Deck, op: dict) -> str:
 
 
 def apply_all(deck: Deck, ops: list[dict]) -> list[str]:
+    """Apply ``ops`` in order, all or none: a refused op refuses the list and leaves the document as it was.  An op
+    with ``optional: true`` that is refused is left out instead (it writes nothing) and its summary is ``kept <at>:
+    <why>``: the editor's Delete with several elements selected keeps what cannot go.  A list in which nothing but
+    left-out ops remain is refused."""
     snapshot = copy.deepcopy(deck.doc)
-    out = []
+    out, applied = [], 0
     try:
         for op in ops:
-            out.append(apply(deck, op))
+            try:
+                out.append(apply(deck, op))
+                applied += 1
+            except OpError as error:
+                if not (isinstance(op, dict) and op.get("optional")):
+                    raise
+                out.append(f"kept {op.get('at') or op.get('slide') or op.get('op')}: {error}")
+        if ops and not applied:
+            raise OpError("nothing could be done: " + "; ".join(out))
     except OpError:
         deck.doc = snapshot
         raise

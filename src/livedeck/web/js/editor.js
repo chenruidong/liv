@@ -13,7 +13,7 @@ let S = {                                                 // editor state
   payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
   slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
   sel: null, editing: null, scale: 1, measured: {}, lintLocal: [], lintPop: null, seenMessages: initial.rev || 0, thumbCache: {},
-  drag: null, pendingNotes: null,
+  drag: null, pendingNotes: null, multi: null,
 };
 const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
 // What Claude sees: the server's record of the selection (`livedeck sel` and the prompt hook read it; CONTRACT §3).
@@ -68,6 +68,15 @@ function lintAll() {
 const lintFor = (sid) => lintAll().filter(l => l.slide === sid);
 const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
 const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
+// Several elements at once (a drag across empty stage, or Shift-click): S.multi = {slide, ids}, two or more of the
+// slide's top-level elements in slide order, while S.sel is null (so the inspector and the one-element keys rest).
+// What can join: an element without a parent (a body line stands for its box), with a box or two end points; not the
+// page number and not the template's guidance.
+const groupable = (el) => !!el && !el.parent && el.id !== "number" && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
+function multi() {                                        // the multi-selection's elements as the slide has them now
+  const s = current(); if (!s || !S.multi || S.multi.slide !== s.id) return [];
+  const map = elementMap(s); return S.multi.ids.map(id => map[id]).filter(Boolean);
+}
 
 function toast(text, kind = "info", action = null, html = false) {
   if (!text) return;
@@ -153,6 +162,7 @@ function renderSlideView() {
   const slide = current();
   const stage = $("stage");
   if (S.editing) { S.deferred = true; return; }
+  pruneMulti();
   fitStage();
   if (!slide) { stage.innerHTML = ""; $("overlay").innerHTML = ""; $("slide-head").style.visibility = "hidden"; return; }
   $("slide-head").style.visibility = "";
@@ -213,11 +223,18 @@ function scheduleLayoutPost() {
 // what it made), or to take over the record of a page that is closed, when it shows the same selection (a reload) or
 // the record names a slide or an element that is gone. A re-render after a deck change and a page in the background
 // post nothing.
-const view = () => ({ slide: current() ? S.slideId : null, step: S.step, selection: selected() ? S.sel : null });
-const sameView = (a, b) => (a.slide ?? null) === (b.slide ?? null) && (a.step ?? 1) === (b.step ?? 1) && (a.selection ?? null) === (b.selection ?? null);
+// Several selected elements are `selections` (their ids, in slide order) with `selection` null (CONTRACT §3).
+const view = () => {
+  const many = multi().map(e => e.id);
+  const one = many.length === 1 ? many[0] : !many.length && selected() ? S.sel : null;
+  return { slide: current() ? S.slideId : null, step: S.step, selection: one, selections: many.length > 1 ? many : null };
+};
+const sameView = (a, b) => (a.slide ?? null) === (b.slide ?? null) && (a.step ?? 1) === (b.step ?? 1) && (a.selection ?? null) === (b.selection ?? null)
+  && JSON.stringify(a.selections ?? null) === JSON.stringify(b.selections ?? null);
 function recordStands() {
   const slide = S.deck.slides.find(s => s.id === LINK.seen.slide);
-  return !!slide && (!LINK.seen.selection || !!elementMap(slide)[LINK.seen.selection]);
+  return !!slide && (!LINK.seen.selection || !!elementMap(slide)[LINK.seen.selection])
+    && (LINK.seen.selections || []).every(id => !!elementMap(slide)[id]);
 }
 function intent() {                                       // what this page would record now, or null
   const now = view(), mine = LINK.seen.tab === TAB, same = sameView(now, LINK.seen);
@@ -254,13 +271,15 @@ function renderChip() {
   const due = intent() || LINK.posting, st = due || LINK.seen || {};
   const slide = S.deck.slides.find(s => s.id === st.slide);
   const el = slide && st.selection ? elementMap(slide)[st.selection] : null;
-  const gone = !!slide && !!st.selection && !el, here = !!due || sameView(view(), st);
+  const many = st.selections || [], missing = slide ? many.filter(id => !elementMap(slide)[id]) : [];
+  const gone = !!slide && ((!!st.selection && !el) || missing.length > 0), here = !!due || sameView(view(), st);
+  const what = many.length ? `${many.length} elements` : st.selection;
   const text = !slide ? "Claude sees: nothing selected"
-    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${st.selection ? ` · ${st.selection}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
-  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : st.selection ? "" : "quiet");
+    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${what ? ` · ${what}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
+  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : what ? "" : "quiet");
   const title = !slide ? "Nothing is recorded for Claude Code yet: click an element or a slide."
-    : `What "this" means to Claude Code (livedeck sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${st.selection ? `, element ${st.selection}` : ", no element selected"}.`
-      + (gone ? " That element is no longer on the slide." : "")
+    : `What "this" means to Claude Code (livedeck sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${many.length ? `, elements ${many.join(", ")}` : st.selection ? `, element ${st.selection}` : ", no element selected"}.`
+      + (gone ? ` ${many.length ? `${missing.join(", ")} ${missing.length > 1 ? "are" : "is"}` : "That element is"} no longer on the slide.` : "")
       + (here ? " Click an element to change it; Esc selects none (the slide alone)." : " It was selected in another editor window, not this one: click anything here to make this window's selection the one Claude sees.");
   if (chip.textContent !== text) chip.textContent = text;
   if (chip.className !== cls) chip.className = cls;
@@ -321,6 +340,7 @@ function renderOverlay(slide) {
     ov.appendChild(tag);
   }
   // selection
+  if (multi().length > 1) return renderManyOverlay(ov, slide);
   const el = selected();
   if (el) {
     const box = elBox(el, slide); if (!box) return;
@@ -402,7 +422,7 @@ document.addEventListener("pointerdown", (e) => {                  // anywhere b
 }, true);
 
 function select(eid) {
-  S.sel = eid; LINK.picked = true;
+  S.sel = eid; S.multi = null; LINK.picked = true;
   const slide = current(); if (!slide) return;
   $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
   if (eid) { const n = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (n) n.classList.add("selected"); }
@@ -445,6 +465,7 @@ function renderSide() {
 }
 
 function renderInspector() {
+  if (multi().length > 1) return renderManyInspector();
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
   if (!slide || !el) { $("panel-figure").hidden = true; box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
@@ -847,11 +868,199 @@ function snap(box, others, moving) {
   return { box: [x, y, w, h], guides };
 }
 
+// --------------------------------------------------------------------------------------- several at once ---
+// A drag that starts on empty stage (or on the grey around the slide) draws a rectangle and selects every element
+// with a part in it (so a slide-wide band or background shape is taken often: the user's choice, DESIGN 26); Shift
+// keeps what was selected and adds to it, Shift-click adds or drops one element. Several selected move
+// together (a drag of any of them, the arrow keys) and go together (Delete): each is one op list, so one write and one
+// undo, and every op carries what this page saw (`expect`).
+const placePx = (n, p) => Object.assign(n.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
+function unionBox(boxes) {
+  const x = Math.min(...boxes.map(b => b[0])), y = Math.min(...boxes.map(b => b[1]));
+  return [x, y, Math.max(...boxes.map(b => b[0] + b[2])) - x, Math.max(...boxes.map(b => b[1] + b[3])) - y];
+}
+function topOf(node, slide) {                             // the element a click on this node selects among several
+  const map = elementMap(slide); let el = map[node.dataset.el];
+  while (el && el.parent) el = map[el.parent];
+  return el || null;
+}
+function selectionIds(slide) {                            // what is selected now, as ids that can join several
+  const many = multi(); if (many.length) return many.map(e => e.id);
+  const map = elementMap(slide); let el = selected();
+  while (el && el.parent) el = map[el.parent];
+  return groupable(el) ? [el.id] : [];
+}
+function selectMany(ids) {
+  const slide = current(); if (!slide) return;
+  const want = new Set(ids), keep = slide.elements.filter(e => want.has(e.id) && groupable(e)).map(e => e.id);
+  if (keep.length < 2) return select(keep[0] || null);
+  S.sel = null; S.multi = { slide: slide.id, ids: keep }; LINK.picked = true;
+  $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
+  renderOverlay(slide); renderInspector(); scheduleState(); renderChip();
+}
+function pruneMulti() {                                   // another slide, or some of them gone: what is left of it
+  if (!S.multi) return;
+  const left = multi().map(e => e.id);
+  if (left.length > 1) { S.multi.ids = left; return; }
+  S.multi = null; if (left.length === 1) S.sel = left[0];
+}
+function touched(slide, r) {                              // the elements with a part in the rectangle r (pt)
+  return slide.elements.filter(groupable).filter(el => {
+    const b = elBox(el, slide);
+    return b && b[0] < r[0] + r[2] && b[0] + b[2] > r[0] && b[1] < r[1] + r[3] && b[1] + b[3] > r[1];
+  });
+}
+function renderManyOverlay(ov, slide) {
+  const boxes = [];
+  for (const el of multi()) {
+    const box = elBox(el, slide); if (!box) continue;
+    boxes.push(box);
+    const d = document.createElement("div"); d.className = "sel many" + (el.kind === "image" ? " image" : ""); d.dataset.el = el.id;
+    placePx(d, pxBox(box)); ov.appendChild(d);
+  }
+  if (!boxes.length) return;
+  const g = document.createElement("div"); g.className = "sel-group"; placePx(g, pxBox(unionBox(boxes))); ov.appendChild(g);
+}
+function renderManyInspector() {
+  const many = multi();
+  $("sel-id").textContent = `${many.length} elements`;
+  $("panel-figure").hidden = true;
+  $("inspector").innerHTML = `<div class="row"><span class="mono">${many.map(e => esc(e.id)).join(", ")}</span></div>
+    <div class="muted">Drag one of them to move them all; arrows nudge them (⇧ 10 pt); ⌫ removes them; ⇧-click adds or drops one; Esc selects none. Each is one undo.</div>
+    <div class="actions"><button class="btn small danger" id="ins-remove" title="⌫">Remove ${many.length}</button></div>`;
+  $("ins-remove").onclick = () => removeMany();
+}
+// Shift-click: an element in or out of the selection. A press on one of several selected: they move together, and
+// a click without a move selects that one alone. Anything else is the click of one element (false).
+function pickMany(e, node, slide) {
+  if (e.button !== 0) return false;
+  const top = topOf(node, slide);
+  if (e.shiftKey) {
+    e.preventDefault();
+    if (!groupable(top)) return true;                     // the page number, the guidance: they do not join
+    const ids = selectionIds(slide), k = ids.indexOf(top.id);
+    if (k >= 0) ids.splice(k, 1); else ids.push(top.id);
+    selectMany(ids);
+    return true;
+  }
+  const many = multi();
+  if (many.length > 1 && top && many.some(m => m.id === top.id)) { startGroupDrag(e, slide, many, () => select(top.id)); return true; }
+  return false;
+}
+function startMarquee(e, slide) {
+  if (e.button !== 0) return;
+  const active = document.activeElement;                  // no text selection while dragging, but a click still takes
+  if (active && active !== document.body && active.blur) active.blur();     // the focus from the notes, as it did
+  e.preventDefault();
+  const base = e.shiftKey ? selectionIds(slide) : [], x0 = e.clientX, y0 = e.clientY;
+  let rect = null;
+  const move = (ev) => {
+    if (!rect && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;       // a click, not a drag
+    const ob = $("stage-box").getBoundingClientRect(), k = PT / S.scale, ov = $("overlay");
+    const l = Math.min(x0, ev.clientX) - ob.left, t = Math.min(y0, ev.clientY) - ob.top, w = Math.abs(ev.clientX - x0), h = Math.abs(ev.clientY - y0);
+    rect = [l * k, t * k, w * k, h * k];
+    let m = ov.querySelector(".marquee"); if (!m) { m = document.createElement("div"); m.className = "marquee"; ov.appendChild(m); }
+    placePx(m, { left: l, top: t, width: w, height: h });
+    ov.querySelectorAll(".sel.hit").forEach(n => n.remove());
+    for (const el of touched(slide, rect)) {
+      if (base.includes(el.id)) continue;
+      const d = document.createElement("div"); d.className = "sel hit"; placePx(d, pxBox(elBox(el, slide))); ov.appendChild(d);
+    }
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    $("overlay").querySelectorAll(".marquee, .sel.hit").forEach(n => n.remove());
+    if (rect) selectMany(base.concat(touched(current() || slide, rect).map(el => el.id)));
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+// Moves every element by (dx, dy) pt as one op list: set_box or set_points, each with the value it had. The move is
+// rounded once (to 0.5 pt) and added to every element as it is, so they keep their sizes and their places to each
+// other (a 3 pt bar of an imported deck stays 3 pt). The new values are kept at once so a key held down builds on
+// them, and put back if the server refuses.
+async function moveMany(slide, els, dx, dy) {
+  const mx = Math.round(dx * 2) / 2, my = Math.round(dy * 2) / 2, ops = [], before = [];
+  if (!mx && !my) return null;
+  for (const el of els) {
+    const at = `${slide.id}/${el.id}`;
+    if (el.kind === "line" || el.kind === "arrow") {
+      const from = [el.start[0] + mx, el.start[1] + my], to = [el.end[0] + mx, el.end[1] + my];
+      ops.push({ op: "set_points", at, from, to, expect: [el.start, el.end] });
+      before.push([el, { start: el.start, end: el.end }]); el.start = from; el.end = to;
+    } else if (el.box) {
+      const b = el.box, box = [b[0] + mx, b[1] + my, b[2], b[3]];
+      ops.push({ op: "set_box", at, box, expect: el.pinned ? b : null });
+      before.push([el, { box: b, pinned: el.pinned }]); el.box = box; el.pinned = true;
+    }
+  }
+  if (!ops.length) return null;
+  const r = await op(ops, { toastText: false });
+  if (!r.ok) { for (const [el, was] of before) Object.assign(el, was); renderSlideView(); }
+  else S.seenMessages = Math.max(S.seenMessages, r.rev || 0);     // no echo: a box per element is a wall of text
+  return r;
+}
+function startGroupDrag(e, slide, many, onClick) {
+  e.preventDefault(); e.stopPropagation();
+  const k = PT / S.scale, ids = new Set(many.map(m => m.id));
+  const items = many.map(el => ({ el, box: elBox(el, slide), line: el.kind === "line" || el.kind === "arrow",
+    node: $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`) })).filter(it => it.box);
+  if (!items.length) return;
+  const u = unionBox(items.map(it => it.box));
+  const others = slide.elements.filter(o => !ids.has(o.id) && !o.parent && o.kind !== "line" && o.kind !== "arrow" && o.box).map(o => o.box);
+  const x0 = e.clientX, y0 = e.clientY;
+  let moved = false, dx = 0, dy = 0;
+  S.drag = { many: true };
+  const move = (ev) => {
+    if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;      // a click, not a move
+    moved = true;
+    const snapped = snap([u[0] + (ev.clientX - x0) * k, u[1] + (ev.clientY - y0) * k, u[2], u[3]], others, true);
+    dx = snapped.box[0] - u[0]; dy = snapped.box[1] - u[1];
+    const ov = $("overlay");
+    for (const it of items) {
+      if (it.node) { if (it.line) it.node.style.transform = `translate(${dx}pt, ${dy}pt)`; else Object.assign(it.node.style, { left: `${it.box[0] + dx}pt`, top: `${it.box[1] + dy}pt` }); }
+      const d = ov.querySelector(`.sel.many[data-el="${CSS.escape(it.el.id)}"]`);
+      if (d) placePx(d, pxBox([it.box[0] + dx, it.box[1] + dy, it.box[2], it.box[3]]));
+    }
+    const g = ov.querySelector(".sel-group"); if (g) placePx(g, pxBox(snapped.box));
+    ov.querySelectorAll(".guide").forEach(n => n.remove());
+    for (const gd of snapped.guides) { const gl = document.createElement("div"); gl.className = `guide ${gd.axis}`; gl.style[gd.axis === "v" ? "left" : "top"] = `${gd.pos * S.scale / PT}px`; ov.appendChild(gl); }
+  };
+  const up = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    S.drag = null;
+    $("overlay").querySelectorAll(".guide").forEach(n => n.remove());
+    if (!moved) return onClick && onClick();
+    if (!(await moveMany(slide, items.map(it => it.el), dx, dy))) renderSlideView();   // snapped back where it was
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+function nudgeMany(e) {
+  const slide = current(); if (!slide) return;
+  const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;
+  return moveMany(slide, multi(), dx, dy);
+}
+// Delete with several selected: one list of remove_element, last first (an id that counts places, extra<k>,
+// figure<k>, stays right while the ones after it go), a label left to its figure. Each is `optional`: what cannot be
+// removed from this slide (a text drawn from the deck's sections or inherited from the slide it extends, a template's
+// own heading, the agenda's asides) or was changed by someone else since (`expect`) is kept, and stays selected.
+async function removeMany() {
+  const slide = current(), many = multi(); if (!slide || many.length < 2) return;
+  const ids = new Set(many.map(el => el.id)), order = slide.elements.map(el => el.id);
+  const gone = many.filter(el => !(el.id.startsWith("label.") && ids.has(el.id.slice(6))))
+    .sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id));
+  const r = await op(gone.map(el => ({ op: "remove_element", at: `${slide.id}/${el.id}`, optional: true,
+    expect: el.kind === "text" && !el.hint ? el.text : undefined })), { toastText: false });
+  if (!r.ok) return;
+  S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // no message on success, nor the server's echo of it
+  selectMany((r.summary || "").split("; ").map(s => s.match(/^kept [^/]+\/(.+?): /)).filter(Boolean).map(m => m[1]));   // what was kept
+}
+
 // --------------------------------------------------------------------------------------------------- stage ---
 $("stage").addEventListener("pointerdown", (e) => {
   if (S.editing) return;
   const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
-  if (!node) { select(null); return; }
+  if (!node) { if (!e.shiftKey) select(null); return startMarquee(e, slide); }
+  if (pickMany(e, node, slide)) return;                   // Shift-click, or a drag of one of several selected
   const was = S.sel;
   let eid = node.dataset.el;
   const group = node.closest(".el-group"); if (group && node !== group && e.detail < 2 && !node.matches(".el-text")) eid = group.dataset.el;
@@ -865,6 +1074,12 @@ $("stage").addEventListener("pointerdown", (e) => {
   else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
   else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide, edit);
   else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
+});
+$("stage-wrap").addEventListener("pointerdown", (e) => {     // the grey around the slide: a click selects none, a drag selects
+  if (S.editing || e.target.closest("#stage-box")) return;
+  const slide = current(); if (!slide) return;
+  if (!e.shiftKey) select(null);
+  startMarquee(e, slide);
 });
 function startLineDrag(e, el) {
   if (e.button !== 0) return;
@@ -1162,6 +1377,7 @@ document.addEventListener("keydown", async (e) => {
         const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;
         return setPoints(el, [el.start[0] + dx, el.start[1] + dy], [el.end[0] + dx, el.end[1] + dy]);
       }
+      if (multi().length > 1) { e.preventDefault(); if (!mod) nudgeMany(e); return; }   // several: they move together (no resize)
       if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") gotoSlide(e.key === "ArrowUp" ? -1 : 1); return; }
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1, b = el.box.slice();
@@ -1171,7 +1387,7 @@ document.addEventListener("keydown", async (e) => {
     }
     case "[": case "]": if (el && el.kind === "text") { e.preventDefault(); return setSize(el, (el.style.size || 22) + (e.key === "]" ? 2 : -2)); } return;
     case "0": if (el && el.pinned && slide) { e.preventDefault(); return op({ op: "reset_box", at: `${slide.id}/${el.id}` }); } return;
-    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } return;
+    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } if (multi().length > 1) { e.preventDefault(); return removeMany(); } return;
     case "n": case "N": if (!mod) { e.preventDefault(); return demote(); } return;
     case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
     case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
@@ -1203,6 +1419,7 @@ if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
 { // a reload keeps the selection when its element is still on the slide
   const st = initial.state || {}, slide = current();
   if (slide && st.slide === slide.id && st.selection && elementMap(slide)[st.selection]) S.sel = st.selection;
+  else if (slide && st.slide === slide.id && (st.selections || []).length > 1 && st.selections.every(id => elementMap(slide)[id])) S.multi = { slide: slide.id, ids: st.selections.slice() };
 }
 renderAll();
 document.fonts.ready.then(() => renderSlideView());

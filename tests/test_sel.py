@@ -199,6 +199,28 @@ def test_a_selection_that_is_gone_is_not_passed_on(deck: Path, editor: Backgroun
     assert f"p{page(deck, ONE)} {ONE} / raster  figures/raster/figure.png" in out            # the deck's figures
 
 
+def test_several_elements_selected_at_once(deck: Path, editor: Background, capsys):
+    """A drag across the stage (or Shift-click) selects several elements: `sel` names each with its op address, the
+    hook's line lists them, and one of them gone makes the record gone, as a single element would."""
+    editor.session.page_stream("A", True)
+    editor.session.set_state({"slide": TWO, "step": 1, "selection": None, "selections": ["auc", "time", "body"], "tab": "A", "ago": 5000})
+    n = page(deck, TWO)
+    code, out = sel(capsys, deck)
+    assert code == 0 and out.startswith(f"selected   p{n} {TWO} / 3 elements: auc, time, body, step 1 of 3  ("), out
+    assert f"element    auc: figure  figures/auc/figure.png  op address {TWO}/auc\n" in out
+    assert f"element    time: figure  figures/time/figure.png  op address {TWO}/time\n" in out
+    assert f"element    body: group (body)  op address {TWO}/body\n" in out and "redraw" not in out
+    info = json.loads(sel(capsys, deck, "--json")[1])
+    assert info["status"] == "selected" and info["exit"] == 0 and info["element"] is None and "figure" not in info
+    assert [e["at"] for e in info["elements"]] == [f"{TWO}/auc", f"{TWO}/time", f"{TWO}/body"]
+    line = sel(capsys, deck, "--hook")[1]
+    assert line.startswith(f"livedeck selection: p{n} {TWO} / 3 elements: auc (figure, figures/auc/figure.png), "
+                           f"time (figure, figures/time/figure.png), body (body), step 1 of 3, selected "), line
+    ops.commit(Deck.load(deck), [{"op": "remove_element", "at": f"{TWO}/time"}])
+    code, out = sel(capsys, deck)
+    assert code == 4 and out.startswith(f"gone       the recorded element 'time' is no longer on slide {TWO}")
+
+
 def test_nothing_recorded(deck: Path, capsys):
     code, out = sel(capsys, deck)
     assert code == 5 and out.startswith("none       nothing has been selected in the editor of this deck yet")

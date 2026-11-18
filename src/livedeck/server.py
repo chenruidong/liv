@@ -298,7 +298,8 @@ class Session:
 
     def set_state(self, body: dict) -> dict:
         """Record what the user has selected in the editor (``.livedeck/state.json``; ``livedeck sel`` and the prompt
-        hook read it): ``{slide, step, selection, tab, at, n, rev}``.  Only the page the user is using writes it:
+        hook read it): ``{slide, step, selection, selections, tab, at, n, rev}``; several elements selected at once are
+        ``selections`` (their ids, two or more) with ``selection`` null.  Only the page the user is using writes it:
 
         * ``ago`` (ms): the user's click or key in page ``tab``, that long before the post (the page's own clock
           measures it, so a device whose clock is off records the right time).  It becomes the record, with that
@@ -313,6 +314,10 @@ class Session:
         ``kept: true`` when the post was ignored)."""
         with self.lock:
             new = {k: body.get(k) for k in ("slide", "step", "selection")}
+            many = body.get("selections")
+            new["selections"] = [str(x) for x in many] if isinstance(many, list) and len(many) > 1 else None
+            if new["selections"]:
+                new["selection"] = None
             tab = str(body["tab"])[:40] if body.get("tab") else None
             old = self.state
             same = all(old.get(k) == new[k] for k in new)
