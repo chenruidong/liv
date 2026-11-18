@@ -9,6 +9,13 @@ In Claude Code the main conversation sends every request to a background subagen
 
 @.claude/orchestrator.md
 
+**If this folder has a `deck.py`, the slides are generated:** `livedeck build .` writes `deck.yaml` from what `deck.py`
+prints, and refuses to run over a `deck.yaml` that was edited since. So a change to a slide that should last (text, a
+number, a box, a step, notes, a new or removed slide, the order) goes into the deck's source (`deck.py` and the files
+it reads, a `slides.json` for instance), followed by `livedeck build .`; an edit of `deck.yaml` (an op, the editor) is
+a trial that the next build lists and stops at. A figure's settings (`livedeck fig . N --set`) live in its folder and
+are not affected. Without a `deck.py` the rest of this guide applies as it is.
+
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
 a second and shows a banner (with the line number) if the YAML does not parse. Never write into `.livedeck/`

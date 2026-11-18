@@ -252,7 +252,8 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure NAME] (--frac | --px) X0 Y0 X1 Y1
 [--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
-`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`.
+`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`,
+`build [DIR] [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]` (below).
 `DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
 options (`fig . 8 --set k=v`): `--set` takes every word after it.
 
@@ -354,6 +355,70 @@ find) fails too but leaves that deck.yaml for inspection; importing again then n
 - **Report:** `import_file` returns `{path, kind: "pptx" | "slides.py", slides, hidden, sections, page, scale, counts:
   {<template>: n, figures, tables, decorations, statements, levels, notes, mixed_sizes}, dropped: {what: n}, figures: [cache
   records], messages: [[slide id, text]], generator}`, which the CLI prints.
+
+**`build [DIR]`** (`build.py`) makes again, with no agent, what a deck folder derives from its sources. The sources
+are `deck.py` (when the deck has one), `theme.yaml` and each figure folder's `draw.py`, `code/`, `settings.json`,
+`figure.yaml` and `data/` (§8); derived are `deck.yaml` (only in a deck with a `deck.py`), each `figures/<id>/figure.<ext>`
+and the PDF. A deck without a `deck.py` (a weekly deck, an imported one, any deck made before) keeps `deck.yaml` as its
+source: the build never writes it there.
+- **`deck.py`** is the deck's own script and prints the deck. livedeck never imports it: it runs `PYTHON deck.py` in the
+  deck folder (`LIVEDECK_DECK` set, `MPLBACKEND=Agg`, at most 600 s) and reads the **last non-empty line of stdout: one
+  JSON object, the deck document in deck.yaml's own format** (`slides` is required; any key deck.yaml may hold is
+  allowed, and one livedeck does not know is written as it is). `PYTHON` is `--python`, else the path a `# python: PATH`
+  comment in the script's first five lines names (`~` for home), else livedeck's own python. The script names every id;
+  livedeck renames none (two slides with one id fail the build). It gives text and boxes and measures nothing: the
+  browser lays the text out, and what does not fit shows in the lint after the build.
+- **The stamp.** The build writes `meta.built: {by: deck.py, sha256: H}` into the deck.yaml it makes. `H` (`build.digest`)
+  is the sha256 of the deck document as data, without `meta.built` (and without a `meta` left empty), as JSON with
+  sorted keys and whole numbers as integers (`64.0` is `64`). It covers every key of deck.yaml and nothing else: not how
+  the file is written (comments, quoting, key order, one line or several), not `theme.yaml`, not a figure folder, not
+  `.livedeck/`. So it no longer fits after an edit of the deck (an op, a hand edit, a callout, a `recipe.set`), and
+  still fits after anything that leaves the deck's data as it was: opening and closing the editor, a selection, an
+  edit undone (or taken back by a second edit), `fig --set` on a figure folder (the value goes into settings.json),
+  `fmt`, `lint --measure`, `export`, `shot`, `guide`, a redraw. A key livedeck does not know is data like any other:
+  one added by hand makes the build refuse (and is named), so a rebuild never drops it unseen. The only hand changes
+  the hash does not see are YAML comments and the way the same data is written (quoting, key order, line breaks, one
+  line or several): they stay while a build has nothing to write and are gone when it rewrites the file. Anything a
+  person would call layout (a moved or resized box, a style, a step) is data, hence an edit.
+- **Which deck.yaml is replaced.** None exists: it is created. It fits its stamp (the build's own output, unedited): it
+  is replaced in place. The script prints exactly the deck that is there: nothing is written, or only the stamp when it
+  was missing or stale (so a deck whose edits were carried into its source, `deck.py` and the files it reads, builds again). Anything else is **refused**
+  and nothing in the folder is changed, not even by `--pull`: a deck.yaml edited since the last build, one no build
+  made (it has no `meta.built`: written by `new`, by `import` or by hand), one that does not parse. The refusal names
+  what differs, one line per slide element (`p2 result/title: 'old' -> 'new'`, `p1 cover/who: box [..] -> [..]`, `p3
+  mine: this slide is only in deck.yaml`, `p1 old-id: only the id differs (there it is cover)` for a slide the script
+  renamed), against the last build when its copy is on this machine
+  (`.livedeck/build/last.yaml`), else against what `deck.py` prints now. `--discard-edits` replaces such a deck.yaml and
+  keeps the old file as `.livedeck/build/<time>/deck.yaml`. `import` (above) refuses every existing deck.yaml; the build
+  replaces only its own unedited output. The write goes through `Deck.save()` (§2: the deck lock, refused when the file
+  changed since it was read; the build then looks at the file again), so an edit that lands during a build is kept and
+  the build is refused. A document with check errors (other than the pictures this build is about to draw) is not
+  written.
+- **The steps, in this order.** (1) The refusal above. (2) `--pull` (§8). (3) `deck.py` runs and deck.yaml is written.
+  (4) Every figure folder a slide shows is redrawn from its `draw.py` at its settings and for its box (`draw NAME OUT
+  [--set recipe.set] [--box W H]`, §8; a picture two elements show is drawn once, for the first one's box); a
+  picture that comes out the same (bytes, or pixels) is left alone and gets no
+  history entry, another one is swapped in as `fig` does (`.livedeck/figs/`, so `fig --undo` works). A folder whose
+  `draw.py` is missing or the skeleton is a picture only and is left; so is a folder no slide shows, and every picture
+  outside a figure folder (a deck's `figure_provider` is not called). (5) `check`, after the figures, since on a first
+  build the pictures do not exist when the slides are written; then the lint, measured in headless Chrome unless
+  `--no-measure` (`.livedeck/layout.json`); then the PDF (`-o`, default `build/<folder name>.pdf`; not with
+  `--no-export`). Lint and PDF go through a temporary server of the build's own, which reads the files as the build left
+  them, never through a running editor of the deck: that one may still hold the deck as it was, and after
+  `--discard-edits` its copy carries the same stamp as the file the build wrote. A running editor reloads by its
+  watcher, as after any other write. A second build with nothing changed writes no file in the folder (a PDF that
+  would come out byte for byte the same is left).
+- **Exit code.** 1 when the deck was not built: `deck.py` failed or printed no deck or one with errors, deck.yaml was
+  refused, a table or an original could not be copied, a figure failed to draw, `check` found errors, the export
+  failed. Lint findings never set it. A failure in step 3 stops the build (deck.yaml as it was, no figure redrawn, and
+  the report says that what `--pull` copied stays copied); a figure that fails leaves its picture as it was while the
+  others are redrawn, and then no PDF is written. `--json` prints the report: `{dir, source: bool, ok, failed: [what],
+  kept: folder | null, pulled: [§8 rows], slides: {status: created | regenerated | unchanged | adopted | refused |
+  failed, slides?, stamp?, changed?: {changed, new, gone}, kept?, why?, against?, differs?, note?} | null, figures:
+  [{figure, src, shown: ["pN slide/element"], status: drawn | redrawn | unchanged | picture only | on no slide |
+  failed, seconds?, note?}], check: {errors}, lint: {errors, warnings, info, measured (now), stored (the last
+  measurement was used), note, findings}, export:
+  {status: wrote | unchanged | failed, pdf, pages} | null, lines}`.
 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
@@ -501,6 +566,19 @@ files they name (found next to the README: a script lead; else in no commit: `mi
 (the figure's own first, then provenance files, then by the prefix they share with its name);
 threads of `<Dropbox>/projects/<p>/threads/` naming the file, else a long prefix of its stem, else its folder; the
 python of the repository's `environment.yml` conda env or `.venv`.
+
+**New data: `build --pull`** (`cache.pull`). In every figure folder of the deck, each `data` record is read as
+`{file (in the folder), from (the file it was copied from: `~` for home; a relative path is under `repo.path`), sha256,
+rule}`. A record whose `rule` begins `copied` is copied again when the sha256 of `from` is no longer the table's, and
+its `sha256` is updated; a `from` that is not there is reported and the table kept. Any other rule (`extracted: ...`)
+and a `file` outside the folder are listed as not pulled: nothing runs an extraction. When the figure's own file
+(`source.path`) changed, `original.*`, `source` and `refreshed` are replaced as `add` does and `check` is cleared, but
+`figure.*` stays for the build to redraw from the folder at its settings (a folder without drawing code takes the new
+picture as its figure too, as `add` does). A folder that got anything new is checked again (`cache check`: exact, or
+the count that differs; a difference is reported and fails nothing). Every file replaced is first copied to
+`.livedeck/build/<time>/figures/<id>/...`, and the build prints that path. Nothing outside the deck is written. Rows:
+`{figure, what (the record's file, "original" or "check"), status: copied | unchanged | not pulled | source missing |
+failed | refreshed | ok | differs, note?, from?, kept?}`.
 
 Cached figures are redrawn by livedeck itself: `figs.provider_for(deck, el)` is the built-in provider (`figs.BUILTIN`,
 answered in-process by `cache.provider_command`, `settings: code`) for a figure whose file sits in a cache folder, else

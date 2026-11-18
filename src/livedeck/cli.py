@@ -1,5 +1,5 @@
 """Command line: ``livedeck serve | export | shot | show | fig | add | cache | py | outline | lint | check | fmt | op | new |
-import | guide | save | verify | sel``.
+import | build | guide | save | verify | sel``.
 
 Every command works on a deck folder (default: the current folder) and without a running editor; ``export`` and
 ``shot`` start a temporary server when none is running.  ``lint --json``, ``show --json`` and ``op`` are the
@@ -8,7 +8,8 @@ number (``8``); ``fig`` redraws a figure through the deck's figure provider (fig
 figures into the deck's figure cache, ``cache`` checks and lists it, ``py`` runs a quick analysis against a cached
 figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.  ``sel`` says what the user
 has selected in the editor (selection.py): what "this figure" means in a request.  ``import`` makes a deck from a .pptx
-(pptx.py) or a v0 slides.py (importer.py).
+(pptx.py) or a v0 slides.py (importer.py).  ``build`` makes again, with no agent, what a deck folder derives from its
+sources: deck.yaml from a ``deck.py``, every figure from its folder, the PDF (build.py).
 """
 from __future__ import annotations
 
@@ -981,6 +982,33 @@ def path_rel(path: Path) -> str:
         return str(path)
 
 
+def cmd_build(a):
+    """Make again what the deck folder derives from its sources (build.py): deck.yaml from deck.py when the deck has
+    one, each figure from its folder, then check, lint and the PDF.  Exit 1 when the deck was not built (deck.py failed,
+    an edited deck.yaml was refused, a figure did not draw, check found errors, the export failed); never for lint."""
+    from . import build
+    lines: list[str] = []
+
+    def say(step: str, text: str) -> None:
+        line = f"{step:<9} {text}"
+        lines.append(line)
+        if not a.json:
+            print(line, flush=True)
+
+    try:
+        report = build.build(Path(a.dir), pull=a.pull, discard_edits=a.discard_edits, python=a.python,
+                             measure=not a.no_measure, export=not a.no_export, out=Path(a.out) if a.out else None, say=say)
+    except (build.BuildError, DeckError) as error:
+        raise SystemExit(f"livedeck build: {error}") from None
+    if a.json:
+        print(json.dumps(dict(report, lines=lines), ensure_ascii=False, indent=1))
+    elif report["ok"]:
+        print("built" + (f"; what it replaced is kept in {os.path.relpath(report['kept'], report['dir'])}" if report["kept"] else ""))
+    else:
+        print("NOT BUILT: " + "; ".join(report["failed"]))
+    sys.exit(0 if report["ok"] else 1)
+
+
 def cmd_guide(a):
     """Bring a deck's agent guides (CLAUDE.md, .claude/orchestrator.md, .claude/agents/) and its selection hook
     (.claude/hooks/, .claude/settings.json) up to this livedeck's (guide.py)."""
@@ -1098,6 +1126,15 @@ def main(argv=None) -> None:
     s.add_argument("--map", action="store_true",
                    help=".pptx only: map the slides onto livedeck's templates (title, figure, text, free) instead of keeping "
                         "each slide as it is (the default: boxes, typefaces, colours, shapes, backgrounds)")
+    s = add("build", cmd_build, "make again what the deck derives from its sources: deck.yaml from deck.py, the figures, the PDF")
+    s.add_argument("--pull", action="store_true", help="first copy again every table whose source file changed (figure.yaml `data`, rule copied)")
+    s.add_argument("--discard-edits", action="store_true",
+                   help="replace a deck.yaml edited since the last build (it is kept under .livedeck/build/<time>/)")
+    s.add_argument("--python", help="the python that runs deck.py (default: its `# python: PATH` line, else livedeck's)")
+    s.add_argument("-o", "--out", help="the PDF (default: build/<folder name>.pdf)")
+    s.add_argument("--no-export", action="store_true", help="do not write the PDF")
+    s.add_argument("--no-measure", action="store_true", help="lint without measuring text in headless Chrome")
+    s.add_argument("--json", action="store_true", help="print the report as JSON")
     add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
                             "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")
