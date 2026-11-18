@@ -137,6 +137,79 @@ def test_apply_all_is_atomic(deck: Deck):
     assert deck.dumps() == before
 
 
+SEVERAL = """\
+livedeck: 1
+slides:
+  - id: s
+    template: free
+    title: Several at once
+    figures: [{src: figures/a.png}, {src: figures/a.png}]
+    extras:
+      - {type: text, text: one, box: [600, 100, 200, 40]}
+      - {type: text, text: two, box: [600, 200, 200, 40]}
+      - {type: text, text: three, box: [600, 300, 200, 40]}
+"""
+
+
+def test_one_list_removes_several_elements_last_first(tmp_path: Path):
+    """The editor's Delete with several elements selected: one list of remove_element, last first, so an id that
+    counts places (extra<k>, figure<k> of figures without ids) still names what the page saw when the ones after it
+    have gone; the last of the figures, alone by then, is still figure1. A refusal anywhere writes nothing."""
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (400, 300), "white").save(tmp_path / "figures" / "a.png")
+    (tmp_path / "deck.yaml").write_text(SEVERAL, encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    seen = {e["id"]: e for e in deck.resolved()["slides"][0]["elements"]}
+    assert {"figure1", "figure2", "extra1", "extra2", "extra3"} <= set(seen)
+    want = {"figure1", "figure2", "extra1", "extra3"}
+    order = [eid for eid in reversed(list(seen)) if eid in want]
+    ops.apply_all(deck, [{"op": "remove_element", "at": f"s/{eid}", **({"expect": seen[eid]["text"]} if seen[eid]["kind"] == "text" else {})}
+                         for eid in order])
+    left = reload(deck).resolved()["slides"][0]["elements"]
+    assert not [e for e in left if e["kind"] == "image"]
+    assert [e["text"] for e in left if e["id"].startswith("extra")] == ["two"]
+    before = deck.dumps()
+    with pytest.raises(ops.OpError):
+        ops.apply_all(deck, [{"op": "remove_element", "at": "s/extra1", "expect": "two"},
+                             {"op": "remove_element", "at": "s/title", "expect": "not what it says"}])
+    assert deck.dumps() == before
+
+
+def test_an_optional_op_that_is_refused_is_left_out(deck: Deck):
+    """`optional: true` (the editor's Delete with several selected): a refused op writes nothing and is reported as
+    kept, the others apply; a stale `expect` is still a refusal, so nothing someone else changed is removed. A list
+    of nothing but refused optional ops is refused."""
+    out = ops.apply_all(deck, [
+        {"op": "remove_element", "at": "txt/body.2", "expect": "three", "optional": True},
+        {"op": "remove_element", "at": "txt/body.1", "expect": "changed by an agent", "optional": True},
+        {"op": "remove_element", "at": "ag/items.a", "optional": True},             # the deck's agenda: set_agenda
+        {"op": "remove_element", "at": "txt/body.0", "expect": "one", "optional": True},
+    ])
+    assert out[1].startswith("kept txt/body.1: ") and "changed since you saw it" in out[1]
+    assert out[2] == "kept ag/items.a: agenda items are removed with set_agenda"
+    assert reload(deck).doc["slides"][2]["body"] == ["two"] and len(reload(deck).doc["agenda"]) == 2
+    before = deck.dumps()
+    with pytest.raises(ops.OpError, match="nothing could be done: kept ag/items.a"):
+        ops.apply_all(deck, [{"op": "remove_element", "at": "ag/items.a", "optional": True}])
+    with pytest.raises(ops.OpError):                                                  # not optional: the list refuses
+        ops.apply_all(deck, [{"op": "remove_element", "at": "txt/body.0", "expect": "two", "optional": True},
+                             {"op": "remove_element", "at": "ag/items.a"}])
+    assert deck.dumps() == before
+
+
+def test_figure1_is_still_an_extra_of_that_name(tmp_path: Path):
+    """`figure1` names a slide's only figure without an id when nothing else has that name; an extra called
+    `figure1` is that extra."""
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (400, 300), "white").save(tmp_path / "figures" / "a.png")
+    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: s\n    template: free\n    figures: [{src: figures/a.png}]\n"
+                                        "    extras:\n      - {id: figure1, type: text, text: a note, box: [600, 100, 200, 40]}\n", encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    ops.apply(deck, {"op": "remove_element", "at": "s/figure1", "expect": "a note"})
+    slide = reload(deck).resolved()["slides"][0]
+    assert [e["id"] for e in slide["elements"] if e["kind"] == "image"] == ["figure"] and "extras" not in reload(deck).doc["slides"][0]
+
+
 def test_set_points_moves_an_arrow(deck: Deck):
     ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "arrow", "from": [100, 100], "to": [300, 200]}})
     ops.apply(deck, {"op": "set_points", "at": "fig/arrow", "from": [110, 120], "to": [310, 220], "expect": [[100, 100], [300, 200]]})

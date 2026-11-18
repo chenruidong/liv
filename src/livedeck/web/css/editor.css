@@ -69,6 +69,10 @@ a.btn { color: inherit; text-decoration: none; }
 #overlay .sel.image { border-color: #7c3aed; }
 #overlay .handle { position: absolute; width: 10px; height: 10px; background: #fff; border: 1.5px solid var(--ui-accent); border-radius: 2px; pointer-events: auto; margin: -5px 0 0 -5px; }
 #overlay .guide { position: absolute; background: #ff3b8d; pointer-events: none; }
+/* several selected (a drag across the stage, Shift-click): each outlined, the group dashed round them; the rectangle */
+#overlay .sel.hit { border-style: dashed; }
+#overlay .sel-group { position: absolute; pointer-events: none; outline: 1px dashed var(--ui-accent); outline-offset: 5px; }
+#overlay .marquee { position: absolute; pointer-events: none; border: 1px solid var(--ui-accent); background: rgba(11,114,133,.08); z-index: 3; }
 #overlay .item-drop { position: absolute; height: 3px; background: var(--ui-accent); border-radius: 2px; pointer-events: none; }
 #stage .el.item-dragging { opacity: .35; }
 /* a text box edited as one text (its bullets as lines) */

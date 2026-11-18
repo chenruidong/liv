@@ -100,6 +100,19 @@ def test_the_selection_record_is_the_users_action_in_the_page_they_use(deck_dir:
     assert s.payload()["state"] == took and s.payload()["state_open"] is True
 
 
+def test_several_selected_elements_are_selections(deck_dir: Path):
+    """A drag across the stage or Shift-click selects several elements: their ids are `selections` (two or more, in
+    slide order) and `selection` is null; one element is `selection` again with `selections` null."""
+    s = Session(deck_dir)
+    s.page_stream("A", True)
+    many = s.set_state({"slide": "f", "step": 1, "selection": "title", "selections": ["title", "number"], "tab": "A", "ago": 0})["state"]
+    assert (many["selection"], many["selections"], many["n"]) == (None, ["title", "number"], 1)
+    assert json.loads((deck_dir / ".livedeck" / "state.json").read_text()) == many
+    assert s.set_state({"slide": "f", "step": 1, "selections": ["title", "number"], "tab": "A"})["state"]["at"] == many["at"]   # the same: its time stays
+    one = s.set_state({"slide": "f", "step": 1, "selection": "title", "selections": ["title"], "tab": "A", "ago": 0})["state"]
+    assert (one["selection"], one["selections"]) == ("title", None)
+
+
 def test_a_page_takes_over_the_record_of_a_closed_one(deck_dir: Path):
     """A reload: the old page closes, the new one shows the same selection and takes the record over, keeping its time."""
     s = Session(deck_dir)

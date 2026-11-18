@@ -108,7 +108,9 @@ the editor on 8781 logs which kind of request came from which device (never what
   one, and dropping an image from the Finder adds a figure (on the slide) or a new slide (on the filmstrip).
 - **Stage (centre):** the slide at the size you will project. Click selects, a second click (or a double-click) edits text, a click inside
   a selected text box edits all its bullets, drag moves,
-  handles resize, snap guides appear against other elements. Red outline means overflow. The strip below has the build
+  handles resize, snap guides appear against other elements. A drag from empty stage (or from the grey around the
+  slide) selects every element with a part in its rectangle, and Shift-click adds or drops one: several selected move
+  together (drag any of them, or the arrow keys) and Delete removes them all, each in one undo. Red outline means overflow. The strip below has the build
   steps; what other steps show stays on the stage, faint (figures tagged with their step), so nothing seems missing
   at step 1. The projector and the PDF show only the step.
 - **Inspector (right, top):** position, size, font size (the deck's floor, 18 unless its theme says), alignment, bold and italic, step and until, the
@@ -153,7 +155,8 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Tab, Shift-Tab | weekly decks, with a bullet selected or being edited: one level in or out (on This week a point becomes a section and back; + bullet there adds a point below the selected line) |
 | Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |
-| Backspace | remove the selected element |
+| Backspace | remove the selected element (or all the selected ones) |
+| Drag on empty stage, Shift-click | select every element with a part in the rectangle (Shift: add to the selection); add or drop one. Several selected: a drag of any of them, or the arrows, moves them all; Backspace removes them all; one undo each |
 | Click a lint dot, or the error / warning badge above the stage | read the finding (rule, message, fix); Esc or a click elsewhere closes it |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
 
@@ -239,7 +242,8 @@ LiveDeck includes the selected slide and element with each prompt, so you can le
 For Codex, start the chat in the deck folder. Trust the project and review and enable the LiveDeck
 `UserPromptSubmit` hook with `/hooks` in the Codex CLI. For an existing deck, run `livedeck guide mydeck` first.
 The editor’s top bar shows the selection. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
-the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook. It exits
+the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook; several
+elements selected at once (a drag across the stage, Shift-click) are listed one by one, and “these” means all of them. It exits
 non-zero with the candidates when nothing is selected, when the element is gone, or when the record is stale (the
 editor page that made it is closed and the selection is more than 10 minutes old); the agents then ask instead of
 guessing.
