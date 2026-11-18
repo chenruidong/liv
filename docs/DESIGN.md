@@ -17,7 +17,9 @@ font too small, built for the author's own iteration rather than for an audience
    the editor and in presenter view, and in the handout.
 3. **No shrink, no "(cont.)" pages, no body paragraph on the figure template.** Overflow is a red outline and a lint
    badge whose fixes are: fewer words, demote to notes (N), promote to takeaway (T), spill to an appendix slide (A),
-   split into steps.
+   split into steps. The editor has no lint panel: a dot on the stage marks each element with findings and a badge above
+   the stage counts the slide's; clicking either opens a note beside it (level, rule, message, and the finding's fix as a
+   button), because a hover tooltip is slow to appear and easy to miss. The note never blocks anything.
 4. **Floor 18 pt.** The font stepper stops at 18; a smaller size in the spec is a lint error, never a shrink.
    Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor.
 5. **The server is off the hot path.** Typing is local; a commit (Enter, blur, drop) posts one op; the server applies

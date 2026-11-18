@@ -12,7 +12,7 @@ const PT = 0.75;                                         // px -> pt
 let S = {                                                 // editor state
   payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
   slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
-  sel: null, editing: null, scale: 1, measured: {}, lintLocal: [], seenMessages: initial.rev || 0, thumbCache: {},
+  sel: null, editing: null, scale: 1, measured: {}, lintLocal: [], lintPop: null, seenMessages: initial.rev || 0, thumbCache: {},
   drag: null, pendingNotes: null,
 };
 const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
@@ -59,7 +59,13 @@ const theme = () => S.deck.theme || {};
 const budgets = () => theme().budgets || {};
 const floorFor = (slide, el) => el && el.role === "annotation" ? (theme().annotation_floor || 14)
   : slide && slide.template === "appendix" ? (theme().appendix_floor || 14) : (theme().floor || 18);
-const lintFor = (sid) => (S.payload.lint || []).concat(S.lintLocal).filter(l => l.slide === sid);
+// The server's findings plus the overflow ones the editor measured itself, minus those the server has repeated since
+// (the same slide, element and rule), so a finding is counted, dotted and listed once.
+function lintAll() {
+  const server = S.payload.lint || [], have = new Set(server.map(l => `${l.slide}|${l.el}|${l.rule}`));
+  return server.concat(S.lintLocal.filter(l => !have.has(`${l.slide}|${l.el}|${l.rule}`)));
+}
+const lintFor = (sid) => lintAll().filter(l => l.slide === sid);
 const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
 const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
 
@@ -88,7 +94,7 @@ function renderBar() {
   else if (git) { status.textContent = git.changed ? `unsaved · ${git.branch}` : `saved · ${git.branch} @ ${git.head}`; status.className = "pill " + (git.changed ? "warn" : "ok"); }
   else { status.textContent = "not in git"; status.className = "pill quiet"; }
   status.title = p.file || "";
-  const lint = (p.lint || []).concat(S.lintLocal);
+  const lint = lintAll();
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
   const ls = $("lint-sum");
   ls.textContent = e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
@@ -285,16 +291,25 @@ function renderOverlay(slide) {
     ph.onclick = () => select(eid);
     ov.appendChild(ph);
   }
-  // lint dots
-  for (const f of lintFor(slide.id)) {
-    const el = f.el && map[f.el]; if (!el) continue;
-    const box = elBox(el, slide); if (!box) continue;
-    const p = pxBox(box);
-    const dot = document.createElement("div"); dot.className = `lint-dot dot ${f.level}`; dot.title = f.message;
-    Object.assign(dot.style, { left: `${p.left + p.width}px`, top: `${p.top}px` });
-    dot.onclick = () => select(f.el);
+  // lint dots: one per element, at its worst level, just outside the box's top-right corner (the resize handle sits on
+  // the corner itself). A click selects the element and opens the note that says what the findings are (renderLintPop).
+  const dotted = new Map();
+  for (const f of lintFor(slide.id)) if (f.el && map[f.el]) dotted.set(f.el, (dotted.get(f.el) || []).concat(f));
+  for (const [eid, fs] of dotted) {
+    const box = elBox(map[eid], slide); if (!box) continue;
+    const p = pxBox(box), level = lintLevel(fs);
+    const dot = document.createElement("div"); dot.className = `lint-dot dot ${level}`; dot.dataset.el = eid;
+    dot.title = fs.map(f => f.message).join("\n") + "\n(click for details)";
+    dot.setAttribute("role", "button"); dot.setAttribute("aria-label", `${fs.length} lint finding${fs.length > 1 ? "s" : ""} on ${eid}`);
+    Object.assign(dot.style, { left: `${p.left + p.width + LINT_DOT_GAP}px`, top: `${p.top - LINT_DOT_GAP}px` });
+    dot.onclick = () => {
+      const again = S.lintPop && S.lintPop.slide === slide.id && S.lintPop.el === eid;
+      S.lintPop = again ? null : { slide: slide.id, el: eid };
+      select(eid);
+    };
     ov.appendChild(dot);
   }
+  renderLintPop();
   // a figure being redrawn, or showing its previous drawing
   for (const fel of slide.elements.filter(e => e.kind === "image" && e.box)) {
     const key = figKey(slide, fel), sel = S.sel === fel.id;
@@ -324,6 +339,67 @@ function renderOverlay(slide) {
     }
   }
 }
+
+// ------------------------------------------------------------------------------------------------ lint note ---
+// What a click on a lint dot (or on the slide's error / warning badge) shows: a note next to it with each finding's
+// level, rule and message, and its fix when it carries one. A note, not a panel: it closes on Esc, on a click anywhere
+// else, on another slide and when its findings are gone, and nothing in it blocks anything (lint is a badge).
+// The open note is S.lintPop = {slide, el | null, badge}; the stage and the slide menu are rebuilt often, so every
+// rebuild ends in renderLintPop(), which finds the anchor again.
+const LINT_DOT_GAP = 8;                                           // px: the dot sits outside the corner, off the resize handle
+const LEVEL_RANK = { error: 0, warning: 1, info: 2 };
+const lintLevel = (fs) => fs.reduce((w, f) => (LEVEL_RANK[f.level] ?? 3) < (LEVEL_RANK[w] ?? 3) ? f.level : w, "info");
+function fixLabel(f) {
+  const fix = f.fix || {}, id = String(fix.at || "").split("/").pop();
+  switch (fix.op) {
+    case "demote_to_notes": return `Move ${id} to the notes`;
+    case "set_style": return fix.style && fix.style.size === null ? `Reset the size of ${id}` : `Reset the style of ${id}`;
+    case "reset_box": return `Reset the box of ${id}`;
+    case "set_step": return `Show ${id} from step ${fix.step}`;
+    case "set_takeaway": return "Add a takeaway";
+    default: return fix.op;
+  }
+}
+function lintItems(slide, eid) {
+  return lintFor(slide.id).filter(f => !eid || f.el === eid)
+    .map((f, i) => [f, i]).sort((a, b) => (LEVEL_RANK[a[0].level] ?? 3) - (LEVEL_RANK[b[0].level] ?? 3) || a[1] - b[1]).map(x => x[0]);
+}
+function closeLintPop() { S.lintPop = null; renderLintPop(); }
+function renderLintPop() {
+  const pop = $("lint-pop"), want = S.lintPop, slide = current();
+  const hide = () => { S.lintPop = null; pop.hidden = true; pop.innerHTML = ""; delete pop.dataset.sig; };
+  if (!want) return hide();
+  if (!slide || want.slide !== slide.id || document.body.classList.contains("talk")) return hide();
+  const items = lintItems(slide, want.el);
+  const anchor = want.el ? $("overlay").querySelector(`.lint-dot[data-el="${CSS.escape(want.el)}"]`)
+    : $("slide-badges").querySelector(`[data-lint="${want.badge}"]`) || $("slide-badges").querySelector("[data-lint]");
+  if (!items.length || !anchor) return hide();
+  const sig = JSON.stringify([want, items.map(f => [f.level, f.rule, f.el, f.message, f.fix && !f.local ? fixLabel(f) : null])]);
+  if (pop.dataset.sig !== sig) {                                  // unchanged: only move it, so a click on its button is not lost to a rebuild
+    pop.dataset.sig = sig;
+    const n = items.length, where = want.el ? `on <b>${esc(want.el)}</b>` : `on slide <b>${esc(slide.id)}</b>`;
+    pop.innerHTML = `<div class="lp-head"><span>Lint: ${n} finding${n > 1 ? "s" : ""} ${where}</span><button class="lp-x" data-close title="Close (Esc)" aria-label="Close">×</button></div>`
+      + `<div class="lp-list">` + items.map((f, i) => `<div class="lp-item ${esc(f.level)}"><div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${!want.el && f.el ? `<span class="lp-on">${esc(f.el)}</span>` : ""}</div>`
+        + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" data-fix="${i}">${esc(fixLabel(f))}</button></div>` : ""}</div>`).join("") + `</div>`
+      + `<div class="lp-foot">Lint is a badge: it never blocks editing, presenting or export.</div>`;
+    pop.onclick = (e) => {
+      if (e.target.closest("[data-close]")) return closeLintPop();
+      const b = e.target.closest("[data-fix]"); if (!b) return;
+      op(items[+b.dataset.fix].fix).then(r => { if (r && r.ok) closeLintPop(); });
+    };
+  }
+  pop.hidden = false;
+  const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, vw = innerWidth, vh = innerHeight, m = 12;
+  const left = Math.max(m, Math.min(vw - w - m, r.left + r.width / 2 - 24));      // the caret is 24 px in from the left edge, unless the viewport pushes it
+  const below = r.bottom + 10 + h <= vh - m || r.top - 10 - h < m;
+  const top = below ? Math.min(r.bottom + 10, Math.max(m, vh - h - m)) : r.top - 10 - h;
+  Object.assign(pop.style, { left: `${left}px`, top: `${top}px` });
+  pop.classList.toggle("above", !below);
+  pop.style.setProperty("--caret", `${Math.max(14, Math.min(w - 14, r.left + r.width / 2 - left))}px`);
+}
+document.addEventListener("pointerdown", (e) => {                  // anywhere but the note, a dot or a badge closes it
+  if (S.lintPop && !e.target.closest("#lint-pop, .lint-dot, [data-lint]")) closeLintPop();
+}, true);
 
 function select(eid) {
   S.sel = eid; LINK.picked = true;
@@ -358,7 +434,14 @@ function renderSide() {
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
   const aud = slide.elements.filter(x => x.kind === "text" && !x.hint && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
   badges.innerHTML = `<span class="badge${aud > (budgets().words_error || 50) ? " error" : aud > (budgets().words_warn || 30) ? " warning" : ""}" title="words on the audience layer (warn above ${budgets().words_warn || 30}, error above ${budgets().words_error || 50})">${aud} words</span>`
-    + (e ? `<span class="badge error">${e} error${e > 1 ? "s" : ""}</span>` : "") + (w ? `<span class="badge warning">${w} warning${w > 1 ? "s" : ""}</span>` : "");
+    + (e ? `<span class="badge error" data-lint="error" title="Click to read the findings">${e} error${e > 1 ? "s" : ""}</span>` : "")
+    + (w ? `<span class="badge warning" data-lint="warning" title="Click to read the findings">${w} warning${w > 1 ? "s" : ""}</span>` : "");
+  badges.querySelectorAll("[data-lint]").forEach(b => b.onclick = () => {
+    const again = S.lintPop && S.lintPop.slide === slide.id && !S.lintPop.el && S.lintPop.badge === b.dataset.lint;
+    S.lintPop = again ? null : { slide: slide.id, el: null, badge: b.dataset.lint };
+    renderLintPop();
+  });
+  renderLintPop();
 }
 
 function renderInspector() {
@@ -1067,7 +1150,7 @@ document.addEventListener("keydown", async (e) => {
   if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: templates()[+e.code.slice(5) - 1] }); }
   switch (e.key) {
     case "Tab": e.preventDefault(); if (el && el.bullet && weekly()) return shiftLevel(el.id, e.shiftKey); return toggleView();
-    case "Escape": $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
+    case "Escape": if (S.lintPop) return closeLintPop(); $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
     case "Enter": if (el && el.kind === "text") { e.preventDefault(); startEdit(el.id); } return;
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");
     case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");

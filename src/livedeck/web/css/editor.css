@@ -86,7 +86,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
   padding: 2pt 7pt; font: 600 14pt/1.2 system-ui, sans-serif; color: #fff; background: #3d5a80; border-radius: 5pt; }
 #stage .el.off[data-kind="image"][data-past]::after { content: "until step " attr(data-until); }
 #overlay .guide.v { width: 1px; top: 0; bottom: 0; } #overlay .guide.h { height: 1px; left: 0; right: 0; }
-#overlay .lint-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; margin: -5px 0 0 -5px; pointer-events: auto; cursor: pointer; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.2); }
+#overlay .lint-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; margin: -5px 0 0 -5px; pointer-events: auto; cursor: pointer; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.2); z-index: 2; }
+#overlay .lint-dot:hover { transform: scale(1.25); }
 #overlay .placeholder { position: absolute; border: 1.5px dashed #b8c0ca; color: #98a2ae; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: text; font-style: italic; border-radius: 3px; }
 #overlay .placeholder:hover { border-color: var(--ui-accent); color: var(--ui-accent); }
 .stage .el.selected { outline: none; }
@@ -128,6 +129,23 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #help-box td { padding: 3px 6px 3px 0; vertical-align: top; } #help-box td:first-child { font-family: ui-monospace, Menlo, monospace; white-space: nowrap; color: var(--ui-accent); }
 #help-box .btn { margin-top: 10px; }
 
+/* the note a lint dot or badge opens (renderLintPop in editor.js): a popover beside its anchor, not a panel */
+#lint-pop { position: fixed; z-index: 55; width: 360px; max-width: calc(100vw - 24px); background: #fff; border: 1px solid var(--ui-line); border-radius: 12px; box-shadow: 0 18px 48px rgba(16,24,40,.22); font-size: 13px; }
+#lint-pop::before { content: ""; position: absolute; top: -6px; left: calc(var(--caret, 24px) - 6px); width: 10px; height: 10px; background: #fff; border-left: 1px solid var(--ui-line); border-top: 1px solid var(--ui-line); transform: rotate(45deg); }
+#lint-pop.above::before { top: auto; bottom: -6px; border: 0; border-right: 1px solid var(--ui-line); border-bottom: 1px solid var(--ui-line); }
+#lint-pop .lp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 8px 7px 14px; font-weight: 600; border-bottom: 1px solid var(--ui-line); }
+#lint-pop .lp-x { border: 0; background: none; font-size: 18px; line-height: 1; color: var(--ui-muted); cursor: pointer; padding: 0 6px; }
+#lint-pop .lp-x:hover { color: var(--ui-ink); }
+#lint-pop .lp-list { max-height: min(50vh, 380px); overflow: auto; }
+#lint-pop .lp-item { padding: 9px 14px; border-bottom: 1px solid #eef0f3; }
+#lint-pop .lp-line { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+#lint-pop .lp-level { padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: #eef0f3; color: var(--ui-muted); }
+#lint-pop .lp-level.error { background: #fdecea; color: var(--ui-danger); } #lint-pop .lp-level.warning { background: var(--ui-warn-soft); color: var(--ui-warn); }
+#lint-pop .lp-rule { color: var(--ui-muted); } #lint-pop .lp-on { margin-left: auto; font-weight: 600; }
+#lint-pop .lp-msg { line-height: 1.45; overflow-wrap: anywhere; }
+#lint-pop .lp-fix { margin-top: 7px; }
+#lint-pop .lp-foot { padding: 7px 14px 9px; font-size: 11.5px; color: var(--ui-muted); }
+body.talk #lint-pop { display: none; }
 body.talk #side, body.talk #film, body.talk #slide-head, body.talk #steps { display: none; }
 body.talk #stage-wrap { padding: 24px; }
 body.talk #layout { background: #15191e; }

@@ -109,8 +109,12 @@ the editor on 8781 logs which kind of request came from which device (never what
 - **Slide menu (above the stage):** `+ text`, `+ takeaway`, `+ arrow`, `+ figure`, duplicate, hide, delete. The takeaway
   is optional, so a slide shows no empty bar for it: `+ takeaway` adds one (figure and free slides) and opens it for typing.
 - **Lint:** there is no panel. The pill in the top bar counts the findings of the whole deck, the filmstrip and the slide
-  menu show a dot or a badge per slide, and a dot on the stage marks the element (hover it for the message). The fix
-  buttons are in `livedeck lint` and the inspector ("To notes").
+  menu show a dot or a badge per slide, and a dot on the stage marks the element (just outside its top-right corner).
+  **Click a dot** and the element is selected and a note opens beside it: each finding's level, rule and message, and a
+  button for its fix when it has one (reset the size, move the text to the notes, ...; Undo is in the toast). **Click the
+  error or warning badge above the stage** for the same note listing the whole slide, including findings that have no
+  element, such as the word budget. Esc, a click anywhere else, another slide or the x closes the note. Lint stays a
+  badge: nothing in the note blocks editing, presenting or export.
 - **Speaker notes (right, bottom):** never projected; dense material belongs here.
 - **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
   The chip "Claude sees: p6 · auc" is what "this" means to Claude Code: the page and the element you last selected
@@ -136,6 +140,7 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |
 | Backspace | remove the selected element |
+| Click a lint dot, or the error / warning badge above the stage | read the finding (rule, message, fix); Esc or a click elsewhere closes it |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
 
 In the projector: Right, Space or click on the right half advance; Left or Backspace go back; `B` blanks the screen,
