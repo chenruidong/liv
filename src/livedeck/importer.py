@@ -1,5 +1,6 @@
 """Import a presentation into a livedeck folder: :func:`import_file` takes a .pptx (pptx.py reads it) or a v0
-``slides.py`` deck (``SLIDES = [dict(...), ...]``, below) by the file's suffix and refuses anything else.
+``slides.py`` deck (``SLIDES = [dict(...), ...]``, below) by the file's suffix and refuses anything else.  An import
+makes a new deck: a folder that holds a deck.yaml already is refused for either kind, before anything runs or is copied.
 
 The old format (``build_pdf.py`` beside it) described each page as a dict with ``kind`` title | figure | text, a figure
 or a list of figures with optional crops, a reading guide (``heading`` + ``bullets``) next to the figure and, for text
@@ -80,8 +81,9 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
     """Import a presentation into ``out_dir`` by the file's type: a .pptx (also .pptm, .ppsx) through pptx.py, a v0
     ``slides.py`` through :func:`import_slides_py`; anything else is refused with what to do instead.  Nothing in a
     foreign file is ever executed.  A .pptx keeps every slide as it is (pptx_faithful.py) unless ``mapping`` is set, which
-    maps slides onto livedeck's templates.  Returns the report: {path, kind, ...} (pptx: the counts and messages of
-    pptx.build)."""
+    maps slides onto livedeck's templates.  Either kind makes a new deck: an ``out_dir`` that holds a deck.yaml already
+    is refused (:func:`_refuse_existing_deck`).  Returns the report: {path, kind, ...} (pptx: the counts and messages
+    of pptx.build)."""
     path = Path(path).expanduser()
     if not path.exists():
         raise ImportFailed(f"no such file: {path}")
@@ -97,14 +99,21 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
     raise ImportFailed(f"{path.name}: {why}")
 
 
+def _refuse_existing_deck(out_dir: Path) -> None:
+    """An import makes a new deck and never replaces one: a folder that holds a deck.yaml is refused, whatever is
+    being imported.  The deck there may have been edited since an earlier import, or be another deck altogether, and
+    importing again into an edited deck is not supported.  Call this before anything is read, run or copied."""
+    if (Path(out_dir) / "deck.yaml").exists():
+        raise ImportFailed(f"{out_dir} holds a deck already; import into a new folder")
+
+
 def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
     """Convert a .pptx into ``<out_dir>/deck.yaml`` and its figures (pptx.py); refuses a folder that holds a deck
     already (importing again into an edited deck is not supported).  The written file is round-trip checked and
     loaded with ``Deck.load``; an error finding raises ImportFailed."""
     from . import pptx
     path, out_dir = Path(path).resolve(), Path(out_dir)
-    if (out_dir / "deck.yaml").exists():
-        raise ImportFailed(f"{out_dir} holds a deck already; import into a new folder")
+    _refuse_existing_deck(out_dir)
     try:
         pres = pptx.read(path)
     except pptx.PptxError as error:
@@ -488,12 +497,16 @@ def build_deck(slides: list[dict], ctx: _Context) -> CommentedMap:
 def import_slides_py(slides_py: Path, out_dir: Path, figures_dir: Path | None = None, copy_figures: bool = True) -> Path:
     """Convert a v0 ``slides.py`` into ``<out_dir>/deck.yaml`` and return that path.
 
-    Figures referenced by the old deck are looked up by basename in ``figures_dir`` (then next to the slides.py) and,
-    with ``copy_figures``, copied into ``<out_dir>/figures/``.  The written file is round-trip checked and then loaded
-    with ``Deck.load``; any error finding (a missing figure file, for instance) raises ``ImportFailed`` listing them.
+    Refuses a folder that holds a deck.yaml already, as the .pptx import does, before the slides.py runs and before
+    a figure is copied (the deck there may have been edited, and its figures redrawn, since it was imported).  Figures
+    referenced by the old deck are looked up by basename in ``figures_dir`` (then next to the slides.py) and, with
+    ``copy_figures``, copied into ``<out_dir>/figures/``.  The written file is round-trip checked and then loaded with
+    ``Deck.load``; any error finding (a missing figure file, for instance) raises ``ImportFailed`` listing them.  That
+    deck.yaml stays, for inspection, so importing again then needs it removed, or a new folder.
     """
     slides_py = Path(slides_py).resolve()
     out_dir = Path(out_dir)
+    _refuse_existing_deck(out_dir)
     ctx = _Context(slides_py=slides_py, out_dir=out_dir, figures_dir=Path(figures_dir) if figures_dir else None,
                    copy_figures=copy_figures)
     doc = build_deck(load_slides(slides_py), ctx)
@@ -507,5 +520,6 @@ def import_slides_py(slides_py: Path, out_dir: Path, figures_dir: Path | None = 
     errors = [f for f in deck.findings if f.level == "error"]
     if errors:
         lines = "\n".join(f"  {f.slide or '-'}: {f.message}" for f in errors)
-        raise ImportFailed(f"wrote {path} but it has {len(errors)} error(s):\n{lines}")
+        raise ImportFailed(f"wrote {path} but it has {len(errors)} error(s):\n{lines}\n"
+                           "  it is kept for inspection: remove it, or name a new folder, before importing again")
     return path

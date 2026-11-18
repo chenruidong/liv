@@ -285,8 +285,12 @@ templates instead (DESIGN 24, the bullets under "Templates" below), and a `.py` 
 `.ppt` names the export to make first, and a file that is neither a zip with `ppt/presentation.xml` nor such a `.py` is
 refused before anything in it runs. Nothing in a .pptx is ever executed, no relationship with `TargetMode="External"`
 and no `r:link` picture is followed, and a part that declares a DTD or entities is refused (expat sees the
-declaration, in any encoding, before anything is expanded). A damaged or encrypted member is refused too. The .pptx
-import refuses a `DIR` that holds a deck.yaml already, and a failed import takes back what it wrote.
+declaration, in any encoding, before anything is expanded). A damaged or encrypted member is refused too. An import
+makes a new deck and never replaces one: a `DIR` that holds a deck.yaml already is refused (exit 1, `<DIR> holds a deck
+already; import into a new folder`) for a .pptx and for a slides.py alike, before the slides.py runs and before any
+figure is copied, so a deck edited since an earlier import, and the figures redrawn in it, stay as they are. A failed
+.pptx import takes back what it wrote. A slides.py import whose deck has error findings (a figure file it could not
+find) fails too but leaves that deck.yaml for inspection; importing again then needs it removed, or a new folder.
 - **What it writes:** `deck.yaml` (`meta: {title, imported_from, imported}`; `agenda` from the sections, each slide
   `section` and `hidden`), the figure cache folders and plain files under `figures/`, and the guides as `new` does.
   The faithful import also writes `theme.yaml` (`theme: theme.yaml`) and the typefaces the file embeds under `fonts/`.

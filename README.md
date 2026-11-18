@@ -85,7 +85,8 @@ anything else: editor, lint, export. **Linking a picture to the code that draws 
 livedeck never looks for, matches or hashes a figure against analysis code. A picture is linked by filling its folder:
 `figure.yaml` (`code`, `python`, `data`) and `draw.py`, by hand or by asking Claude to walk you through it (the deck's
 `CLAUDE.md`, "Linking a picture to its code"). `livedeck fig` then redraws it from code. A slides.py of the v0 deck
-still imports the same way.
+still imports the same way. Either import makes a new deck: a folder that already holds a `deck.yaml` is refused, so an
+import never replaces a deck you have edited.
 
 The projector window is at `http://127.0.0.1:8781/present` (or press `P` in the editor). If port 8781 is busy, the
 server says what holds it (another deck's editor, or another program) and takes the next free one (8782, ...); if

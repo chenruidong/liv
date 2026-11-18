@@ -164,11 +164,18 @@ def test_import_maps_the_three_kinds(old_deck: tuple[Path, Path], tmp_path: Path
 def test_import_without_copying_keeps_the_reference(old_deck: tuple[Path, Path], tmp_path: Path):
     slides_py, figures = old_deck
     out = tmp_path / "deck"
-    with pytest.raises(importer.ImportFailed, match="missing figure file figures/two_panel.png"):
+    with pytest.raises(importer.ImportFailed, match="missing figure file figures/two_panel.png") as failed:
         importer.import_slides_py(slides_py, out, figures_dir=figures, copy_figures=False)
+    assert "kept for inspection: remove it, or name a new folder, before importing again" in str(failed.value)
     plain = Deck.load(out).plain()                                  # the file is still written, for inspection
     assert plain["slides"][1]["figures"][0]["src"] == "figures/two_panel.png"
     assert not (out / "figures").exists()
+    with pytest.raises(importer.ImportFailed, match="holds a deck already"):    # and it is a deck: not imported over
+        importer.import_slides_py(slides_py, out, figures_dir=figures)
+    assert not (out / "figures").exists()
+    (out / "deck.yaml").unlink()
+    importer.import_slides_py(slides_py, out, figures_dir=figures)
+    assert Deck.load(out).findings == []
 
 
 def test_import_resolves_figures_next_to_the_slides_py(old_deck: tuple[Path, Path], tmp_path: Path):
@@ -177,6 +184,45 @@ def test_import_resolves_figures_next_to_the_slides_py(old_deck: tuple[Path, Pat
     importer.import_slides_py(slides_py, out)                       # no figures_dir: old paths relative to slides.py
     assert (out / "figures" / "two_panel.png").exists()
     assert Deck.load(out).findings == []
+
+
+def test_import_refuses_a_folder_that_holds_a_deck(old_deck: tuple[Path, Path], tmp_path: Path, capsys):
+    """A slides.py is never imported over a deck.yaml (the deck may have been edited since, or be another deck): it
+    is refused as the .pptx import refuses, before anything in the slides.py runs and before a figure is copied."""
+    from livedeck import cli, ops
+    slides_py, figures = old_deck
+    out = tmp_path / "deck"
+    importer.import_slides_py(slides_py, out, figures_dir=figures)
+    ops.commit(Deck.load(out), [{"op": "set_text", "at": "title/title", "text": "Edited in the editor", "expect": "A small deck"},
+                                {"op": "add_slide", "slide": {"id": "mine", "template": "text", "title": "A slide of my own"}}])
+    edited = (out / "deck.yaml").read_text(encoding="utf-8")
+    redrawn = out / "figures" / "solid.png"
+    Image.new("RGB", (120, 80), "red").save(redrawn)                # a figure redrawn in the deck since the import
+    picture = redrawn.read_bytes()
+    marker = tmp_path / "ran"
+    slides_py.write_text(f"open({str(marker)!r}, 'w').close()\n" + SLIDES_PY, encoding="utf-8")
+
+    with pytest.raises(importer.ImportFailed, match="holds a deck already; import into a new folder"):
+        importer.import_slides_py(slides_py, out, figures_dir=figures)
+    with pytest.raises(importer.ImportFailed, match="holds a deck already"):
+        importer.import_file(slides_py, out, figures)
+    with pytest.raises(SystemExit, match="livedeck import: .* holds a deck already"):
+        cli.main(["import", str(slides_py), "-o", str(out), "--figures", str(figures)])
+    assert (out / "deck.yaml").read_text(encoding="utf-8") == edited        # byte for byte what the user had
+    assert [s["id"] for s in Deck.load(out).plain()["slides"]] == ["title", "panels", "nogap", "closing", "mine"]
+    assert redrawn.read_bytes() == picture                                  # no figure was copied over the deck's
+    assert not marker.exists()                                              # and the slides.py did not run
+
+    # another deck altogether (not one this import made) is refused the same way; a new folder still works
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: only, template: text, title: Another deck}\n", encoding="utf-8")
+    with pytest.raises(importer.ImportFailed, match="holds a deck already"):
+        importer.import_slides_py(slides_py, other, figures_dir=figures)
+    assert Deck.load(other).plain()["slides"][0]["title"] == "Another deck" and not (other / "figures").exists()
+    assert not marker.exists()
+    importer.import_slides_py(slides_py, tmp_path / "fresh", figures_dir=figures)
+    assert marker.exists() and Deck.load(tmp_path / "fresh").findings == []
 
 
 def test_long_footer_goes_to_notes_and_ids_are_made_unique(tmp_path: Path):
