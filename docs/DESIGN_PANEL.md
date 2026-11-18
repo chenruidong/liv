@@ -144,7 +144,7 @@ Calibration test: `tests/fixtures/talk_calibration` (the talk's sizes and word c
 ## Editor interactions (v1, ranked)
 
 1. Present: `P` opens `/present` in a second window; the editor is the presenter view (notes, timer, next step). Arrows and Space step both; the projector shows committed ops only; `B` black, `F` fullscreen, `G` + number goto.
-2. Click a text, type, Enter commits (Shift+Enter newline), Esc reverts, Tab cycles elements; DOM in the same frame, YAML within 300 ms, badge live.
+2. Click a text, type, Enter starts a new line (a new bullet in a list), Esc, Cmd+Enter or a click outside commits, Ctrl-Z backs the edit out, Tab cycles elements; DOM in the same frame, YAML within 300 ms, badge live.
 3. `N` demotes the selection or element to notes; `T` promotes to the takeaway; `A` spills to an appendix slide. The slide visibly empties.
 4. Steps: select an element, press `1-9`; scrubber under the stage; `Shift+S` splits a text element into one line per step.
 5. Keyboard geometry: arrows nudge 1 pt, Shift 10; Cmd+arrows resize; `[` `]` font -/+ 2 pt within [18, theme max]; `0` resets box and style.

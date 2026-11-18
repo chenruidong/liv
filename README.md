@@ -138,8 +138,8 @@ the editor on 8781 logs which kind of request came from which device (never what
 
 | Key | Action |
 | --- | --- |
-| Double-click text, or click it again when selected | edit; Enter commits, Shift-Enter new line, Esc cancels |
-| Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc or a click outside: done (one undo) |
+| Double-click text, or click it again when selected | edit; Enter starts a new line (in a bullet: a new bullet below it with the caret in it, split at the caret, and typing goes on there; on This week and Overview: a new point), Shift-Enter a line break inside a bullet; Esc, Cmd-Enter or a click outside: done, the text kept, and after Enter in a bullet the bullet you were typing is selected; Ctrl-Z or Cmd-Z: backs the whole edit out (right after it: undoes it); Tab: done, the next text |
+| Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Shift-Enter a line break inside the bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc, Cmd-Enter or a click outside: done (one undo); Ctrl-Z or Cmd-Z backs it all out |
 | Arrows / Shift | nudge 1 pt / 10 pt; Cmd-arrows resize |
 | `[` `]` | font size -2 / +2 (the deck's floor, 18 unless its theme says) |
 | `0` | reset the box to the template |
@@ -148,7 +148,7 @@ the editor on 8781 logs which kind of request came from which device (never what
 | `,` `.` | previous / next step (rolls over to the previous / next slide); Up / Down with nothing selected: slides |
 | Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free (weekly decks: last week, this week, overview, point, summary, free); add a slide (weekly: a point of this section) |
 | Shift-S | split the body lines into one step each |
-| Cmd-Z, Shift-Cmd-Z | undo, redo |
+| Cmd-Z (or Ctrl-Z), Shift-Cmd-Z | undo, redo |
 | Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
 | Drag an arrow | moves it (arrow keys nudge it) |
 | `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |

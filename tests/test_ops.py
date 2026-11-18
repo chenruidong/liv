@@ -65,6 +65,58 @@ def test_set_text_keeps_comments_and_refuses_stale(deck: Deck):
     assert "A sharper claim" in deck.dumps()                     # nothing changed on refusal
 
 
+def test_set_text_keeps_line_breaks(deck: Deck):
+    """Enter in a text box is a line break: the text keeps its newline through the YAML round trip, in a scalar, a
+    body line and a flow mapping alike (the editor's Enter used to commit instead)."""
+    ops.apply(deck, {"op": "set_text", "at": "fig/title", "text": "One figure\nsays it all", "expect": "One figure says it all"})
+    ops.apply(deck, {"op": "set_text", "at": "txt/body.1", "text": "two\nand a half", "expect": "two"})
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "text", "text": "note", "box": [600, 200, 200, 40]}})
+    ops.apply(deck, {"op": "set_text", "at": "fig/text", "text": "a\nnote", "expect": "note"})
+    plain = reload(deck).plain()
+    assert plain["slides"][0]["title"] == "One figure\nsays it all"
+    assert plain["slides"][2]["body"] == ["one", "two\nand a half", "three"]           # still three bullets
+    assert plain["slides"][0]["extras"][0]["text"] == "a\nnote"
+    r = Deck.load(deck.dir).resolved()["slides"]
+    assert [e["text"] for e in r[2]["elements"] if e.get("parent") == "body"] == ["one", "two\nand a half", "three"]
+
+
+def test_a_line_break_is_written_as_backslash_n_even_where_the_text_was_single_quoted(tmp_path: Path):
+    """ruamel keeps a value's quotes; a single-quoted text with a line break would be folded over a blank line, which a
+    hand edit that tidies the blank away turns into a space. It is written double-quoted, the break as \\n."""
+    (tmp_path / "deck.yaml").write_text(DECK.replace("title: Summary", "title: 'Summary: so far'")
+                                        .replace("body: [one, two, three]", "body:\n      - 'one: a'\n      - {text: 'two: b', step: 2}"),
+                                        encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    ops.apply(deck, {"op": "set_text", "at": "txt/title", "text": "Summary:\nso far", "expect": "Summary: so far"})
+    ops.apply(deck, {"op": "set_body", "slide": "txt", "lines": [{"text": "one:\na", "from": 0}, {"text": "two:\nb", "from": 1}],
+                     "expect": ["one: a", "two: b"]})
+    text = deck.save()
+    assert 'title: "Summary:\\nso far"' in text and '- "one:\\na"' in text and '{text: "two:\\nb", step: 2}' in text, text
+    assert Deck.load(tmp_path).plain()["slides"][2]["body"] == ["one:\na", {"text": "two:\nb", "step": 2}]
+
+
+def test_set_text_moves_an_imported_texts_lines_with_its_paragraphs(deck: Deck):
+    """An imported text box keeps one `lines` entry per line (bullet, indent, size). A line added by Enter takes a copy
+    of the entry of the line it was typed from, so the lines after it keep their own; joined lines keep the first's."""
+    first, sub = {"bullet": "•", "margin": 20, "indent": -20}, {"bullet": "–", "margin": 40, "indent": -20, "size": 20}
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "text", "text": "Point\nDetail", "box": [60, 100, 400, 200]}})
+    ex = deck.doc["slides"][0]["extras"][0]
+    ex["lines"] = [dict(first), dict(sub)]
+
+    def edit(old, new):
+        ops.apply(deck, {"op": "set_text", "at": "fig/text", "text": new, "expect": old})
+        return [dict(x) for x in reload(deck).plain()["slides"][0]["extras"][0]["lines"]]
+
+    assert edit("Point\nDetail", "Point\nNext point\nDetail") == [first, first, sub]           # Enter after the first line
+    assert edit("Point\nNext point\nDetail", "Point\nNext point\nDetail\nMore detail") == [first, first, sub, sub]   # after the last
+    assert edit("Point\nNext point\nDetail\nMore detail", "Point\nNext point\nDetail\nMore") == [first, first, sub, sub]   # same count
+    assert edit("Point\nNext point\nDetail\nMore", "Point\nNext pointDetail\nMore") == [first, first, sub]   # Backspace joins
+    assert edit("Point\nNext pointDetail\nMore", "Po\nint\nNext pointDetail\nMore") == [first, first, first, sub]   # a split
+    assert edit("Po\nint\nNext pointDetail\nMore", "Changed") == [first]
+    text = deck.save()
+    assert "lines:" in text and Deck.load(deck.dir).plain()["slides"][0]["extras"][0]["text"] == "Changed"
+
+
 def test_box_pin_and_reset(deck: Deck):
     ops.apply(deck, {"op": "set_box", "at": "fig/figure", "box": [60, 120, 500, 300]})
     assert "boxes:" in deck.dumps() and "figure: [60, 120, 500, 300]" in deck.dumps()

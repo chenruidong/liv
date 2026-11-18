@@ -29,15 +29,22 @@ async function post(url, body) {
 }
 // The editor shows no status messages: an edit that worked says nothing (the slide shows it, and ⌘Z or Undo in the
 // top bar takes it back), and neither does a key that did nothing. Only a failure is a toast, red, with the server's
-// reason (a stale `expect`, a 409, a broken deck.yaml). `toastText` names a notice; no caller asks for one.
-async function op(o, { toastText = false } = {}) {
+// reason (a stale `expect`, a 409, a broken deck.yaml). Callers' `{ toastText: false }` is left from when a notice could be asked for.
+async function op(o) {
   const res = await post("/api/op", o);
   if (!res.ok) { toast(res.error || "that did not work", "error"); return res; }
-  if (toastText) toast(toastText, "info", { label: "Undo", run: undo });
   return res;
 }
-// with nothing to undo (the button is disabled) ⌘Z does nothing; a refusal (deck.yaml changed since) is a toast
-async function undo() { if (!S.payload.can_undo) return; const r = await post("/api/undo"); if (!r.ok) toast(r.error, "error"); }
+// a text's edit is written in order, and an undo waits for it, so Esc and Ctrl-Z at once back out that very edit (an op
+// the server has answered but not yet pushed back counts as something to undo: S.committed is its revision)
+function commit(o) {
+  const run = (S.commit || Promise.resolve()).then(() => post("/api/op", o))
+    .then(r => { if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0); return r; });
+  S.commit = run.catch(() => {});
+  return run;
+}
+// with nothing to undo (the button is disabled) ⌘Z / ⌃Z does nothing; a refusal (deck.yaml changed since) is a toast
+async function undo() { await S.commit; if (!S.payload.can_undo && !((S.committed || 0) > S.rev)) return; const r = await post("/api/undo"); if (!r.ok) toast(r.error, "error"); }
 async function redo() { if (!S.payload.can_redo) return; const r = await post("/api/redo"); if (!r.ok) toast(r.error, "error"); }
 
 function connect() {
@@ -648,7 +655,9 @@ function startEdit(eid) {
   const txt = node.querySelector(".txt"); if (!txt) return;
   if (S.editing) { if (S.editing.body) return; finishEdit(true); }
   select(eid);
-  if (txt.querySelector(".para")) txt.textContent = el.text;           // paragraphs with bullets are one plain text while edited
+  // one plain text while edited, the newlines in it: paragraphs with bullets (.para) and numbers kept on one line (.nb)
+  // are spans, and a newline typed inside a nowrap .nb would read back as a space
+  if (txt.firstElementChild) txt.textContent = txt.textContent;
   txt.contentEditable = "plaintext-only";
   if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
   txt.spellcheck = true;
@@ -656,11 +665,21 @@ function startEdit(eid) {
   // expect what is on screen (the DOM may already show a commit the server has not pushed back yet)
   S.editing = { eid, node, txt, original: txt.textContent, slide: slide.id };
   txt.focus();
-  const range = document.createRange(); range.selectNodeContents(txt); range.collapse(false);
+  const range = document.createRange(); range.selectNodeContents(txt);
+  if (txt.textContent !== "…") range.collapse(false);                   // a new line's placeholder: selected, typing replaces it
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  if (S.typeAhead) { const t = S.typeAhead.text; S.typeAhead = null; if (t) document.execCommand("insertText", false, t); }
+  // Enter: a new line. In a slide's own bullets that is a new bullet with the caret in it (toBodyEdit), in This week /
+  // Overview a new point after this line; elsewhere, and Shift-Enter in a bullet, a line break in the text. Esc,
+  // Cmd/Ctrl-Enter, Tab or a click outside: done, the text kept. Ctrl-Z or Cmd-Z backs the whole edit out (the text as
+  // it was, nothing written); right after the edit it undoes it (one op).
   txt.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finishEdit(true); }
-    else if (e.key === "Escape") { e.preventDefault(); finishEdit(false); }
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); finishEdit(false); }
+    else if (e.key === "Escape" || (e.key === "Enter" && mod)) { e.preventDefault(); finishEdit(true); }
+    else if (e.key === "Enter" && !e.shiftKey && el.parent === "body" && !el.deck_level && ownBody(slide)) { e.preventDefault(); toBodyEdit(slide, el); }
+    else if (e.key === "Enter" && !e.shiftKey && el.deck_level && el.bullet) { e.preventDefault(); newPointAfter(slide); }
+    else if (e.key === "Enter") { e.preventDefault(); document.execCommand("insertLineBreak"); }
     else if (e.key === "Tab" && el.bullet && weekly()) { e.preventDefault(); finishEdit(true).then(() => shiftLevel(eid, e.shiftKey, true)); }
     else if (e.key === "Tab") { e.preventDefault(); finishEdit(true).then(() => cycle(e.shiftKey ? -1 : 1)); }
     e.stopPropagation();
@@ -685,7 +704,7 @@ async function finishEdit(keep) {
   ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
   ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
   if (keep && text !== ed.original) {
-    const res = await post("/api/op", { op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
+    const res = await commit({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
     if (!res.ok) {
       renderSlideView();
       toast(`Not saved (${res.error || "refused"}). Your text: “${text.slice(0, 80)}${text.length > 80 ? "…" : ""}”`, "error",
@@ -696,6 +715,49 @@ async function finishEdit(keep) {
   }
   if (S.deferred) { S.deferred = false; renderAll(); }
 }
+// the text being edited before and after the caret (a selection is what the Enter replaces)
+function splitAtCaret(txt) {
+  const sel = getSelection(), all = txt.textContent;
+  if (!sel.rangeCount || !txt.contains(sel.getRangeAt(0).startContainer)) return [all, ""];
+  const r = sel.getRangeAt(0), a = document.createRange(), b = document.createRange();
+  a.selectNodeContents(txt); a.setEnd(r.startContainer, r.startOffset);
+  b.selectNodeContents(txt); b.setStart(r.endContainer, r.endOffset);
+  return [a.toString(), b.toString()];
+}
+// Enter in one of a slide's own bullets edited alone: a new bullet below it (the text after the caret goes with it),
+// the caret in it, and typing goes on there; Enter again, Backspace at a line's start, Tab and the arrows work as in
+// the box's editor, which runs underneath ("lines": no box outline, the line being typed tinted as an edited text), so
+// the bullets are written once when done (set_body) and Ctrl-Z backs them all out. When done the bullet with the caret
+// is the selection, not the box.
+function toBodyEdit(slide, el) {
+  const ed = S.editing; if (!ed || ed.body) return;
+  const [before, after] = splitAtCaret(ed.txt);
+  S.editing = null;
+  ed.txt.onblur = null; ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
+  ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
+  startBodyEdit(slide, 0, 0, { k: +el.id.split(".")[1], text: before + after, at: before.length });
+  if (S.editing && S.editing.body) document.execCommand("insertParagraph");
+}
+// Enter in a This week or Overview line (drawn from the deck's sections): the line keeps the text before the caret and
+// a new point after it takes the rest (what + bullet adds: on Overview the rest is its sentence, on This week its label).
+// With nothing before the caret (Enter at a line's start, or on a new point's "…") the line stays as it is, so no
+// label is emptied. Keys typed before the new point opens are kept for it (S.typeAhead).
+async function newPointAfter(slide) {
+  const ed = S.editing; if (!ed || ed.body) return;
+  const [before, after] = splitAtCaret(ed.txt), split = !!before.trim(), rest = split ? after.trim() : "";
+  if (split) ed.txt.textContent = before;
+  S.typeAhead = { text: "", until: performance.now() + 3000 };
+  await finishEdit(true);
+  if (slide.template === "overview") await addPoint(slide, "…", rest);
+  else await addPoint(slide, rest || "…");
+  if (!S.pendingEdit) S.typeAhead = null;
+}
+addEventListener("keydown", (e) => {
+  const t = S.typeAhead; if (!t || S.editing) return;
+  if (performance.now() > t.until) { S.typeAhead = null; return; }
+  if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) t.text += e.key;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
 function cycle(dir) {
   const slide = current(); if (!slide) return;
   const ids = slide.elements.filter(e => e.kind === "text" && e.id !== "number" && !$("stage").querySelector(`.el[data-el="${CSS.escape(e.id)}"]`)?.closest(".off")).map(e => e.id);
@@ -704,8 +766,9 @@ function cycle(dir) {
   startEdit(next);
 }
 
-// a selected text box clicked again: its bullets as one text (Enter: a new bullet; Backspace at a line's start joins it
-// to the line above; Tab / Shift-Tab: in and out on weekly decks; Esc, or a click outside: done, one op, one undo)
+// a selected text box clicked again: its bullets as one text (Enter: a new bullet; Shift-Enter: a line break in the
+// bullet; Backspace at a line's start joins it to the line above; Tab / Shift-Tab: in and out on weekly decks; Esc,
+// Cmd/Ctrl-Enter or a click outside: done, one op, one undo; Ctrl-Z or Cmd-Z: all of it backed out)
 function ownBody(slide) {
   const g = elementMap(slide).body, lines = (slide.elements || []).filter(e => e.parent === "body");
   return g && g.kind === "group" && lines.length && !lines.some(e => e.deck_level || e.hint) ? g : null;
@@ -716,27 +779,37 @@ function lineStyle(base, level) {
   const indent2 = (theme().weekly || {}).indent2 || 24;
   return textStyle(st) + (weekly() ? `;${bulletStyle(st, indent2 * (level - 1), (theme().weekly || {}).indent || 24)}` : "");
 }
-function startBodyEdit(slide, x, y) {
+// `carry` {k, text, at}: a bullet that was being edited alone (toBodyEdit), shown with what was typed, the caret at `at`
+function startBodyEdit(slide, x, y, carry = null) {
   if (S.editing || !ownBody(slide)) return;
   const node = $("stage").querySelector('.el[data-el="body"]'); if (!node) return;
   const lines = slide.elements.filter(e => e.parent === "body");
   const base = (lines.find(l => (l.level || 1) === 1) || lines[0]).style || {};
-  S.editing = { body: true, node, slide: slide.id, lines, base };
+  S.editing = { body: true, node, slide: slide.id, lines, base, bullet: !!carry };
   node.style.setProperty("--gap", getComputedStyle(node).rowGap);
   node.classList.remove("off");
-  node.innerHTML = lines.map((l, k) => `<div class="bline${weekly() ? " dot" : ""}" data-k="${k}" data-level="${l.level || 1}" data-step="${l.step || 1}"${l.until ? ` data-until="${l.until}"` : ""} style="${lineStyle(base, l.level || 1)}">${esc(l.text) || "<br>"}</div>`).join("");
+  node.innerHTML = lines.map((l, k) => `<div class="bline${weekly() ? " dot" : ""}" data-k="${k}" data-level="${l.level || 1}" data-step="${l.step || 1}"${l.until ? ` data-until="${l.until}"` : ""} style="${lineStyle(base, l.level || 1)}">${esc(carry && carry.k === k ? carry.text : l.text) || "<br>"}</div>`).join("");
   node.classList.add("body-edit", "editing"); $("stage").classList.add("editing");
+  node.classList.toggle("lines", !!carry);
   node.contentEditable = "true"; node.spellcheck = true;
-  $("overlay").querySelectorAll(".handle").forEach(h => h.remove());
+  $("overlay").querySelectorAll(carry ? ".handle, .sel" : ".handle").forEach(h => h.remove());
   node.focus();
   const range = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y), sel = getSelection();
   sel.removeAllRanges();
-  if (range && node.contains(range.startContainer)) sel.addRange(range);
+  const line = carry && node.querySelector(`.bline[data-k="${carry.k}"]`);
+  if (line) { const t = line.firstChild, r = document.createRange(); if (t && t.nodeType === 3) r.setStart(t, Math.min(carry.at, t.length)); else r.setStart(line, 0); r.collapse(true); sel.addRange(r); }
+  else if (range && node.contains(range.startContainer)) sel.addRange(range);
   else { const r = document.createRange(); r.selectNodeContents(node.lastElementChild || node); r.collapse(false); sel.addRange(r); }
   const block = () => { const a = getSelection().anchorNode; const b = a && (a.nodeType === 1 ? a : a.parentElement); return b && b.closest(".bline"); };
+  const mark = () => {                                     // the line the caret is in: tinted (lines mode), selected when done
+    const b = block(); if (!b || !node.contains(b) || !S.editing || S.editing.node !== node) return;
+    S.editing.cur = b; node.querySelectorAll(".bline.cur").forEach(x => x !== b && x.classList.remove("cur")); b.classList.add("cur");
+  };
+  node.onkeyup = node.onmouseup = node.oninput = mark; mark();
   node.onkeydown = (e) => {
-    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); node.blur(); }
-    else if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); document.execCommand("insertParagraph"); }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); finishBodyEdit(false); }   // backs it all out
+    else if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); node.blur(); }
+    else if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); document.execCommand("insertLineBreak"); }   // a line break in the bullet
     else if (e.key === "Tab") {
       e.preventDefault();
       const b = block(); if (!b || !weekly()) return;
@@ -752,13 +825,13 @@ async function finishBodyEdit(keep) {
   const ed = S.editing; if (!ed || !ed.body) return;
   S.editing = null;
   const node = ed.node;
-  node.contentEditable = "false"; node.removeAttribute("contenteditable"); node.onkeydown = node.onpaste = node.onblur = null;
-  node.classList.remove("body-edit", "editing"); $("stage").classList.remove("editing");
+  node.contentEditable = "false"; node.removeAttribute("contenteditable"); node.onkeydown = node.onpaste = node.onblur = node.onkeyup = node.onmouseup = node.oninput = null;
+  node.classList.remove("body-edit", "editing", "lines"); $("stage").classList.remove("editing");
   const blocks = [];                                       // each line as typed, with the line it came from (data-k)
   for (const c of node.childNodes) {
-    const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").replace(/\s*\n\s*/g, " ").trim();
+    const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").trim();   // its line breaks stay
     const d = c.nodeType === 1 ? c.dataset : {};
-    blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null });
+    blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null, cur: c === ed.cur });
   }
   const seen = new Set();                                  // a split line: the half that kept its text keeps its keys
   const order = blocks.map((b, i) => i).sort((i, j) => (blocks[j].text === (ed.lines[blocks[j].k] || {}).text) - (blocks[i].text === (ed.lines[blocks[i].k] || {}).text));
@@ -766,10 +839,15 @@ async function finishBodyEdit(keep) {
   const lines = blocks.filter(b => b.text).map(b => ({ text: b.text, level: b.level, step: b.step, ...(b.until ? { until: b.until } : {}), ...(b.k != null ? { from: b.k } : {}) }));
   const same = lines.length === ed.lines.length && lines.every((l, k) => l.from === k && l.text === ed.lines[k].text && l.level === (ed.lines[k].level || 1));
   if (keep && !same) {
-    const r = await post("/api/op", { op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
+    const r = await commit({ op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
     if (!r.ok) toast(`Not saved (${r.error || "refused"})`, "error");
   }
+  if (keep && ed.bullet) {                                 // begun by Enter in a bullet: the bullet with the caret is selected
+    const i = blocks.findIndex(b => b.cur), n = blocks.slice(0, i + 1).filter(b => b.text).length;
+    if (i >= 0) S.sel = n ? `body.${n - 1}` : null;
+  }
   renderSlideView();
+  if (ed.bullet) select(S.sel);
   if (S.deferred) { S.deferred = false; renderAll(); }
 }
 
@@ -1133,7 +1211,7 @@ async function action(act) {
 function drawnFromSections(slide) {
   return weekly() && ["this-week", "overview"].includes(slide.template) && !(slide.elements || []).some(e => e.id.startsWith("body."));
 }
-async function addPoint(slide) {
+async function addPoint(slide, label = "…", text = "") {
   const real = (S.deck.sections || []).filter(x => !x.example);
   let sec = null, after = null;
   const item = S.sel && S.sel.match(/^items\.([^.]+)(?:\.(.+))?$/), sentence = S.sel && S.sel.match(/^points\.(.+)$/);
@@ -1145,7 +1223,7 @@ async function addPoint(slide) {
     const m = r.ok && r.summary.match(/section (\S+) added/); if (m && slide.template === "this-week") { S.sel = `items.${m[1]}`; S.pendingEdit = S.sel; }
     return;
   }
-  const r = await op({ op: "add_point", section: sec.id, label: "…", ...(after ? { after } : {}) }, { toastText: false });
+  const r = await op({ op: "add_point", section: sec.id, label, ...(text ? { text } : {}), ...(after ? { after } : {}) }, { toastText: false });
   const m = r.ok && r.summary.match(/point (\S+) added to section (\S+)/);
   if (m) { S.sel = slide.template === "overview" ? `points.${m[1]}` : `items.${m[2]}.${m[1]}`; S.pendingEdit = S.sel; }
 }

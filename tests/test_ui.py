@@ -236,7 +236,7 @@ def edit_title(pg, text: str) -> None:
     start_editing(pg, "title")
     pg.keyboard.press("ControlOrMeta+a")
     pg.keyboard.type(text)
-    pg.keyboard.press("Enter")
+    pg.keyboard.press("ControlOrMeta+Enter")
 
 
 def watch_toasts(pg) -> None:
@@ -386,7 +386,7 @@ def test_a_refused_edit_says_why(chromium, fx):
         poll(lambda: http(fx, "/api/deck")[1]["deck"]["slides"][1]["title"] == outside, what="the server to read the outside edit")
         page.keyboard.press("ControlOrMeta+a")
         page.keyboard.type(NEW_TITLE)
-        page.keyboard.press("Enter")
+        page.keyboard.press("Escape")                              # done, the text kept (Enter is a new line)
         toast = page.locator("#toasts .toast.error")
         expect(toast).to_have_count(1)
         expect(toast).to_contain_text("Not saved")
@@ -841,7 +841,7 @@ def test_add_takeaway_from_the_slide_menu(page, fx):
     page.wait_for_selector('#stage .el.editing[data-el="takeaway"]')          # opened for typing, like + text
     page.keyboard.press("ControlOrMeta+a")
     page.keyboard.type("Evidence is weighed, not counted")
-    page.keyboard.press("Enter")
+    page.keyboard.press("Escape")
     poll(lambda: fx.slide("fig").get("takeaway") == "Evidence is weighed, not counted", what="the typed takeaway on disk")
     expect(button).to_be_disabled()
 
@@ -985,6 +985,155 @@ def test_a_drag_across_the_stage_selects_several_and_they_move_and_go_together(p
     _record(fx, slide="many", selection=None, selections=["b", "go", "bar"])
 
 
+def test_enter_starts_a_new_line_in_a_text_box(page, fx):
+    """Enter in a text box is a new line, and the edit goes on; Esc, Cmd/Ctrl-Enter or a click outside ends it and
+    keeps the text (Esc used to throw it away, and Enter used to end the edit). Ctrl-Z, or Cmd-Z, backs the whole edit
+    out while it is going on, and undoes it right after it ended (the user: "cancel: use ctrl-z")."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    settle(page, fx)
+    start_editing(page, "title")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.keyboard.type("in two lines")
+    expect(page.locator('#stage .el.editing[data-el="title"]')).to_have_count(1)      # still editing
+    assert fx.slide("fig")["title"] == TITLE
+    page.keyboard.press("Escape")
+    poll(lambda: fx.slide("fig")["title"] == TITLE + "\nin two lines", what="the title with its line break on disk")
+    assert f'title: "{TITLE}\\nin two lines"' in fx.yaml.read_text(encoding="utf-8")
+    expect(page.locator('#stage .el.editing')).to_have_count(0)
+    expect(el(page, "title").locator(".txt")).to_have_text(TITLE + "\nin two lines")
+    lines = page.evaluate("""() => { const t = document.querySelector('#stage .el[data-el="title"] .txt');
+        return Math.round(t.offsetHeight / parseFloat(getComputedStyle(t).lineHeight)); }""")
+    assert lines >= 2, lines                                                        # drawn as a line break
+    before = fx.yaml.read_text(encoding="utf-8")
+    start_editing(page, "title")                                                    # opened and closed: nothing written
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(400)
+    assert fx.yaml.read_text(encoding="utf-8") == before
+    for key in ("Control+z", "Meta+z"):                                             # Ctrl-Z on the Mac too, and Cmd-Z
+        start_editing(page, "title")
+        page.keyboard.press("End")
+        page.keyboard.press("Enter")
+        page.keyboard.type("not this")
+        page.keyboard.press(key)                                                    # the whole edit, not the last word
+        expect(page.locator('#stage .el.editing')).to_have_count(0)
+        expect(el(page, "title").locator(".txt")).to_have_text(TITLE + "\nin two lines")
+        page.wait_for_timeout(300)
+        assert fx.yaml.read_text(encoding="utf-8") == before, key
+    start_editing(page, "title")                                                    # Esc, then Ctrl-Z at once: undone
+    page.keyboard.press("End")
+    page.keyboard.type(" again")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(500)
+    assert fx.slide("fig")["title"] == TITLE + "\nin two lines"                     # that edit, not the one before
+    page.wait_for_function("performance.now() - window.__lastRender > 250")
+    start_editing(page, "bias")                                                     # a text box of the slide's own
+    page.keyboard.press("End")
+    page.keyboard.press("Shift+Enter")                                              # Shift-Enter is a new line too
+    page.keyboard.type("and others")
+    page.keyboard.press("Enter")
+    page.keyboard.type("too")
+    page.keyboard.press("ControlOrMeta+Enter")
+    poll(lambda: fx.slide("fig")["extras"][0]["text"] == f"{EXTRA_TEXT}\nand others\ntoo", what="the box's three lines")
+    start_editing(page, "cite")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.keyboard.type("and 2017")
+    page.mouse.click(5, 5)                                                          # a click outside: done, kept
+    poll(lambda: fx.slide("fig")["cite"] == "Gadagkar et al., 2016\nand 2017", what="the cite with its line break")
+
+
+def test_enter_in_a_bullet_starts_a_new_bullet(page, fx):
+    """Enter in a bullet edited alone makes a new bullet below it with the caret in it, and its text is typed at once
+    (the user: "enter should create new bullet and edit text"): no outline around the box, the line being typed tinted,
+    and when done that bullet is the selection, so a click on a bullet edits that bullet as before. The bullets are
+    written once (set_body), Ctrl-Z backs them all out; in the middle of a bullet Enter splits it. Shift-Enter is a
+    line break inside the bullet, and opening and closing the box's editor keeps it."""
+    open_editor(page, fx)
+    goto_slide(page, "summary")
+    settle(page, fx)
+    before = fx.yaml.read_text(encoding="utf-8")
+    start_editing(page, "body.1")                                                   # Ctrl-Z: all of it backed out
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.keyboard.type("Not this one")
+    page.keyboard.press("Control+z")
+    expect(page.locator("#stage .el-group.body-edit")).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert fx.yaml.read_text(encoding="utf-8") == before
+    expect(page.locator('#stage .el-group[data-el="body"] .el-text')).to_have_text(["First point", "Second point", "Third point"])
+    expect(page.locator("#sel-id")).to_have_text("body.1")
+    start_editing(page, "body.1")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#stage .el-group.body-edit.lines")
+    assert page.evaluate("getComputedStyle(document.querySelector('#stage .el-group.body-edit')).outlineStyle") == "none"
+    page.keyboard.type("Between")
+    expect(page.locator("#stage .bline")).to_have_count(4)
+    expect(page.locator("#stage .bline.cur")).to_have_text("Between")              # the line being typed, tinted
+    page.keyboard.press("Escape")
+    poll(lambda: fx.slide("summary")["body"] == ["First point", "Second point", "Between", "Third point"], what="the new bullet")
+    expect(page.locator("#stage .el-group.body-edit")).to_have_count(0)
+    expect(page.locator("#sel-id")).to_have_text("body.2")                         # the new bullet, not the box
+    page.wait_for_function("performance.now() - window.__lastRender > 250")
+    el(page, "body.0").click()                                                      # a click on a bullet: selects it
+    expect(page.locator("#sel-id")).to_have_text("body.0")
+    expect(page.locator("#stage .el.editing")).to_have_count(0)
+    el(page, "body.0").click()                                                      # again: edits that bullet, alone
+    page.wait_for_selector('#stage .el.editing[data-el="body.0"]')
+    expect(page.locator("#stage .el-group.body-edit")).to_have_count(0)
+    page.keyboard.press("Home")                                                     # Enter in the middle: two bullets
+    for _ in range(len("First")):
+        page.keyboard.press("ArrowRight")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("#stage .el-group.body-edit.lines")
+    page.keyboard.press("End")                                                      # the caret was at the start of " point"
+    page.keyboard.press("Enter")                                                    # and Enter goes on making bullets
+    page.keyboard.type("Inserted")
+    page.keyboard.press("ControlOrMeta+Enter")
+    poll(lambda: fx.slide("summary")["body"] == ["First", "point", "Inserted", "Second point", "Between", "Third point"],
+         what="the bullet split at the caret")
+    expect(page.locator("#sel-id")).to_have_text("body.2")
+    start_editing(page, "body.5")                                                   # Shift-Enter: a line break in it
+    page.keyboard.press("End")
+    page.keyboard.press("Shift+Enter")
+    page.keyboard.type("and a fourth")
+    expect(page.locator("#stage .el-group.body-edit")).to_have_count(0)
+    page.keyboard.press("Enter")                                                    # then Enter: the break goes along
+    page.wait_for_selector("#stage .el-group.body-edit")
+    page.keyboard.type("Last")
+    page.keyboard.press("Escape")
+    poll(lambda: fx.slide("summary")["body"][5:] == ["Third point\nand a fourth", "Last"], what="a bullet with a line break")
+    expect(page.locator("#sel-id")).to_have_text("body.6")
+    page.keyboard.press("Escape")                                                   # nothing selected
+    page.wait_for_function("performance.now() - window.__lastRender > 250")      # the stage rebuilt after the commit
+    before = fx.yaml.read_text(encoding="utf-8")
+    box = el(page, "body").bounding_box()
+    page.mouse.click(box["x"] + 30, box["y"] + box["height"] - 12)                 # the box, below its bullets
+    expect(page.locator("#sel-id")).to_have_text("body")
+    first = el(page, "body.0").bounding_box()
+    page.mouse.click(first["x"] + 20, first["y"] + first["height"] / 2)             # its editor, then Esc: nothing changed
+    page.wait_for_selector("#stage .el-group.body-edit")
+    assert page.locator("#stage .el-group.body-edit.lines").count() == 0          # the box's own editor has its outline
+    page.keyboard.press("Escape")
+    expect(page.locator("#stage .el-group.body-edit")).to_have_count(0)
+    page.wait_for_timeout(400)
+    assert fx.yaml.read_text(encoding="utf-8") == before                           # the line break is not flattened
+    expect(page.locator("#sel-id")).to_have_text("body")                           # still selected: one click edits again
+    page.wait_for_function("performance.now() - window.__lastRender > 250")      # the stage rebuilt after the commit
+    last = el(page, "body.5").bounding_box()
+    page.mouse.click(last["x"] + 20, last["y"] + 10)
+    page.wait_for_selector("#stage .el-group.body-edit")
+    page.keyboard.press("ArrowDown")                                                # the bullet's second line, its end
+    page.keyboard.press("End")
+    page.keyboard.press("Shift+Enter")                                              # in the box's editor too
+    page.keyboard.type("and a fifth")
+    page.keyboard.press("Escape")
+    poll(lambda: fx.slide("summary")["body"][5:] == ["Third point\nand a fourth\nand a fifth", "Last"], what="a second line break, no new bullet")
+
+
 # ------------------------------------------------------------------------------------------------- weekly deck ---
 WEEKLY_YAML = """livedeck: 1
 kind: weekly
@@ -1048,7 +1197,7 @@ def test_weekly_deck_in_the_editor(wpage, wfx):
     wpage.wait_for_selector('#stage .el.editing[data-el="body.0"]')
     wpage.keyboard.press("ControlOrMeta+a")
     wpage.keyboard.type("Discussed the decoder")
-    wpage.keyboard.press("Enter")
+    wpage.keyboard.press("Escape")
     poll(lambda: wfx.slide("last-week").get("body") == ["Discussed the decoder"], what="the bullet in deck.yaml")
     wpage.wait_for_selector('#stage .el.bullet[data-el="body.0"]')
     expect(el(wpage, "hint")).to_have_count(0)
@@ -1059,7 +1208,7 @@ def test_weekly_deck_in_the_editor(wpage, wfx):
     start_editing(wpage, "subtitle")
     wpage.keyboard.press("ControlOrMeta+a")
     wpage.keyboard.type("Decoding the world")
-    wpage.keyboard.press("Enter")
+    wpage.keyboard.press("Escape")
     poll(lambda: wfx.doc()["sections"][0]["points"][0]["label"] == "Decoding the world", what="the point renamed in sections")
     wpage.locator("#add-slide").click()                              # a weekly deck grows by points of this section
     poll(lambda: [p["id"] for p in wfx.doc()["sections"][0]["points"]] == ["decoding", "new-point"], what="a new point")
@@ -1146,7 +1295,7 @@ def test_a_point_slide_subtitle_changes_that_slide_only(wpage, wfx):
     start_editing(wpage, "subtitle")
     wpage.keyboard.press("ControlOrMeta+a")
     wpage.keyboard.type("Decoding over time")
-    wpage.keyboard.press("Enter")
+    wpage.keyboard.press("ControlOrMeta+Enter")
     poll(lambda: [p["label"] for p in wfx.doc()["sections"][0]["points"]] == ["World decoding", "Decoding over time"], what="a new point")
     assert wfx.slide("neural-decoding")["point"] == "decoding" and wfx.slide("neural-decoding-b")["point"] == "decoding-over-time"
     goto_slide(wpage, "this-week")
@@ -1192,6 +1341,75 @@ def test_a_selected_text_box_edits_as_one_text(wpage, wfx):
     wpage.mouse.click(5, 5)                                             # a click outside: done
     poll(lambda: wfx.slide("neural-decoding")["body"] == ["What we did.", {"text": "What it shows: 0.30-0.31 on 09-15.", "step": 2}],
          what="the bullet removed")
+
+
+def test_enter_on_this_week_adds_a_point_and_a_line_break_survives_a_number(wpage, wfx):
+    """This week's lines are the sections' points: Enter in one is a new point after it (what + bullet adds), opened
+    for typing with its placeholder selected, and what is typed before it opens goes into it, not to the editor's
+    keys. A line break typed right after a number (kept on one line in a nowrap span) is still a line break."""
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "this-week")
+    settle(wpage, wfx)
+    start_editing(wpage, "items.neural.decoding")
+    wpage.keyboard.press("End")
+    wpage.keyboard.press("Enter")
+    wpage.keyboard.type("Next steps", delay=0)                      # at once: before the new point has opened
+    wpage.wait_for_selector('#stage .el.editing[data-el="items.neural.next-steps"], #stage .el.editing[data-el="items.neural.item"]')
+    wpage.keyboard.press("Escape")
+    poll(lambda: [p["label"] for p in wfx.doc()["sections"][0]["points"]] == ["World decoding", "Next steps"], what="the new point")
+    assert [s["id"] for s in wfx.doc()["slides"]][-1].startswith("neural-")              # with its slide
+    assert wfx.slide("neural-decoding")["body"][0] == "What we did."                     # no key went to the editor
+    labels = lambda: [p["label"] for p in wfx.doc()["sections"][0]["points"]]           # noqa: E731
+    start_editing(wpage, "items.neural.decoding")                    # Enter at a line's start: the line stays as it is
+    wpage.keyboard.press("Home")
+    wpage.keyboard.press("Enter")
+    poll(lambda: len(labels()) == 3, what="a third point")
+    wpage.wait_for_selector('#stage .el.editing[data-el^="items.neural."]')
+    wpage.keyboard.press("Enter")                                    # and Enter on its "…" at once: one more, nothing emptied
+    poll(lambda: len(labels()) == 4, what="a fourth point")
+    wpage.wait_for_selector('#stage .el.editing[data-el^="items.neural."]')
+    wpage.keyboard.press("Escape")
+    assert labels() == ["World decoding", "…", "…", "Next steps"], labels()
+    start_editing(wpage, "items.neural")                             # a section's line, split in the middle
+    wpage.keyboard.press("Home")
+    for _ in range(len("Neural")):
+        wpage.keyboard.press("ArrowRight")
+    wpage.keyboard.press("Enter")
+    poll(lambda: [p["label"] for p in wfx.doc()["sections"][0]["points"]][-1:] == ["analysis"], what="the rest as a point")
+    assert wfx.doc()["sections"][0]["title"] == "Neural"
+    wpage.wait_for_selector('#stage .el.editing[data-el^="items.neural."]')
+    wpage.keyboard.press("Escape")
+    goto_slide(wpage, "neural-decoding")
+    settle(wpage, wfx)
+    wpage.locator('#step-dots .sd[data-step="2"]').click()          # the step-2 bullet, with 0.30-0.31 in a nowrap span
+    start_editing(wpage, "body.1")
+    wpage.keyboard.press("Home")
+    for _ in range(len("What it shows: 0.30-0.31")):
+        wpage.keyboard.press("ArrowRight")
+    wpage.keyboard.press("Shift+Enter")
+    wpage.keyboard.press("Escape")
+    poll(lambda: wfx.slide("neural-decoding")["body"][1] == {"text": "What it shows: 0.30-0.31\n on 09-15.", "step": 2},
+         what="the line break after the number")
+
+
+def test_enter_on_an_overview_line_adds_a_point_with_the_rest_of_the_sentence(wpage, wfx):
+    """An Overview line is a point's sentence: Enter in the middle keeps the first half there and gives the rest to a
+    new point after it as its sentence (its label is the "…" + bullet gives one)."""
+    status, body = http(wfx, "/api/op", {"op": "add_slide", "after": "this-week", "slide": {"id": "neural-overview", "template": "overview", "section": "neural"}})
+    assert status == 200 and body["ok"], body
+    open_editor(wpage, wfx)
+    goto_slide(wpage, "neural-overview")
+    settle(wpage, wfx)
+    start_editing(wpage, "points.decoding")
+    wpage.keyboard.press("Home")
+    for _ in range(len("The population tells")):
+        wpage.keyboard.press("ArrowRight")
+    wpage.keyboard.press("Enter")
+    points = lambda: [(p["label"], p.get("text")) for p in wfx.doc()["sections"][0]["points"]]   # noqa: E731
+    poll(lambda: points() == [("World decoding", "The population tells"), ("…", "the worlds apart.")], what="the sentence split")
+    wpage.wait_for_selector('#stage .el.editing[data-el^="points."]')
+    wpage.keyboard.press("Escape")
+    expect(wpage.locator("#stage .el.bullet[data-el^='points.']")).to_have_count(2)
 
 
 def test_weekly_print_has_no_guidance(wpage, wfx):
