@@ -21,7 +21,9 @@ font too small, built for the author's own iteration rather than for an audience
    the stage counts the slide's; clicking either opens a note beside it (level, rule, message, and the finding's fix as a
    button), because a hover tooltip is slow to appear and easy to miss. The note never blocks anything.
 4. **Floor 18 pt.** The font stepper stops at 18; a smaller size in the spec is a lint error, never a shrink.
-   Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor.
+   Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor. *(2026-11-17: the floor is per deck, the
+   user's call while importing a talk with 12-16 pt text: the theme's `floor`, 18 unless it says; an import sets it to the
+   original's smallest text size; appendix and annotation floors never exceed it; lint and the stepper read the same value.)*
 5. **The server is off the hot path.** Typing is local; a commit (Enter, blur, drop) posts one op; the server applies
    it to the ruamel model, writes `deck.yaml` atomically, journals it and pushes the resolved deck over SSE (~10 ms on
    localhost). Drags move the DOM directly and post `set_box` on drop.
@@ -40,7 +42,8 @@ font too small, built for the author's own iteration rather than for an audience
 12. **Deck-level `agenda`;** agenda slides pick `focus` by id; `extends` copies a slide for variants.
 13. **Fonts** *(lead)*: Liberation Serif (Times metrics) for titles and Liberation Sans (Helvetica metrics) for the
     rest, vendored under `web/fonts/` (OFL). They reproduce the talk's look exactly, so nothing changes visibly, and
-    Chrome embeds them in the PDF. Carlito is bundled for the v0 (Calibri) theme.
+    Chrome embeds them in the PDF. Carlito is bundled for the v0 (Calibri) theme. Inter and Space Grotesk (SIL OFL, variable, from
+    github.com/google/fonts) are bundled for imported Claude Slides decks (decision 25).
 14. **Dependencies.** Runtime: Python 3.11+, ruamel.yaml, Pillow, a Chromium-family browser. Dev only *(lead)*: pytest,
     pypdf (page-size assertions), Playwright (UI tests). Nothing to build for the web page: vanilla ES modules.
 15. **Layout by computed boxes** *(lead)*: every template computes a box in pt for each of its elements; a pinned box
@@ -138,7 +141,9 @@ font too small, built for the author's own iteration rather than for an audience
     `selectivity-windows` is the other figure of that slide), and an order of precedence between kinds of names,
     which is still a guess. The editor sends a slide id and an element id, and those stay exact (`find_slide`,
     `pick_figure`).
-24. **PowerPoint files come in; tying a picture to its code stays outside livedeck** *(2026-11-17)*. The user: "we
+24. **PowerPoint files come in; tying a picture to its code stays outside livedeck** *(2026-11-17)*. (Decision 25 made
+    the faithful import the default; what follows is the template mapping, now `livedeck import --map`, and the
+    picture and figure-cache rules, which both imports share.) The user: "we
     should be able to import pptx. and link from picture to code should be done outside of livedeck with agents or
     manually, but not a function of livedeck repo." So `livedeck import FILE.pptx -o DECK` makes a normal deck from
     any app that exports a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides). It reads the file with the
@@ -175,6 +180,38 @@ font too small, built for the author's own iteration rather than for an audience
       its code;
     - a deck-level `figure_provider`: a script every imported deck would have to carry.
     Re-importing an edited .pptx into the same deck (a three-way merge) stays cut.
+25. **An imported deck looks like the original, and stays editable** *(2026-11-17)*. The user, on the import of a Claude
+    Slides talk: "the appearance of imported deck differ too much from the original ... evaluate whether we can make
+    the import look pixel identical to original in a general way, or as close to it as possible with font change ok
+    and shapes matched to as close as possible, while still keeping it generative (rather than trivially screengrab
+    which defeats the purpose)"; then "faithful replaces the current import as the default", with the old mapping
+    kept as `--map`, and "only the intention I have said matters, not prior implementation details". The measurement
+    (a 22-slide export, rasterized with the original at 1920 x 1080, mean absolute luminance difference): a blank page
+    scored 5.9 %, the mapping 5.5 %, source geometry alone 4.1 %, with typefaces 2.8 %, with shapes and colours 0.7 %.
+    Shapes (1.9 points) and typefaces (1.4) carried most of it; what is left is anti-aliasing and a systematic
+    0.75-2.5 pt baseline difference between two layout engines. Pixel identity is not reachable (two rasterizers on one
+    PDF already differ by 0.5 %), and no claim is made about which engine is closer to a browser original. So:
+    - **Every slide is `free` and keeps its elements** where, as large and in the colours and typefaces they have
+      (CONTRACT §6 lists what is read). Text is text (the browser lays it out: its wraps matched the source's in 97 of
+      106 text boxes, and the nine others are boxes taller than their text), shapes are `rect`, `path`, `line`
+      extras, pictures are figures in the cache or image extras. Nothing is a picture of a slide.
+    - **A shape with text is one element**, a `text` extra with `fill`, `stroke`, `radius`, `inset`..., so it is clicked
+      and moved as one (a text box over a card made the card unreachable).
+    - **The theme carries what the deck shares**: typefaces (`fonts`, `font_faces` for embedded ones, Liberation or Carlito
+      stand-ins otherwise: a family is never written without a face), palette tokens, the title role and band
+      (`roles.title`, `boxes.title`), the page number's box. A slide pins only what differs.
+    - **Fonts**: the .pptx embeds the typefaces it uses (an uncompressed EOT, here as 230-glyph subsets), so the
+      import reads its own typefaces. Inter and Space Grotesk, the faces Claude Slides uses, are vendored in full (SIL
+      OFL, variable, from google/fonts: `web/fonts/`), so a character typed later stays in the same face and the import
+      writes no subset for them; any other embedded face is written under `fonts/` and a character outside its subset
+      falls back to the next face of the stack.
+    - **Rules that stood in the way**: "the browser is the only text-layout engine" stays (it is why text stays
+      text and wraps like the original); template bands no longer decide an imported deck's geometry (the theme's
+      `boxes` and each element's box do); a text's measured height is its line boxes, not its scroll height (a
+      title at 1.05 leading read 4 pt too tall and flagged a false overflow); the 18 pt floor is now per deck (theme `floor`, set by the import to the
+      original's smallest text size; the stepper and `min_pt` read it) and a three-line title is a lint warning, not an error.
+    - Not done: table styles applied by id, charts and SmartArt (kept as dropped), bullets and run styles inside a line
+      beyond the first run, preset shapes beyond those listed, elbow and curved connectors, text rotation, `normAutofit`.
 
 ## Spec: `deck.yaml`
 
@@ -283,7 +320,10 @@ Margins 48, content width 864. Bands: title 20-108; content 116-428 (116-500 wit
 bar `#5a5a5a`, bar_ink `#fff`. The takeaway's text is `bar_ink` (white on the bar) unless its role (`roles.takeaway.color`),
 the slide's `styles` or the element's `style` sets a `color`; every other role defaults to `ink`, and an element
 that only borrows the takeaway's look by token name (`style: takeaway`) keeps `ink`. Fonts: serif Liberation Serif,
-sans Liberation Sans.
+sans Liberation Sans. Keys that decks made by `import` use (any deck may): `fonts: {serif, sans}` (a family name), `font_faces`
+(`{family, src, weight, style}`: typefaces the deck carries under its folder), `colors` (any name an element's `fill`,
+`stroke` or `color` may use), `margin`, `floor` (smallest audience text, pt: 18 unless set), `roles.<name>` (size, leading, family, weight, italic, align, color),
+`boxes: {title: [x, y, w, h], number: [...]}` (replaces the title band and the number box), `page_numbers`.
 
 ## Lint (badges, never blockers; `livedeck lint` exits 1 on errors)
 
@@ -291,8 +331,8 @@ sans Liberation Sans.
 | --- | --- | --- |
 | words | > 30 warn, > 50 error on the audience layer | demote, spill |
 | overflow | measured text taller than its box | demote, spill, split steps |
-| min_pt | any audience text under 18 (appendix 14) | reset style |
-| title_lines | 3 lines error; > 14 words warn | shorten |
+| min_pt | any audience text under the deck's floor (theme `floor`: 18 unless it says; appendix 14) | reset style |
+| title_lines | 3 lines warn; > 14 words warn | shorten |
 | label_not_claim | title under 4 words and no takeaway | add a takeaway |
 | figure_text | printed text under 14 pt | crop, split, min_font |
 | figure_area | figures cover under 50% of the content band | reset boxes |

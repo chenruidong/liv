@@ -49,15 +49,20 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
 
 - **The browser is the only text-layout engine.** CSS in `render.js` and `stage.css` wraps text; `measureSlide`
   measures it and posts `.livedeck/layout.json`. `layout.py` only computes each element's box in pt (the `box` in the
-  resolved deck, from `theme.py` bands), which `render.js` draws as it is, plus `settle()` for the one measured case
-  (agenda asides centred on the focused item). If you change template geometry, change `layout.py` and check that
+  resolved deck, from `theme.py` bands, or from the deck's `theme.boxes` where it pins one, as an imported deck does), which
+  `render.js` draws as it is, plus `settle()` for the one measured case (agenda asides centred on the focused item). A
+  text's measured height is its line boxes (`offsetHeight`), never `scrollHeight` (a glyph box under a tight line height
+  would read as overflow). An imported deck (`livedeck import`, DESIGN 25) keeps every slide `free` with the file's own boxes:
+  template geometry decides nothing there. If you change template geometry, change `layout.py` and check that
   `render.js`, `stage.css`, the editor's snap/reset-box code and `lint.py` (figure area, figure text) agree. The weekly
   geometry (`theme.WEEKLY["weekly"]`, `layout.weekly_*`) is measured from the template PDF: re-check a change by
   overlaying `livedeck shot --scale 1.5` on the template page rasterized at 1920 px (`sips -s format png -Z 1920`). Never
   add text wrapping or fitting in Python, and never a second renderer.
 - **Nothing shrinks to fit.** No auto-fit, no scaling text down, no "(cont.)" pages. Overflow is a red outline and a
-  lint finding with fixes (fewer words, demote, spill to appendix, split steps). The floor is 18 pt (appendix 14;
-  cite and number exempt), set by `theme.py`, enforced by the editor stepper (`floorFor`) and the `min_pt` rule.
+  lint finding with fixes (fewer words, demote, spill to appendix, split steps). The floor is a deck's
+  own: its theme's `floor` (`theme.py`: 18 unless the theme says; appendix 14 and annotations 14, never above `floor`; cite and
+  number exempt), read by the editor stepper (`floorFor`) and the `min_pt` rule alike. `livedeck import` sets it to the original's
+  smallest text size, so a deck keeps its own small text and the stepper steps 16 pt text to 14, not up to 18.
 - **The audience layer is small and the speaker layer is not.** `notes`, `source`, `recipe` are never rendered on
   the stage. Word budget 30 warn / 50 error.
 - **Lint is a badge, never a blocker.** Only `livedeck lint` turns errors into an exit code.
@@ -86,6 +91,15 @@ editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `lock` (t
 replaced, for `--undo`, and the last `diff.png`). Exports go to `<deck>/build/` (PDFs are
 gitignored; the repo keeps no golden PDFs). In server memory only: the undo and redo stacks, the revision counter, the
 SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
+
+## Imports keep the original's look
+
+`livedeck import` (the faithful import, `pptx_faithful.py`, DESIGN 25) is judged by looking: rasterize the .pptx
+(`soffice --headless --convert-to pdf`) and the import (`livedeck export`) at 1920 x 1080 with `pdftoppm -scale-to-x 1920
+-scale-to-y 1080` and compare per slide (mean absolute luminance difference, a 1/8 downscale, and a blank page as the
+baseline); a change to the reader or the builder that makes a slide worse is a regression even when every test passes.
+`--map` is the template mapping and must stay as it was. A typeface is never written without an embedded or a vendored
+face (`font_faces`, `web/fonts/`).
 
 ## Conventions
 

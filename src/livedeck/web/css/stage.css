@@ -12,6 +12,13 @@
 @font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
 @font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
 
+/* Inter and Space Grotesk (SIL OFL, google/fonts): the faces Claude Slides decks use; variable fonts, so any weight.
+   Inter's optical-size axis stays at its text value (14), where the typeface embedded in the .pptx files is drawn. */
+@font-face { font-family: "Inter"; src: url("/web/fonts/Inter-Variable.ttf"); font-weight: 100 900; font-style: normal; font-display: block; }
+@font-face { font-family: "Inter"; src: url("/web/fonts/Inter-Italic-Variable.ttf"); font-weight: 100 900; font-style: italic; font-display: block; }
+@font-face { font-family: "Space Grotesk"; src: url("/web/fonts/SpaceGrotesk-Variable.ttf"); font-weight: 300 700; font-style: normal; font-display: block; }
+.slide { font-optical-sizing: none; }
+
 .stage { position: relative; width: 960pt; height: 540pt; transform-origin: 0 0; background: var(--paper, #fff); overflow: hidden; }
 .slide { position: absolute; left: 0; top: 0; width: 960pt; height: 540pt; overflow: hidden; background: var(--paper, #fff); color: var(--ink, #111); }
 .slide * { box-sizing: border-box; }
@@ -32,8 +39,14 @@
 .el-image .clip img { position: absolute; display: block; max-width: none; }
 .el-image img.contain { width: 100%; height: 100%; object-fit: contain; display: block; }
 .el-rect { border-style: solid; }
+.el.shaped { overflow: visible; }
+.el.shaped > .shape-bg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.el.shaped > .txt { position: relative; }
+.txt .para { display: block; }
+.txt .para[data-bu]::before { content: attr(data-bu); display: inline-block; width: var(--bw, 0); text-indent: 0; }
 svg.el { overflow: visible; display: block; pointer-events: none; }
 svg.el line { pointer-events: stroke; }
+svg.el-path path { pointer-events: all; }
 .el.dim .txt { color: var(--muted, #8a8a8a); }
 .el .txt .nb { white-space: nowrap; }
 /* weekly bullets: a dot in the indent, measured on the template (render.js sets the sizes), in the text's colour */

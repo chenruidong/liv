@@ -28,7 +28,7 @@ from . import layout, theme as theme_mod, yamlio
 #: subtitle from it.
 WEEKLY_TEMPLATES = ("last-week", "this-week", "overview", "point", "summary")
 TEMPLATES = ("title", "figure", "agenda", "text", "appendix", "free") + WEEKLY_TEMPLATES
-EXTRA_TYPES = ("text", "image", "rect", "line", "arrow")
+EXTRA_TYPES = ("text", "image", "rect", "line", "arrow", "path")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp")
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 WEEKLY_TITLES = {"last-week": "Last week", "this-week": "This week"}
@@ -243,6 +243,8 @@ class Deck:
                 et = extra.get("type", "text")
                 if et not in EXTRA_TYPES:
                     out.append(Finding("error", f"extra {eid}: unknown type {et!r}", sid, _line(extra)))
+                if et == "path" and not extra.get("d"):
+                    out.append(Finding("error", f"extra {eid}: a path needs `d` (SVG path data) and `view: [w, h]`", sid, _line(extra)))
                 if et in ("line", "arrow"):
                     if not (_is_point(extra.get("from")) and _is_point(extra.get("to"))):
                         out.append(Finding("error", f"extra {eid}: a {et} needs `from` and `to` [x, y]", sid, _line(extra)))
@@ -436,20 +438,33 @@ class Deck:
             eid = str(extra.get("id") or f"extra{k + 1}")
             et = extra.get("type", "text")
             common = dict(step=int(extra.get("step") or 1), until=extra.get("until"), path=["extras", k], extra=True)
+            look = _shape_fields(colors, extra)
             if et == "text":
                 # `style: annotation` (or `role: annotation`): a callout beside a figure, with its own floor (lint)
                 role = "annotation" if "annotation" in (extra.get("style"), extra.get("role")) else "extra"
-                add(eid, role, text=_text(extra.get("text")), box=_boxf(extra.get("box")), own_style=extra.get("style"), **common)
+                more = dict(look)
+                if extra.get("lines"):
+                    more["lines"] = extra["lines"]
+                add(eid, role, text=_text(extra.get("text")), box=_boxf(extra.get("box")), own_style=extra.get("style"),
+                    **more, **common)
             elif et == "image":
                 src = str(extra.get("src", ""))
                 add(eid, "extra_image", kind="image", box=_boxf(extra.get("box")), src=src, natural=_image_size(self.dir / src),
-                    crop=extra.get("crop"), **common)
+                    crop=extra.get("crop"), **{k: v for k, v in look.items() if k in ("rotate", "shadow", "radius")}, **common)
             elif et == "rect":
-                add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), fill=_color(colors, extra.get("fill")),
-                    stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 2), own_style=extra.get("style"), **common)
+                look.pop("width", None)
+                add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), width=extra.get("width", 2), own_style=extra.get("style"),
+                    **look, **common)
+            elif et == "path":
+                look.pop("width", None)
+                add(eid, "path", kind="path", box=_boxf(extra.get("box")), width=extra.get("width", 0), **look, **common)
             else:
                 add(eid, et, kind=et, box=None, start=[float(v) for v in extra["from"]], end=[float(v) for v in extra["to"]],
-                    stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3), **common)
+                    stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3),
+                    **{k: v for k, v in look.items() if k in ("dash", "shadow")}, **common)
+        if any(isinstance(x, dict) and x.get("z") for x in s.get("extras") or []):
+            zs = {str(x.get("id")): int(x.get("z") or 0) for x in s.get("extras") or [] if isinstance(x, dict)}
+            elements.sort(key=lambda e: zs.get(e["id"], 0) if e.get("extra") else 0)      # stable: z -1 under the figures
         if th.get("page_numbers") and number is not None and template != "title":
             add("number", "number", text=str(number), box=layout.number_box(th), path=None, computed=True)
         for el in elements:
@@ -459,6 +474,7 @@ class Deck:
         return {
             "id": str(s.get("id") or f"slide{index + 1}"), "index": index, "number": number, "template": template,
             "hidden": bool(s.get("hidden")), "section": s.get("section"), "point": s.get("point"), "focus": s.get("focus"),
+            "background": _background(self.dir, colors, s.get("background")),
             "title": title_el["text"] if title_el is not None and template in WEEKLY_TEMPLATES else title,
             "notes": _text(s.get("notes")), "steps": max(steps_seen),
             "sources": [{"id": str(f.get("id") or "figure"), "source": f.get("source"), "recipe": f.get("recipe")} for f in _figures(s)],
@@ -622,6 +638,41 @@ def weekly_text_path(sections: list[dict], slide: dict, template, eid: str) -> l
 
 def _weekly_box(theme: dict, eid: str, two_column: bool) -> list:
     return layout.weekly_title_box(theme, two_column) if eid == "title" else layout.weekly_subtitle_box(theme, two_column)
+
+
+SHAPE_KEYS = ("fill", "stroke", "radius", "dash", "d", "view", "inset", "rotate", "shadow")
+"""What an extra may carry besides its kind: a fill (a colour, or a CSS gradient), an outline (``stroke``, ``width``,
+``dash``), corners (``radius``: pt, or four of them), a path (``d`` in a ``view`` of [w, h]), the text's ``inset``
+[l, t, r, b] inside the box, a ``rotate`` in degrees and a ``shadow`` [dx, dy, blur, colour]."""
+
+
+def _shape_fields(colors: dict, extra: dict) -> dict:
+    """The decoration keys an extra sets, as element fields (``fill`` and ``stroke`` resolved through the theme's colours)."""
+    out = {}
+    for key in SHAPE_KEYS:
+        value = extra.get(key)
+        if value is None:
+            continue
+        out[key] = _color(colors, value) if key in ("fill", "stroke") else value
+    if extra.get("width") is not None:
+        out["width"] = extra["width"]
+    return out
+
+
+def _background(deck_dir: Path, colors: dict, value) -> dict | None:
+    """A slide's ``background``: a colour or CSS gradient, or ``{color, image, fit}`` (an image file of the deck, drawn
+    ``cover`` unless ``fit: contain``); None when the slide has none (the theme's paper shows)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return {"color": _color(colors, value)}
+    out = {}
+    if value.get("color") is not None:
+        out["color"] = _color(colors, value["color"])
+    if value.get("image"):
+        out["image"] = str(value["image"])
+        out["fit"] = "contain" if value.get("fit") == "contain" else "cover"
+    return out or None
 
 
 def _color(colors: dict, value):

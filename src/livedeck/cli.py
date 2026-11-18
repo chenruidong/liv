@@ -909,7 +909,7 @@ def cmd_import(a):
     source = Path(a.file).expanduser()
     figures_dir = Path(a.figures) if a.figures else source.resolve().parent / "figures"
     try:
-        report = importer.import_file(source, out, figures_dir if figures_dir.exists() else None)
+        report = importer.import_file(source, out, figures_dir if figures_dir.exists() else None, mapping=a.map)
     except DeckError as error:
         raise SystemExit(f"livedeck import: {error}") from None
     from . import guide
@@ -931,10 +931,23 @@ def _print_pptx_report(r: dict, deck: Deck, out: Path) -> None:
     counts = r["counts"]
     page = "x".join(f"{v:g}" for v in r["page"])
     by = ", ".join(f"{counts[t]} {t}" for t in TEMPLATE_ORDER if counts.get(t))
+    faithful = r.get("faithful")
     hidden = f", {r['hidden']} hidden" if r["hidden"] else ""
     print(f"wrote {path_rel(path=r['path'])} from {r.get('generator') or 'a .pptx'} ({page} pt page, scaled {r['scale']:g}): "
           f"{r['slides']} slides ({by}){hidden}")
     figs = r["figures"]
+    if faithful:
+        shapes = sum(1 for s in deck.plain().get("slides") or [] for e in (s.get("extras") or []) if e.get("type") in ("rect", "path", "line", "arrow"))
+        texts = sum(1 for s in deck.plain().get("slides") or [] for e in (s.get("extras") or []) if e.get("type") == "text")
+        print(f"  kept       every slide as it is: {texts} texts, {shapes} shapes, theme.yaml (typefaces, palette, title band)")
+        if r.get("fonts"):
+            print(f"  fonts      embedded in the .pptx and written to fonts/: {', '.join(r['fonts'])}")
+        if r.get("substituted"):
+            print("  fonts      not embedded, drawn in a vendored face: " + ", ".join(f"{a} as {b}" for a, b in r["substituted"].items()))
+        if r.get("preset_as_rect"):
+            print(f"  not kept   shapes of these presets are drawn as rectangles: {', '.join(r['preset_as_rect'])}")
+        if counts.get("mixed"):
+            print(f"  not kept   {counts['mixed']} paragraphs mix typefaces, colours or weights inside a line: set in the first run's")
     print(f"  figures    {len(figs)} pictures as figures in the figure cache (figures/<id>/), none linked to code"
           + (f": {', '.join(f['id'] for f in figs[:6])}{' ...' if len(figs) > 6 else ''}" if figs else ""))
     n = lambda k, one, many: f"{k} {one if k == 1 else many}"                   # noqa: E731
@@ -1082,6 +1095,9 @@ def main(argv=None) -> None:
     s.add_argument("file", help="the .pptx (also .pptm, .ppsx) or the v0 slides.py")
     s.add_argument("-o", "--out", required=True, help="the new deck folder")
     s.add_argument("--figures", help="slides.py only: the folder its figures are in (default: figures/ beside it)")
+    s.add_argument("--map", action="store_true",
+                   help=".pptx only: map the slides onto livedeck's templates (title, figure, text, free) instead of keeping "
+                        "each slide as it is (the default: boxes, typefaces, colours, shapes, backgrounds)")
     add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
                             "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")

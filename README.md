@@ -16,8 +16,9 @@ The first version of the neural-analysis deck (v0) got three pieces of feedback:
 it was built for the author's own iteration rather than for an audience. The tool makes those hard to repeat:
 
 - **One message per slide.** The title is a full-sentence claim; a figure slide has a takeaway ("So what...").
-- **18 pt floor.** The font stepper stops at 18 pt (14 pt on appendix slides). A smaller size in `deck.yaml` is a lint
-  error. Only the citation (16 pt) and the page number (12 pt) are exempt.
+- **A floor under the text.** The font stepper stops at the deck's floor: 18 pt (14 pt on appendix slides) unless the deck's
+  `theme.yaml` sets `floor`, which `livedeck import` does when the original has smaller text. A smaller size in `deck.yaml`
+  is a lint error. Only the citation (16 pt) and the page number (12 pt) are exempt.
 - **Word budget.** The audience layer (everything projected) warns above 30 words and errors above 50.
 - **Speaker layer.** `notes`, `source` and `recipe` are never projected. They sit beside the slide in the editor and
   go into the handout. Demote text to the notes with `N`, promote it to the takeaway with `T`.
@@ -64,15 +65,20 @@ Every app exports a `.pptx`:
 - **Keynote:** File > Export To > PowerPoint (untested: no Keynote file was at hand).
 - **Claude Slides:** its `.pptx` download.
 
-The import executes nothing in the file and follows no link out of it. Each slide gets a template: a cover (a title,
-a line of text and at most a small picture, or a centred title with a subtitle) the title slide; a title, one to three pictures side by side and at most a caption
-the figure slide (the caption becomes the takeaway, a `Source:` line the cite); a title and one block of bullets the
-text slide; anything else a free slide with every element where it was (a title of a statement keeps its place and
-size, icons and tiles are small images, not figures, and text keeps its line spacing). Speaker notes stay notes, word for word,
-hidden slides stay hidden and sections become the agenda. Text is never shrunk and never moved off the slide, so too
-many words or too small a type shows up as lint findings to fix. Tables come in as one text per cell. Shapes without
-text, charts, SmartArt, animations and the space between paragraphs do not come in, and sub-bullets keep their `level` without
-being indented. The import prints what it kept and what it left out.
+The import executes nothing in the file and follows no link out of it. Every slide stays as it is: text where it was, in its
+typeface, size, colour and line spacing (bullets and indents too), shapes (rectangles, rounded boxes, ellipses, arrows,
+triangles, custom shapes, lines with arrow heads, gradients, shadows, rotation) as editable shapes, backgrounds, and what the
+layout and master draw on every slide. A shape with text is one element you click and move. Typefaces the file embeds
+(Claude Slides embeds Inter and Space Grotesk) are written to `fonts/` and used; any other typeface is drawn in a vendored
+look-alike (Calibri as Carlito, Arial as Liberation Sans, ...), and the import names it. The deck's `theme.yaml` holds the
+typefaces, the palette, the title's look and place and the page number, so a slide pins only what differs. Speaker notes
+stay notes, word for word, hidden slides stay hidden and sections become the agenda. Text is never shrunk and never moved
+off the slide, so too many words or too small a type shows up as lint findings. Tables come in as one text per cell (a
+table style chosen by name is not applied). Charts, SmartArt, animations and a style that changes inside one line do not
+come in. The import prints what it kept and what it left out. On a 22-slide Claude Slides talk the result differs from the
+original render by 0.7 % of the page's luminance (the earlier template mapping: 5.5 %, a blank page: 5.9 %).
+`livedeck import talk.pptx -o mydeck --map` maps the slides onto livedeck's templates instead (a cover becomes the title
+slide, a title with one to three pictures the figure slide, a title with bullets the text slide, the rest free slides).
 
 Every picture is a plain image in the figure cache, `figures/<id>/` (see Weekly decks), and the deck works without
 anything else: editor, lint, export. **Linking a picture to the code that draws it is not a livedeck function:**
@@ -104,7 +110,7 @@ the editor on 8781 logs which kind of request came from which device (never what
   handles resize, snap guides appear against other elements. Red outline means overflow. The strip below has the build
   steps; what other steps show stays on the stage, faint (figures tagged with their step), so nothing seems missing
   at step 1. The projector and the PDF show only the step.
-- **Inspector (right, top):** position, size, font size (floor 18), alignment, bold and italic, step and until, the
+- **Inspector (right, top):** position, size, font size (the deck's floor, 18 unless its theme says), alignment, bold and italic, step and until, the
   figure's source, and "To notes" / "To takeaway".
 - **Slide menu (above the stage):** `+ text`, `+ takeaway`, `+ arrow`, `+ figure`, duplicate, hide, delete. The takeaway
   is optional, so a slide shows no empty bar for it: `+ takeaway` adds one (figure and free slides) and opens it for typing.
@@ -125,7 +131,7 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Double-click text, or click it again when selected | edit; Enter commits, Shift-Enter new line, Esc cancels |
 | Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc or a click outside: done (one undo) |
 | Arrows / Shift | nudge 1 pt / 10 pt; Cmd-arrows resize |
-| `[` `]` | font size -2 / +2 (floor 18) |
+| `[` `]` | font size -2 / +2 (the deck's floor, 18 unless its theme says) |
 | `0` | reset the box to the template |
 | `1`-`9` | show the element from this step |
 | `N` `T` `A` | demote to notes; promote to takeaway; spill slide notes to an appendix |

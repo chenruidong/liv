@@ -17,7 +17,16 @@ def content_band(theme: dict, has_title: bool, has_takeaway: bool) -> tuple[floa
     return top, bottom
 
 
+def themed(theme: dict, name: str) -> Box | None:
+    """A box the theme pins (``boxes: {title: [x, y, w, h], number: [...]}``): an imported deck's own title band and page
+    number, in place of the bands and margin."""
+    box = (theme.get("boxes") or {}).get(name)
+    return [float(v) for v in box] if box else None
+
+
 def title_box(theme: dict) -> Box:
+    if themed(theme, "title"):
+        return themed(theme, "title")
     b, m = theme["bands"], theme["margin"]
     return [m, b["title_top"], W - 2 * m, b["title_bottom"] - b["title_top"]]
 
@@ -33,6 +42,8 @@ def cite_box(theme: dict) -> Box:
 
 
 def number_box(theme: dict) -> Box:
+    if themed(theme, "number"):
+        return themed(theme, "number")
     return [0, theme["bands"]["number_top"], W, 18]
 
 

@@ -32,7 +32,7 @@ DEFAULTS: dict = {
         "appendix_title": {"size": 28, "leading": 1.2, "family": "serif", "weight": "bold", "align": "left"},
         "appendix":  {"size": 18, "leading": 1.33, "family": "sans", "weight": "normal", "align": "left"},
     },
-    "floor": 18,                 # smallest audience text; the GUI stepper stops here
+    "floor": 18,                 # smallest audience text; the GUI stepper stops here (a deck's theme may set its own)
     "appendix_floor": 14,
     "floor_exempt": ["cite", "number"],
     "bands": {"title_top": 20, "title_bottom": 108, "content_top": 116, "content_bottom": 428,
@@ -117,6 +117,11 @@ def load_theme(deck_dir: Path, spec, kind: str | None = None) -> dict:
         override = yamlio.plain(spec)
     theme = merge(merge(DEFAULTS, WEEKLY) if kind == "weekly" else DEFAULTS, override)
     theme["page"] = list(PAGE)
+    # a deck's own `floor` (smallest audience text; 18 unless the theme says: an imported deck sets its original's smallest
+    # size) also lowers the appendix and annotation floors that would sit above it
+    for key in ("appendix_floor", "annotation_floor"):
+        if isinstance(theme.get(key), (int, float)) and isinstance(theme.get("floor"), (int, float)):
+            theme[key] = min(theme[key], theme["floor"])
     return theme
 
 

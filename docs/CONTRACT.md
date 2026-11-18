@@ -33,8 +33,26 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
    ]} ] }
 ```
 
-- `kind` is `text | image | group | rect | line | arrow`. `box` is `[x, y, w, h]` in pt (page 960 x 540), `null` for
+- `kind` is `text | image | group | rect | path | line | arrow`. `box` is `[x, y, w, h]` in pt (page 960 x 540), `null` for
   a line/arrow (use `start`/`end`) and for a body line (flows inside its `parent` group).
+- **Extras carry a look** (optional keys of an extra, copied to its element; `fill` and `stroke` may name a theme colour,
+  `fill` may be a CSS gradient): `fill`, `stroke` + `width` (pt) + `dash` (`dashed | dotted`), `radius` (pt, or four:
+  top-left, top-right, bottom-right, bottom-left), `rotate` (degrees, about the box's centre), `shadow` `[dx, dy, blur,
+  colour]` (pt), `z` (`-1`: drawn under the figures, which otherwise come before every extra). A `text` extra with a
+  `fill`, `stroke` or `d` is a shape with text: **one element** (selected, moved and resized as one), its text
+  `inset` `[l, t, r, b]` pt inside the box (measured from the box's edge, the outline included). A `rect` is such a
+  shape without text; a `path` has `d` (SVG path data) in a `view` `[w, h]` that the box scales (`preserveAspectRatio`
+  none), `line`/`arrow` take `dash` and `shadow` too. A `text` extra may carry `lines`, one mapping per line of its text
+  (`bullet`, `margin`, `indent` (negative: hanging), `before`, `after` (pt), and `size`, `weight`, `italic`, `color`,
+  `family`, `leading`, `align` where the line differs from the text's `style`); a line that is missing has none of them.
+  The text stays one string with `\n` between lines: what an editor reads back is the deck's own text. A text `style`
+  may also carry `valign` (`middle | bottom`), `nowrap` and `tracking`.
+- A slide's `background` (resolved: `{color, image, fit}` or null) is a colour or CSS gradient, or `{color?, image,
+  fit: cover|contain}` with an image file of the deck; render.js paints it on the slide, under everything.
+- `theme.boxes` pins `title` and `number` to a box in pt (an imported deck's own title band and page number; the
+  theme's bands and margin otherwise), `theme.font_faces` lists `{family, src, weight, style}` of typefaces the deck
+  carries (`src` relative to the deck folder): the server writes them as `@font-face` into every page (§3); Inter and Space Grotesk
+  need none (vendored in `web/fonts/`, declared in `stage.css`). `theme.floor` is the deck's smallest audience text size.
 - `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72). `version` (figures)
   changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
   redrawn figure is never shown from the browser's cache.
@@ -158,7 +176,9 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
   `kept: true` and changes nothing. A page that opens shows the record's slide, step and selection (when the element
   is still there). `GET /api/state` → `{state, open, pages, rev, dir}`: `open` is whether the page that made the
   record is open now, `pages` how many editor pages are.
-- `GET /files/<rel>` files under the deck folder (figures); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
+- `GET /files/<rel>` files under the deck folder (figures, `fonts/`); `GET /web/<rel>` the web folder; fonts at `/web/fonts/`.
+  Every page (`/`, `/present`, `/print`, `/snapshot`, `/handout`) carries one `<style>` with an `@font-face` per entry of the
+  deck's `theme.font_faces` (a typeface imported from a .pptx), pointing at `/files/<src>`.
 - `GET /favicon.ico` → 204 with no body: there is no icon, and a browser's request for it (headless Chrome in
   `lint --measure`, `export` and `shot` too) is not a 404 line on stderr. Another path under that name is 404.
 - `GET /api/health` → `{ok, rev, dir}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
@@ -201,14 +221,18 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
    "title": {"box": [48, 20, 864, 88], "content_h": 84.2, "lines": 2, "overflow": false, "font_pt": 36},
    "monkey": {"box": [...], "drawn": [x, y, w, h]} }}}}
 ```
-`content_h` is the text's scrollHeight in pt, `lines` = round(content_h / (size x leading)), `overflow` = content taller
+`content_h` is the text's own height in pt (its line boxes, plus the `inset` of a shape with text; a glyph box that sticks
+out below a tight line height does not count), `lines` = round(content_h / (size x leading)), `overflow` = content taller
 than the box; `drawn` is the image rectangle after `object-fit: contain`.
 
 ## 5. Lint (`lint.py`)
 
 `lint(resolved_deck, measured=None) -> list[dict]`, each `{"slide": id, "el": id|null, "rule": name, "level":
 "error"|"warning"|"info", "value": any, "message": str, "fix": {"op": ..., ...}|null}`. Rules and thresholds:
-docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck.
+docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck. `min_pt` compares audience
+text with the deck's `theme.floor` (18 unless the theme sets it; `appendix_floor` 14 and `annotation_floor`, neither above
+`floor`; `floor_exempt` roles aside), the value the editor's stepper (`floorFor`) stops at. `title_lines` is a warning at
+three measured lines and above `title_words_warn` words.
 A weekly deck (`kind: weekly`) runs `lint.WEEKLY_RULES` instead: overflow, min_pt (annotations: `annotation_floor`),
 title_lines, figure_text (a figure redrawn for its slot prints at its `cache.min_font`), too_many (2 figures),
 missing_source (a cached figure has one), stale_figure (the cached original changed), bullet_words, one_new_thing,
@@ -254,8 +278,9 @@ starts with a reference naming only it: `slide/element` for a figure, `pN` for a
 `figures/<id>` for a cache folder. `figs.find_slide` and `figs.pick_figure` are for a caller that holds a slide id
 and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): there the slide id is the slide.
 
-**`import FILE -o DIR`** (`importer.import_file`) goes by the file's suffix. `.pptx` (also `.pptm`, `.ppsx`) is read
-by `pptx.py` (DESIGN 24), and a `.py` that assigns `SLIDES` at its top level is a v0 slides.py (parsed first, then run;
+**`import FILE -o DIR [--map]`** (`importer.import_file`) goes by the file's suffix. `.pptx` (also `.pptm`, `.ppsx`) is read
+by `pptx.py` and, by default, written by `pptx_faithful.py` (DESIGN 25: every slide as it is); `--map` maps slides onto the
+templates instead (DESIGN 24, the bullets under "Templates" below), and a `.py` that assigns `SLIDES` at its top level is a v0 slides.py (parsed first, then run;
 `--figures` is its figures folder). Anything else is refused (exit 1) with what to do instead: a `.pdf`, a `.key` or a
 `.ppt` names the export to make first, and a file that is neither a zip with `ppt/presentation.xml` nor such a `.py` is
 refused before anything in it runs. Nothing in a .pptx is ever executed, no relationship with `TargetMode="External"`
@@ -264,7 +289,41 @@ declaration, in any encoding, before anything is expanded). A damaged or encrypt
 import refuses a `DIR` that holds a deck.yaml already, and a failed import takes back what it wrote.
 - **What it writes:** `deck.yaml` (`meta: {title, imported_from, imported}`; `agenda` from the sections, each slide
   `section` and `hidden`), the figure cache folders and plain files under `figures/`, and the guides as `new` does.
-- **Templates:** `title` (the first slide with a title, no table, no other text of more than two paragraphs and no
+  The faithful import also writes `theme.yaml` (`theme: theme.yaml`) and the typefaces the file embeds under `fonts/`.
+- **Faithful import (the default):** every slide is `free`. Elements come in the file's z-order as extras at their boxes
+  (pt on the page scaled by `min(960 / w, 540 / h)` and centred): the slide's title placeholder as `title` (its box and
+  look pinned in `boxes.title` and `styles.title` only where they differ from the theme's); every other text as a `text`
+  extra with `style` (size of the largest paragraph, weight, italic, align, `leading`, typeface `family`, `color`, `tracking`,
+  `valign`, `nowrap`) and `lines` (bullets, margins, hanging indents, paragraph spacing, per-line differences);
+  a shape that has text as that one text extra with `fill`, `stroke`, `width`, `dash`, `radius`, `shadow`, `rotate`, `inset`;
+  a shape without text as a `rect` (rectangles, rounded and ellipse-circle corners), a `path` (custom geometry; ellipses,
+  triangles, diamonds, parallelograms, trapezoids, hexagons, pentagon arrows, chevrons, block arrows, plus, five-point
+  stars; other presets are drawn as rectangles and the report names them) or a `line`/`arrow` (an arrow head at either
+  end; elbow and curved connectors are straight); pictures as figures in the figure cache (not thin, small, repeated,
+  decorative, rotated or drawn by the layout) or image extras (`rotate`, `radius`, `shadow`); table cells as text
+  extras (a cell's fill and outline too; a table style by id is not applied). Shapes under a picture that comes
+  later in the file carry `z: -1`. What the layout and the master draw (their shapes that are not placeholders) is
+  copied to every slide that shows them, first and with `z: -1`.
+  Text properties come from the run, the paragraph, the shape's list style, the layout's and the master's
+  placeholder, the master's `txStyles` and the presentation's default text style, in that order; the colour map of the
+  master (`p:clrMap`) and the layout's or slide's override map `bg1`/`tx1`/`bg2`/`tx2`. Colours may be scheme colours with
+  `lumMod`, `lumOff`, `satMod`, `tint`, `shade` and `alpha`; fills may be solid, gradient (linear and radial) or
+  pattern (its foreground); a shape without a fill or outline of its own takes the one its `p:style` names
+  (`fillRef`, `lnRef`, `effectRef`, `fontRef`). A paragraph without line spacing gets its typeface's single line height.
+  `a:ln` dashes, arrow heads and widths, outer shadows and rotation come in. A slide's `background` is the slide's own,
+  else the layout's, else the master's; a solid background common to most slides is the theme's `paper`.
+  Typefaces: one the file embeds (an EOT in `ppt/fonts`, uncompressed) is written under `fonts/` and listed in
+  `theme.font_faces`, except Inter and Space Grotesk, which are vendored in full like Liberation Serif and Sans and Carlito; any other typeface is drawn in a vendored one
+  (Calibri as Carlito, Arial and Helvetica as Liberation Sans, Times as Liberation Serif, a name that looks like a
+  serif as Liberation Serif, the rest as Liberation Sans) and the report names it. `theme.yaml`: `fonts` (heading as
+  `serif`, body as `sans`), `colors` (`ink` = the text colour `tx1`, `paper`, and the palette `dk2 lt2 accent1..6`, which
+  elements use by name), `roles.title`, `boxes.title`, `margin`, `roles.number`, `boxes.number`, `page_numbers` (true
+  when slides carry a slide number), `floor` (the smallest text size written, when under 18). `normAutofit` is ignored; text is
+  never shrunk.
+  Report: `{faithful: true, fonts: [embedded families], substituted: {typeface: stand-in}, preset_as_rect: [...], counts,
+  dropped, figures, messages}`; charts, SmartArt, embedded objects, ink, animations and a run's own style inside a line
+  (mixed bold, colour or size: counted in `counts.mixed`) are not imported.
+- **Templates (`--map`):** `title` (the first slide with a title, no table, no other text of more than two paragraphs and no
   picture but at most one small one, which stays an image extra at its box; or a `ctrTitle` with a `subTitle` and at
   most one picture, a picture that is not small as `hero`; a title of three or more lines gets `boxes.title` taller
   and `boxes.subtitle` under it). `figure` (a title, one to three
@@ -458,7 +517,10 @@ settings.json and returns what they were; `edit` names draw.py (or code/FILE).
   <svg class="el el-arrow" data-el="arr">…</svg>
 </section>
 ```
-Classes: `off` = not shown at the current step (hidden by stage.css; the editor's stage draws it faint, figures with
+A shape with text is `<div class="el el-text shaped" data-el="..." style="...background;border;border-radius...">` holding an
+optional `<svg class="shape-bg">` (its `d` path) and the `.txt`; a path is `<svg class="el el-path">`; a text with `lines`
+is `.txt` holding one `<span class="para" data-bu="•">` per line (the newline stays inside the span; the bullet is
+drawn by `::before`). Classes: `off` = not shown at the current step (hidden by stage.css; the editor's stage draws it faint, figures with
 a `step N` tag, and `data-past` marks one gone again after its `until`), `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
 measurer), `selected`, `editing`; weekly: `bullet lvl-1|lvl-2` (a dot drawn by `::before`, sized by the CSS variables
 `--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). Numbers joined by

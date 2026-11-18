@@ -269,7 +269,7 @@ def test_overflow_is_measured_only(tmp_path: Path):
     assert by_el["body"]["fix"] == by_el["body.1"]["fix"]                              # the group: its last line
     assert by_el["asides"]["fix"] == {"op": "demote_to_notes", "at": "ag/asides.1",    # the asides group likewise
                                       "expect": "Same cells as self-movement?"}
-    assert of(findings, "title_lines", "fig") == [{"slide": "fig", "el": "title", "rule": "title_lines", "level": "error",
+    assert of(findings, "title_lines", "fig") == [{"slide": "fig", "el": "title", "rule": "title_lines", "level": "warning",
                                                    "value": 3, "message": "title runs to 3 lines; shorten it to two",
                                                    "fix": None}]
 
@@ -329,6 +329,24 @@ def test_min_pt_respects_theme_overrides(tmp_path: Path):
     assert [(f["slide"], f["el"]) for f in found] == [("fr", "e")]
 
 
+def test_a_decks_own_floor_replaces_18_and_lowers_the_appendix_floor(tmp_path: Path):
+    deck = resolve(tmp_path / "own_floor", """\
+        livedeck: 1
+        theme: {floor: 12}
+        slides:
+          - id: fr
+            template: free
+            extras:
+              - {id: ok, type: text, text: twelve point text, box: [10, 10, 300, 40], style: {size: 12}}
+              - {id: small, type: text, text: eleven point text, box: [10, 60, 300, 40], style: {size: 11}}
+        """)
+    assert deck["theme"]["floor"] == 12 and deck["theme"]["appendix_floor"] == 12            # never above the deck's own floor
+    found = of(lint.lint(deck), "min_pt")
+    assert [(f["slide"], f["el"]) for f in found] == [("fr", "small")] and "12 pt floor" in found[0]["message"]
+    plain = resolve(tmp_path / "default_floor", "livedeck: 1\nslides:\n  - id: fr\n    template: free\n    extras:\n      - {id: e, type: text, text: sixteen, box: [10, 10, 300, 40], style: {size: 16}}\n")
+    assert plain["theme"]["floor"] == 18 and [f["el"] for f in of(lint.lint(plain), "min_pt")] == ["e"]       # 18 unless a theme says
+
+
 # ================================================================================================== title_lines ===
 def test_title_lines_word_heuristic_and_measurement(tmp_path: Path):
     folder = tmp_path / "title"
@@ -351,7 +369,7 @@ def test_title_lines_word_heuristic_and_measurement(tmp_path: Path):
                            "short": {"elements": {"title": {"lines": 3, "overflow": False}}}}}
     findings = lint.lint(deck, measured)
     [error] = of(findings, "title_lines")                 # the measurement replaces the word heuristic
-    assert error["slide"] == "short" and error["level"] == "error" and error["value"] == 3
+    assert error["slide"] == "short" and error["level"] == "warning" and error["value"] == 3      # a three-line title is a warning
 
 
 # ====================================================================================== label_not_claim ===

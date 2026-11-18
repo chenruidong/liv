@@ -45,7 +45,9 @@ names (the note under `fig` in Commands).
 
 ## Linking a picture to its code (only when the user asks)
 
-A deck made by `livedeck import` from a .pptx shows every plot as a picture in the figure cache (icons, rules and
+A deck made by `livedeck import` from a .pptx keeps every slide as it was (every slide `free`, its texts, shapes and
+pictures as extras at their boxes, `theme.yaml` with the typefaces, palette and title band; `--map` maps onto templates
+instead). It shows every plot as a picture in the figure cache (icons, rules and
 images repeated on a slide stay plain image extras, `figures/<name>.png`, with no folder). A figure's folder
 `figures/<id>/` holds:
 
@@ -90,10 +92,14 @@ slides:
     takeaway: {text: So what?, kind: question, step: 2}    # or a plain string (kind claim)
     cite: Author, 2026
     boxes: {f1: [48, 116, 500, 312]}        # pinned [x, y, w, h] pt on a 960 x 540 page; omit = template layout
-    styles: {title: {size: 40}}             # per-element style: size weight italic color align family leading
+    styles: {title: {size: 40}}             # per-element style: size weight italic color align family leading valign nowrap tracking
+    background: '#f5f5f0'                   # a colour or CSS gradient, or {image: figures/bg.png, fit: cover}; omit = theme paper
     extras:                                 # free elements, always with a box
       - {id: note, type: text, text: ..., box: [600, 240, 220, 40], style: {size: 22, italic: true}, step: 2}
       - {id: arr, type: arrow, from: [300, 380], to: [420, 300]}
+      # a shape: `rect` (fill, stroke, width, dash, radius, shadow, rotate), `path` (d + view), and a `text` extra with a
+      # fill/stroke is a shape with text (one element; `inset` [l, t, r, b]); `lines` gives a text's lines bullets,
+      # margin/indent, spacing; `z: -1` puts an extra under the figures
     notes: |                                # speaker layer, never projected, unbounded
       Dense reading guide goes here.
   - id: section-b
@@ -112,10 +118,11 @@ slides:
 
 ## The rules the lint enforces (`livedeck lint --json`)
 
-Audience text is at most 30 words per slide (error above 50); nothing below 18 pt (appendix slides 14); titles at
-most two lines; every figure slide has a takeaway; figure text must print at 14 pt or more. Fix by moving detail to
+Audience text is at most 30 words per slide (error above 50); nothing below the deck's floor (18 pt unless `theme.yaml`
+sets `floor`: a deck imported from a .pptx has its original's smallest size; appendix slides 14 or less); titles at
+most two lines (a warning); every figure slide has a takeaway; figure text must print at 14 pt or more. Fix by moving detail to
 `notes` (op `demote_to_notes`), to an appendix slide (`spill_to_appendix`), or by splitting into steps or slides.
-Never fix by shrinking type: the editor cannot go below the floor and neither should you.
+Never fix by shrinking type: the editor cannot go below the deck's floor and neither should you.
 
 ## Commands
 
