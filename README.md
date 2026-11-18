@@ -118,12 +118,19 @@ the editor on 8781 logs which kind of request came from which device (never what
 - **Lint:** there is no panel. The pill in the top bar counts the findings of the whole deck, the filmstrip and the slide
   menu show a dot or a badge per slide, and a dot on the stage marks the element (just outside its top-right corner).
   **Click a dot** and the element is selected and a note opens beside it: each finding's level, rule and message, and a
-  button for its fix when it has one (reset the size, move the text to the notes, ...; Undo is in the toast). **Click the
+  button for its fix when it has one (reset the size, move the text to the notes, ...; Cmd-Z undoes it). **Click the
   error or warning badge above the stage** for the same note listing the whole slide, including findings that have no
   element, such as the word budget. Esc, a click anywhere else, another slide or the x closes the note. Lint stays a
   badge: nothing in the note blocks editing, presenting or export.
 - **Speaker notes (right, bottom):** never projected; dense material belongs here.
+- **Messages (bottom left):** only failures, in red. An edit that works says nothing (the slide shows it, Cmd-Z or
+  Undo takes it back), and neither does an undo, a redo, a change Claude or another editor writes, a save, an export
+  or a key that does nothing (Cmd-Z with nothing to undo, N with no text selected, `[` at the floor). A red message
+  says why an edit was not saved (deck.yaml changed under it: your text and "Apply anyway"; deck.yaml does not load)
+  or why an undo, a redraw, an upload, a save or an export failed.
 - **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
+  Export PDF reads "Exporting…" while it prints, then "Open PDF" beside it opens the file (`build/`); the status pill
+  shows the commit a Save made.
   The chip "Claude sees: p6 · auc" is what "this" means to Claude Code: the page and the element you last selected
   (the slide alone after Esc). With two editor windows it follows the one you last clicked in, and the other says so.
 

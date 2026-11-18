@@ -29,6 +29,11 @@ font too small, built for the author's own iteration rather than for an audience
    localhost). Drags move the DOM directly and post `set_box` on drop.
 6. **Every op carries `expect`** (the old text or box) and is refused when stale, so the GUI and Claude Code never
    clobber each other silently. Undo/redo restore the exact previous file text and refuse if the file moved meanwhile.
+   *(2026-11-18: the editor shows no status messages, the user's call; a failure is the only toast. An edit, an undo,
+   a change written by someone else, a save, an export or a key that did nothing shows none: the slide, the status
+   pill and the "Open PDF" button show what happened, and Cmd-Z takes an edit back. A refused edit keeps its toast,
+   with the typed text and "Apply anyway", since nothing else says it was not saved. The server still logs each
+   change in the payload's `messages`; the editor shows only those of kind `error`.)*
 7. **Export = one-shot headless Chrome printing the static `/print` page** (no SSE on that page), `@page 960pt 540pt`,
    one page per (slide, step). Measured 0.8 s warm. `CreationDate`/`ModDate` are rewritten so same-host exports are
    byte-identical; cross-version reproducibility is the page model (`layout.json`) plus a pixel diff.
