@@ -27,14 +27,18 @@ async function post(url, body) {
   let j; try { j = await r.json(); } catch { j = { ok: false, error: `HTTP ${r.status}` }; }
   return j;
 }
-async function op(o, { toastText = null, undoable = true } = {}) {
+// The editor shows no status messages: an edit that worked says nothing (the slide shows it, and ⌘Z or Undo in the
+// top bar takes it back), and neither does a key that did nothing. Only a failure is a toast, red, with the server's
+// reason (a stale `expect`, a 409, a broken deck.yaml). `toastText` names a notice; no caller asks for one.
+async function op(o, { toastText = false } = {}) {
   const res = await post("/api/op", o);
   if (!res.ok) { toast(res.error || "that did not work", "error"); return res; }
-  if (toastText !== false) toast(toastText || res.summary, "info", undoable ? { label: "Undo", run: undo } : null);
+  if (toastText) toast(toastText, "info", { label: "Undo", run: undo });
   return res;
 }
-async function undo() { const r = await post("/api/undo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
-async function redo() { const r = await post("/api/redo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
+// with nothing to undo (the button is disabled) ⌘Z does nothing; a refusal (deck.yaml changed since) is a toast
+async function undo() { if (!S.payload.can_undo) return; const r = await post("/api/undo"); if (!r.ok) toast(r.error, "error"); }
+async function redo() { if (!S.payload.can_redo) return; const r = await post("/api/redo"); if (!r.ok) toast(r.error, "error"); }
 
 function connect() {
   const es = new EventSource(`/events?tab=${TAB}`);
@@ -46,7 +50,8 @@ function connect() {
 function receive(payload) {
   const prevSlide = current();
   S.payload = payload; S.deck = payload.deck; S.rev = payload.rev;
-  for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text.replace(/ => \S+$/, ""), "info"); }
+  // the server's log of changes (an op, an undo, a write by Claude or another editor, a save, an export) is not shown: only errors
+  for (const m of payload.messages || []) if (m.rev > S.seenMessages && m.kind === "error") toast(m.text, "error");
   S.seenMessages = Math.max(S.seenMessages, payload.rev);
   if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; S.sel = null; }
   seeState(payload.state, payload.state_open, true);
@@ -69,11 +74,11 @@ const lintFor = (sid) => lintAll().filter(l => l.slide === sid);
 const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
 const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
 
-function toast(text, kind = "info", action = null, html = false) {
+function toast(text, kind = "info", action = null) {
   if (!text) return;
   const el = document.createElement("div");
   el.className = "toast" + (kind === "error" ? " error" : "");
-  el.innerHTML = html ? text : `<span>${esc(text)}</span>`;
+  el.innerHTML = `<span>${esc(text)}</span>`;
   if (action) { const b = document.createElement("button"); b.textContent = action.label; b.onclick = () => { el.remove(); action.run(); }; el.appendChild(b); }
   $("toasts").appendChild(el);
   setTimeout(() => el.remove(), kind === "error" ? 9000 : 4500);
@@ -588,7 +593,7 @@ async function setFigure(slide, el, values) {
 
 async function undoFigure(slide, el) {
   const key = figKey(slide, el);
-  if (FIG.busy) return toast("A redraw is still running");
+  if (FIG.busy) return;                                    // a redraw is still running
   FIG.busy = key; renderOverlay(slide);
   const r = await post("/api/figure/undo", { slide: slide.id, figure: el.id });
   FIG.busy = null; delete FIG.report[key];
@@ -609,7 +614,7 @@ function toggleBefore() {
     img.src = probe.src;
     renderOverlay(slide);
   };
-  probe.onerror = () => toast("No earlier drawing of this figure yet: change a setting first");
+  probe.onerror = () => {};                                // no earlier drawing of this figure yet: nothing to show
   probe.src = `/api/figure/before?${figQuery(slide, el)}&t=${Date.now()}`;
 }
 
@@ -660,8 +665,7 @@ async function finishEdit(keep) {
   ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
   if (keep && text !== ed.original) {
     const res = await post("/api/op", { op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
-    if (res.ok) toast(res.summary, "info", { label: "Undo", run: undo });
-    else {
+    if (!res.ok) {
       renderSlideView();
       toast(`Not saved (${res.error || "refused"}). Your text: “${text.slice(0, 80)}${text.length > 80 ? "…" : ""}”`, "error",
         { label: "Apply anyway", run: () => op({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text }) });
@@ -742,8 +746,7 @@ async function finishBodyEdit(keep) {
   const same = lines.length === ed.lines.length && lines.every((l, k) => l.from === k && l.text === ed.lines[k].text && l.level === (ed.lines[k].level || 1));
   if (keep && !same) {
     const r = await post("/api/op", { op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
-    if (r.ok) { S.seenMessages = Math.max(S.seenMessages, r.rev || 0); toast(r.summary, "info", { label: "Undo", run: undo }); }
-    else toast(`Not saved (${r.error || "refused"})`, "error");
+    if (!r.ok) toast(`Not saved (${r.error || "refused"})`, "error");
   }
   renderSlideView();
   if (S.deferred) { S.deferred = false; renderAll(); }
@@ -766,16 +769,15 @@ async function setSize(el, size) {
   const slide = current(); if (!slide || !el) return;
   const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide, el);
   const v = Math.max(floor, Math.min(96, size));
-  if (v !== size) toast(`The floor is ${floor} pt: smaller text is the thing we are fixing. Use N to move text to the notes instead.`, "info", null);
   if (el.style) el.style.size = v;                         // optimistic, so [ [ [ steps 24 -> 18
   await op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { size: v } }, { toastText: false });
 }
 async function demote() {
-  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (N moves it to the notes).");
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return;
   await op({ op: "demote_to_notes", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = null;
 }
 async function promote() {
-  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (T makes it the takeaway).");
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return;
   await op({ op: "promote_to_takeaway", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = "takeaway";
 }
 async function spill() {
@@ -936,7 +938,7 @@ async function addPoint(slide) {
 async function shiftLevel(eid, out, reopen = false) {
   const slide = current(); if (!slide) return false;
   const el = elementMap(slide)[eid]; if (!el || !el.bullet || !weekly()) return false;
-  if (slide.template === "overview" && eid.startsWith("points.")) { toast("Overview lines have one level: each is a point's sentence", "info"); return true; }
+  if (slide.template === "overview" && eid.startsWith("points.")) return true;   // one level: each is a point's sentence
   const level = Math.max(1, Math.min(2, (el.level || 1) + (out ? -1 : 1)));
   if (level === (el.level || 1)) { if (reopen) startEdit(eid); return true; }
   const r = await op({ op: "set_level", at: `${slide.id}/${eid}`, level }, { toastText: false });
@@ -975,16 +977,13 @@ function itemMove(slide, eid, dir) {
 async function moveItem(o, slide, eid) {
   const r = await op(o, { toastText: false });
   if (!r.ok) return;
-  S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // one toast, with Undo: not the server's echo of it too
-  toast(r.summary.replace(/ => \S+$/, ""), "info", { label: "Undo", run: undo });
   const m = r.summary.match(/=> (\S+)$/), id = slide.template === "overview" ? eid : m && m[1];
   if (id) { S.sel = id; const s = current(); if (s && elementMap(s)[id]) select(id); }
 }
 async function nudgeItem(eid, dir) {
   const slide = current(); if (!slide) return;
   const o = itemMove(slide, eid, dir);
-  if (typeof o === "string") return toast(o, "info");
-  if (o) return moveItem(o, slide, eid);
+  if (o && typeof o === "object") return moveItem(o, slide, eid);   // a string says why it cannot move: not shown
 }
 // drag a This week or Overview line: a bar shows where it goes; on drop the point or section moves, its slides with it
 function startItemDrag(e, el, slide, onClick = null) {
@@ -1121,18 +1120,23 @@ $("save").onclick = save;
 $("view").onclick = toggleView;
 $("help").onclick = () => { $("help-box").hidden = !$("help-box").hidden; };
 $("help-close").onclick = () => { $("help-box").hidden = true; };
+// no toast: the button says "Exporting…" while headless Chrome prints, then "Open PDF" beside it opens the file
 async function exportPdf() {
-  toast("Exporting the PDF with headless Chrome…", "info", null);
-  const r = await post("/api/export", {});
+  const btn = $("export"), link = $("pdf"); if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "Exporting…";
+  let r;
+  try { r = await post("/api/export", {}); } catch (error) { r = { ok: false, error: `the export did not finish (${error.message})` }; }
+  btn.disabled = false; btn.textContent = "Export PDF";
   if (!r.ok) return toast(r.error, "error");
   const rel = r.pdf.startsWith(S.payload.dir) ? r.pdf.slice(S.payload.dir.length + 1) : null;
-  toast(`<span>PDF: ${esc(r.pdf.split("/").slice(-2).join("/"))} · ${r.pages ?? "?"} pages · ${r.seconds} s</span>${rel ? ` <a href="${fileUrl(rel)}" target="_blank" rel="noopener">Open</a>` : ""}`, "info", null, true);
+  link.hidden = !rel;
+  if (rel) { link.href = `${fileUrl(rel)}?v=${Date.now()}`; link.title = `${rel} · ${r.pages ?? "?"} pages · exported in ${r.seconds} s`; }
 }
 async function save() {
   const msg = prompt("Commit message (empty: the edits since the last commit)", "");
   if (msg === null) return;
   const r = await post("/api/save", { message: msg });
-  toast(r.ok ? `Saved as commit ${r.commit}` : r.error, r.ok ? "info" : "error");
+  if (!r.ok) toast(r.error, "error");                     // the status pill shows the new commit
 }
 function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(renderSlideView, 50); }
 function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step); st.appendChild(sec); settle(sec, slide); } }
@@ -1180,7 +1184,7 @@ document.addEventListener("keydown", async (e) => {
     case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:
-      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }, { toastText: `${el.id} shows from step ${e.key}` }); }
+      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }); }
       if (e.key.toLowerCase() === "s" && e.shiftKey && !mod && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
   }
 });
@@ -1191,7 +1195,7 @@ $("stage").addEventListener("click", async (e) => {
   const slide = current(); if (!slide || slide.template !== "agenda") return;
   const node = e.target.closest(".el.role-agenda"); if (!node || S.drag) return;
   const id = node.dataset.el.replace(/^items\./, "");
-  if (slide.focus !== id && e.altKey) await op({ op: "set_focus", slide: slide.id, focus: id }, { toastText: `focus → ${id} (⌥-click an item to focus it)` });
+  if (slide.focus !== id && e.altKey) await op({ op: "set_focus", slide: slide.id, focus: id });
 });
 
 // after a render, open an edit box on a freshly added element

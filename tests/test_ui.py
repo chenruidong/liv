@@ -239,6 +239,19 @@ def edit_title(pg, text: str) -> None:
     pg.keyboard.press("Enter")
 
 
+def watch_toasts(pg) -> None:
+    """Record every toast the editor shows from now on, as [class, text]: a toast removes itself after a few seconds,
+    so a count of 0 that waits (`expect(...).to_have_count(0)`) would pass for one that came and went."""
+    pg.evaluate("""() => { window.__toasts = []; new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes)
+      window.__toasts.push([n.className, n.textContent]); }).observe(document.getElementById('toasts'), {childList: true}); }""")
+
+
+def toasts(pg, after_ms: int = 400) -> list:
+    """The toasts shown since ``watch_toasts``, after ``after_ms`` for the reply and the server's event to arrive."""
+    pg.wait_for_timeout(after_ms)
+    return pg.evaluate("window.__toasts")
+
+
 # ------------------------------------------------------------------------------------------------------- tests ---
 def test_editor_renders(page, fx):
     page.goto(fx.base + "/")
@@ -258,16 +271,16 @@ def test_inline_edit_writes_yaml(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")
     assert fx.slide("fig")["title"] == TITLE
+    watch_toasts(page)
     edit_title(page, NEW_TITLE)
     poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what=f"deck.yaml to hold the new title (now {fx.slide('fig').get('title')!r})")
     # the rest of the slide is untouched
     saved = fx.slide("fig")
     assert saved["extras"][0]["text"] == EXTRA_TEXT and saved["takeaway"]["kind"] == "question" and saved["notes"].strip() == "Walk through the figure."
-    expect(page.locator("#toasts .toast").first).to_contain_text("title")
-    expect(page.locator("#toasts .toast").first).to_contain_text(NEW_TITLE)
     expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(NEW_TITLE)
     expect(el(page, "title")).to_contain_text(NEW_TITLE)
     expect(page.locator("#undo")).to_be_enabled()
+    assert toasts(page) == [], "an edit that worked says nothing at the bottom of the screen"
 
 
 def test_steps(page, fx):
@@ -337,6 +350,7 @@ def test_demote_to_notes(page, fx):
 def test_undo(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")
+    watch_toasts(page)
     edit_title(page, NEW_TITLE)
     poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="the edit to reach deck.yaml")
     expect(page.locator("#undo")).to_be_enabled()
@@ -347,6 +361,76 @@ def test_undo(page, fx):
     expect(page.locator("#redo")).to_be_enabled()
     page.keyboard.press("ControlOrMeta+Shift+z")                  # and Redo
     poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="Redo to bring the new title back")
+    expect(el(page, "title")).to_contain_text(NEW_TITLE)
+    assert toasts(page) == [], "neither the edit, the undo nor the redo is a toast"
+
+
+def test_a_refused_edit_says_why(chromium, fx):
+    """Edits that work say nothing, but one the server refuses is a red toast: here the title changed on disk while
+    it was being typed, so the edit's `expect` is stale (HTTP 409) and the toast keeps the text that was not saved."""
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    context.set_default_timeout(5000)
+    errors: list[str] = []
+    refused: list[tuple[int, str]] = []                            # the page fixture fails on any HTTP error; this one is the point
+    context.on("weberror", lambda web_error: errors.append(f"uncaught JS error: {web_error.error}"))
+    context.on("response", lambda r: refused.append((r.status, r.url.split("/", 3)[-1])) if r.status >= 400 and not r.url.endswith("/favicon.ico") else None)
+    context.add_init_script(STAGE_WATCH)
+    page = context.new_page()
+    try:
+        open_editor(page, fx)
+        goto_slide(page, "fig")
+        watch_toasts(page)
+        start_editing(page, "title")
+        outside = "Rewritten on disk while the title was being typed"
+        fx.yaml.write_text(DECK_YAML.replace(TITLE, outside), encoding="utf-8")
+        poll(lambda: http(fx, "/api/deck")[1]["deck"]["slides"][1]["title"] == outside, what="the server to read the outside edit")
+        page.keyboard.press("ControlOrMeta+a")
+        page.keyboard.type(NEW_TITLE)
+        page.keyboard.press("Enter")
+        toast = page.locator("#toasts .toast.error")
+        expect(toast).to_have_count(1)
+        expect(toast).to_contain_text("Not saved")
+        expect(toast).to_contain_text(NEW_TITLE)
+        expect(toast.locator("button")).to_have_text("Apply anyway")
+        assert [kind for kind, _ in toasts(page)] == ["toast error"], "the outside edit itself is not a toast"
+        assert fx.slide("fig")["title"] == outside, "a refused edit writes nothing"
+        assert refused == [(409, "api/op")], refused
+    finally:
+        page.wait_for_timeout(100)
+        context.close()
+    assert not errors, "\n".join(errors)
+
+
+def test_a_key_that_does_nothing_and_an_export_say_nothing(page, fx):
+    """No status messages (the user's call): Cmd-Z with nothing to undo, N with no text selected and `[` at the floor
+    do nothing quietly, and an export shows only on its button ("Exporting…") and as an "Open PDF" link to the file."""
+    from livedeck import chrome
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    watch_toasts(page)
+    expect(page.locator("#undo")).to_be_disabled()
+    page.keyboard.press("ControlOrMeta+z")                          # nothing to undo: no request, no "nothing to undo"
+    page.keyboard.press("n")                                         # nothing selected: no "Select a text element first"
+    el(page, "bias").click()
+    expect(page.locator("#sel-id")).to_have_text("bias")
+    for _ in range(3):                                               # 22 -> 20 -> 18, then the floor: no floor notice
+        page.keyboard.press("[")
+    poll(lambda: fx.slide("fig")["extras"][0]["style"]["size"] == 18, what="the extra's size to reach the floor")
+    assert toasts(page) == [], "a key that did nothing, or that stopped at the floor, says nothing"
+    try:
+        chrome.find_browser()
+    except chrome.ChromeNotFound as error:
+        pytest.skip(str(error))
+    expect(page.locator("#pdf")).to_be_hidden()
+    page.locator("#export").click()
+    expect(page.locator("#pdf")).to_be_visible(timeout=30000)
+    expect(page.locator("#export")).to_have_text("Export PDF")
+    expect(page.locator("#export")).to_be_enabled()
+    href = page.locator("#pdf").get_attribute("href")
+    assert re.match(r"^/files/build/[^/?]+\.pdf\?v=\d+$", href), href
+    with urllib.request.urlopen(fx.base + href, timeout=5) as response:
+        assert response.read(5) == b"%PDF-"
+    assert toasts(page, after_ms=100) == [], "an export is not a toast"
 
 
 def test_present_page(page, fx):
@@ -409,11 +493,13 @@ def test_external_edit_shows_up(page, fx):
     goto_slide(page, "fig")
     expect(el(page, "title")).to_contain_text(TITLE)
     outside = "Rewritten by another editor while the page is open"
+    watch_toasts(page)
     started = time.monotonic()
     fx.yaml.write_text(DECK_YAML.replace(TITLE, outside), encoding="utf-8")
     expect(el(page, "title")).to_contain_text(outside, timeout=4000)
     assert time.monotonic() - started < 3, "the watcher and the event stream should show an outside edit within about 2 s"
     expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(outside)
+    assert toasts(page) == [], "an outside edit shows up on the slide, with no \"deck.yaml changed on disk\" toast"
     # the editor still works on the new text: its undo history does not resurrect the old file
     assert fx.slide("fig")["title"] == outside
 
