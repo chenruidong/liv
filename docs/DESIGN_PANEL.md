@@ -129,7 +129,7 @@ Lines are `{slide, el, rule, value, fix}`; badges, never blockers; `livedeck lin
 | words | audience words > 30 warn, > 50 error; cite, number excluded; `text`, `appendix` exempt | demote (N), spill (A) |
 | overflow | measured scrollHeight > box | demote, spill, split steps |
 | min_pt | audience text < 18 (`appendix` < 14) | reset style (0) |
-| title_lines | 3 lines error; > 14 words warn | demote the remainder |
+| title_lines | 3 lines warn; > 14 words warn | demote the remainder |
 | label_not_claim | title < 4 words and no takeaway | open takeaway placeholder |
 | topic_not_claim | no verb from a small lexicon; grey hint | none |
 | missing_takeaway | `figure` slide without `takeaway` or `takeaway: none` | insert "So what..." |

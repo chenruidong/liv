@@ -256,7 +256,7 @@ def _rule_min_pt(s: _Slide) -> list[Finding]:
 
 
 def _rule_title_lines(s: _Slide) -> list[Finding]:
-    """A title on three lines is an error (measured); unmeasured, more than ``title_words_warn`` words is a warning."""
+    """A title on three lines is a warning (measured); unmeasured, more than ``title_words_warn`` words is a warning."""
     title = s.by_id("title")
     if title is None or not str(title.get("text") or "").strip():
         return []
@@ -264,7 +264,7 @@ def _rule_title_lines(s: _Slide) -> list[Finding]:
     if lines is not None:
         if lines >= 3:
             message = f"title runs to {lines:g} lines; shorten it to two"
-            return [s.finding("title_lines", "error", int(lines), message, el="title")]
+            return [s.finding("title_lines", "warning", int(lines), message, el="title")]
         return []
     count = words(str(title.get("text")))
     limit = s.budgets["title_words_warn"]

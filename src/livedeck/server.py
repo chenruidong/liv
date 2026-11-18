@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import urllib.parse
 import os
 import re
 import select
@@ -549,7 +550,11 @@ class Session:
 def _inline_page(name: str, data: dict, extra: dict | None = None) -> bytes:
     html = (WEB / name).read_text(encoding="utf-8")
     payload = json.dumps({**data, **(extra or {})}, ensure_ascii=False).replace("</", "<\\/")
-    return html.replace("/*LIVEDECK_DATA*/null", payload).encode("utf-8")
+    faces = "\n".join(
+        '@font-face{font-family:"%s";src:url("/files/%s");font-weight:%s;font-style:%s;font-display:block}'
+        % (str(f.get("family", "")).replace('"', ""), urllib.parse.quote(str(f.get("src", ""))), f.get("weight", 400), f.get("style", "normal"))
+        for f in (((data.get("deck") or {}).get("theme") or {}).get("font_faces") or []) if isinstance(f, dict))
+    return html.replace("/*LIVEDECK_FONTS*/", faces).replace("/*LIVEDECK_DATA*/null", payload).encode("utf-8")
 
 
 def build_app(session: Session) -> App:

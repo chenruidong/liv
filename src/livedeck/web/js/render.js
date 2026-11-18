@@ -19,7 +19,7 @@ export function textStyle(st) {
   if (!st) return "";
   const family = st.font ? `'${st.font}', ` : "";
   const fallback = st.family === "serif" ? "'Liberation Serif', 'Times New Roman', serif" : "'Liberation Sans', Helvetica, Arial, sans-serif";
-  const tracking = st.tracking ? `;letter-spacing:${st.tracking}em` : "";
+  const tracking = (st.tracking ? `;letter-spacing:${st.tracking}em` : "") + (st.nowrap ? ";white-space:pre" : "");
   return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}${tracking}`;
 }
 
@@ -32,6 +32,41 @@ export function visibleAt(el, step) { return isOn(el, step); }
 
 function boxStyle(box) {
   return box ? `left:${pt(box[0])};top:${pt(box[1])};width:${pt(box[2])};height:${pt(box[3])}` : "";
+}
+
+/** CSS of an element's decoration (extras: fill, outline, corners, shadow, rotation); `border` false leaves the outline out. */
+function decoStyle(el, border = true) {
+  const css = [];
+  if (el.fill) css.push(`background:${el.fill}`);
+  if (border && el.stroke) css.push(`border:${pt(el.width || 1)} ${el.dash || "solid"} ${el.stroke}`);
+  if (el.radius) css.push(`border-radius:${[].concat(el.radius).map(pt).join(" ")}`);
+  if (el.shadow) css.push(`box-shadow:${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2])} ${el.shadow[3]}`);
+  if (el.rotate) css.push(`transform:rotate(${el.rotate}deg)`);
+  return css.join(";");
+}
+
+/** A text's paragraphs, one block each when the element has `lines` (bullets, hanging indents, spacing, per-line type);
+ *  the newline stays in the text so what an editor reads back is the deck's own text. */
+function paragraphsHTML(el) {
+  const parts = String(el.text ?? "").split("\n");
+  return parts.map((line, i) => {
+    const L = (el.lines && el.lines[i]) || {};
+    const css = [];
+    if (L.margin) css.push(`padding-left:${pt(L.margin)}`);
+    if (L.indent) css.push(`text-indent:${pt(L.indent)}`);
+    if (L.before) css.push(`margin-top:${pt(L.before)}`);
+    if (L.after) css.push(`margin-bottom:${pt(L.after)}`);
+    if (L.size) css.push(`font-size:${pt(L.size)}`);
+    if (L.leading) css.push(`line-height:${L.leading}`);
+    if (L.weight) css.push(`font-weight:${L.weight}`);
+    if (L.italic != null) css.push(`font-style:${L.italic ? "italic" : "normal"}`);
+    if (L.color) css.push(`color:${L.color}`);
+    if (L.family) css.push(`font-family:'${L.family}', 'Liberation Sans', sans-serif`);
+    if (L.align) css.push(`text-align:${L.align}`);
+    const bu = L.bullet ? ` data-bu="${esc(L.bullet)}"` : "";
+    if (L.bullet) css.push(`--bw:${pt(Math.max(0, -(L.indent || 0)))}`);
+    return `<span class="para"${bu} style="${css.join(";")}">${keepNumbers(esc(line))}${i < parts.length - 1 ? "\n" : ""}</span>`;
+  }).join("");
 }
 
 /** The rectangle an image draws inside its box after object-fit: contain, in pt relative to the page. */
@@ -67,7 +102,7 @@ function lineHTML(el) {
   const id = `ah-${Math.random().toString(36).slice(2, 8)}`;
   const marker = el.kind === "arrow" ? `<defs><marker id="${id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${stroke}"/></marker></defs>` : "";
   return { style: `left:${pt(minx)};top:${pt(miny)};width:${pt(w)};height:${pt(h)}`,
-    inner: `${marker}<line x1="${x1 - minx}" y1="${y1 - miny}" x2="${x2 - minx}" y2="${y2 - miny}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${el.kind === "arrow" ? ` marker-end="url(#${id})"` : ""}/>`,
+    inner: `${marker}<line x1="${x1 - minx}" y1="${y1 - miny}" x2="${x2 - minx}" y2="${y2 - miny}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="${el.dash ? "butt" : "round"}"${el.dash ? ` stroke-dasharray="${el.dash === "dotted" ? `${sw} ${sw}` : `${sw * 4} ${sw * 3}`}"` : ""}${el.kind === "arrow" ? ` marker-end="url(#${id})"` : ""}/>`,
     viewBox: `0 0 ${w} ${h}` };
 }
 
@@ -76,15 +111,23 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   const common = `data-el="${esc(el.id)}" data-step="${el.step || 1}"${el.until ? ` data-until="${el.until}"` : ""} data-kind="${el.kind}" data-role="${esc(el.role)}"`;
   const pinned = el.pinned ? " pinned" : "";
   if (el.kind === "image") {
-    return `<div class="el el-image role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}">${imageHTML(el, opts)}</div>`;
+    const deco = [el.radius ? `border-radius:${[].concat(el.radius).map(pt).join(" ")};overflow:hidden` : "", el.rotate ? `transform:rotate(${el.rotate}deg)` : "",
+      el.shadow ? `filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : ""].filter(Boolean).join(";");
+    return `<div class="el el-image role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${deco ? ";" + deco : ""}">${imageHTML(el, opts)}</div>`;
   }
   if (el.kind === "rect") {
-    const st = `${boxStyle(el.box)};background:${el.fill || "transparent"};border-color:${el.stroke || "transparent"};border-width:${el.stroke ? pt(el.width || 2) : 0}`;
-    return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${st}"></div>`;
+    return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)};${decoStyle(el)}${el.stroke ? "" : ";border:0"}"></div>`;
+  }
+  if (el.kind === "path") {
+    const [vw, vh] = el.view || [el.box[2], el.box[3]];
+    const extra = [el.rotate ? `transform:rotate(${el.rotate}deg)` : "", el.shadow ? `filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : ""].filter(Boolean).join(";");
+    return `<svg class="el el-path${on}${pinned}" ${common} style="${boxStyle(el.box)}${extra ? ";" + extra : ""}" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">`
+      + `<path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width || 1 : 0}" vector-effect="non-scaling-stroke"/></svg>`;
   }
   if (el.kind === "line" || el.kind === "arrow") {
     const L = lineHTML(el);
-    return `<svg class="el el-${el.kind}${on}" ${common} style="${L.style}" viewBox="${L.viewBox}" xmlns="http://www.w3.org/2000/svg">${L.inner}</svg>`;
+    const sh = el.shadow ? `;filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : "";
+    return `<svg class="el el-${el.kind}${on}" ${common} style="${L.style}${sh}" viewBox="${L.viewBox}" xmlns="http://www.w3.org/2000/svg">${L.inner}</svg>`;
   }
   if (el.kind === "group") {
     const children = (slide.elements || []).filter(c => c.parent === el.id).map(c => elementHTML(c, slide, theme, step, opts)).join("");
@@ -95,22 +138,27 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   // the template's guidance on an empty weekly slide: in the editor only, never printed or presented
   if (el.hint) return opts.editor ? `<div class="el el-text hint role-hint" ${common} style="${boxStyle(el.box)}"><div class="txt" style="${textStyle(el.style)}">${esc(el.text)}</div></div>` : "";
   // text
-  const valign = VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
+  const valign = (el.style && el.style.valign) ? ` v-${el.style.valign}` : VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
   const dim = el.dim ? " dim" : "";
   const tag = el.tag ? ` tag-${esc(el.tag)}` : "";
-  const txt = `<div class="txt" style="${textStyle(el.style)}">${keepNumbers(esc(el.text))}</div>`;
+  const shaped = !!(el.fill || el.stroke || el.d || el.shadow || el.rotate || el.radius);
+  const bw = el.stroke && !el.d ? (el.width || 1) : 0;
+  const inset = el.inset ? `;margin:${[1, 2, 3, 0].map(k => pt(el.inset[k] - bw)).join(" ")};width:auto;align-self:stretch` : "";
+  const txt = `<div class="txt" style="${textStyle(el.style)}${inset}">${el.lines ? paragraphsHTML(el) : keepNumbers(esc(el.text))}</div>`;
+  const shapeSvg = el.d ? `<svg class="shape-bg" viewBox="0 0 ${(el.view || [el.box[2], el.box[3]]).join(" ")}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width || 1 : 0}" vector-effect="non-scaling-stroke"/></svg>` : "";
   if (el.role === "takeaway") {
     const mode = (theme && theme.takeaway_bar) === "full" ? " bar-full" : "";
     return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}">`
       + `<div class="bar" style="${esc(el.style && el.style.color && el.style.color !== (theme.colors || {}).ink ? `color:${el.style.color}` : "")}">${txt}</div></div>`;
   }
   let style = el.parent ? "" : boxStyle(el.box);
+  if (shaped) style += `${style ? ";" : ""}${decoStyle(el, !el.d)}`;
   let bullet = "";
   if (el.bullet) {
     bullet = ` bullet lvl-${el.level || 1}${el.deck_level ? " deck-level" : ""}`;
     style += `${style ? ";" : ""}${bulletStyle(el.style, el.margin, el.indent)}`;
   }
-  return `<div class="el el-text role-${esc(el.role)}${valign}${dim}${tag}${bullet}${on}${pinned}" ${common} style="${style}">${txt}</div>`;
+  return `<div class="el el-text${shaped ? " shaped" : ""} role-${esc(el.role)}${valign}${dim}${tag}${bullet}${on}${pinned}" ${common} style="${style}">${shapeSvg}${txt}</div>`;
 }
 
 /** A weekly bullet's indent and dot: a dot hanging in the indent, sized and placed as the template's (an 11 pt dot for
@@ -125,7 +173,9 @@ export function bulletStyle(st, margin, indent) {
 /** The slide at one step as an HTML string. */
 export function slideHTML(slide, theme, step = 1, opts = {}) {
   const inner = (slide.elements || []).filter(e => !e.parent).map(e => elementHTML(e, slide, theme, step, opts)).join("");
-  return `<section class="slide tpl-${esc(slide.template)}" data-slide="${esc(slide.id)}" data-step="${step}" data-steps="${slide.steps || 1}" style="${themeVars(theme)}">${inner}</section>`;
+  const bg = slide.background || {};
+  const paper = (bg.color ? (/gradient\(/.test(bg.color) ? `;background:${bg.color}` : `;background-color:${bg.color}`) : "") + (bg.image ? `;background-image:url(${fileUrl(bg.image)});background-size:${bg.fit || "cover"};background-position:center;background-repeat:no-repeat` : "");
+  return `<section class="slide tpl-${esc(slide.template)}" data-slide="${esc(slide.id)}" data-step="${step}" data-steps="${slide.steps || 1}" style="${themeVars(theme)}${paper}">${inner}</section>`;
 }
 
 /** The slide as a DOM element. */
@@ -157,7 +207,10 @@ export function measureSlide(section, slide) {
       const txt = el.kind === "group" ? node : node.classList.contains("role-takeaway") ? node.querySelector(".bar") : node.querySelector(":scope > .txt");
       if (txt) {
         const pad = el.kind === "group" ? (parseFloat(node.style.paddingTop) || 0) * (node.style.paddingTop.endsWith("pt") ? 1 : PT) : 0;
-        const h = (el.kind === "group" ? node.scrollHeight * PT - pad : txt.scrollHeight * PT);
+        // a text's own height is the sum of its line boxes (offsetHeight); scrollHeight would add the part of the last
+        // line's glyph box that sticks out below a tight line height (a 1.05 title reads 4 pt too tall)
+        const inset = el.kind === "text" && el.inset ? (el.inset[1] || 0) + (el.inset[3] || 0) : 0;
+        const h = (el.kind === "group" ? node.scrollHeight * PT - pad : txt.offsetHeight * PT + inset);
         rec.content_h = Math.round(h * 100) / 100;
         rec.font_pt = el.style ? el.style.size : null;
         if (el.kind === "text" && el.style) rec.lines = Math.max(1, Math.round(h / (el.style.size * (el.style.leading || 1.3))));

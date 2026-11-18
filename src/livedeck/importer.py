@@ -76,10 +76,11 @@ REFUSED = {
 }
 
 
-def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None) -> dict:
+def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapping: bool = False) -> dict:
     """Import a presentation into ``out_dir`` by the file's type: a .pptx (also .pptm, .ppsx) through pptx.py, a v0
     ``slides.py`` through :func:`import_slides_py`; anything else is refused with what to do instead.  Nothing in a
-    foreign file is ever executed.  Returns the report: {path, kind, ...} (pptx: the counts and messages of
+    foreign file is ever executed.  A .pptx keeps every slide as it is (pptx_faithful.py) unless ``mapping`` is set, which
+    maps slides onto livedeck's templates.  Returns the report: {path, kind, ...} (pptx: the counts and messages of
     pptx.build)."""
     path = Path(path).expanduser()
     if not path.exists():
@@ -88,7 +89,7 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None) -> d
         raise ImportFailed(f"{path} is a folder; livedeck import reads a .pptx or a v0 slides.py file")
     suffix = path.suffix.lower()
     if suffix in PPTX_SUFFIXES:
-        return import_pptx(path, out_dir)
+        return import_pptx(path, out_dir, mapping=mapping)
     if suffix == ".py":
         return {"path": import_slides_py(path, out_dir, figures_dir), "kind": "slides.py"}
     why = REFUSED.get(suffix, f"livedeck import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
@@ -96,7 +97,7 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None) -> d
     raise ImportFailed(f"{path.name}: {why}")
 
 
-def import_pptx(path: Path, out_dir: Path) -> dict:
+def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
     """Convert a .pptx into ``<out_dir>/deck.yaml`` and its figures (pptx.py); refuses a folder that holds a deck
     already (importing again into an edited deck is not supported).  The written file is round-trip checked and
     loaded with ``Deck.load``; an error finding raises ImportFailed."""
@@ -119,7 +120,7 @@ def import_pptx(path: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     deck_path = out_dir / "deck.yaml"
     try:
-        doc, report = pptx.build(pres, out_dir)
+        doc, report = pptx.build(pres, out_dir, faithful=not mapping)
         text = yamlio.dumps(doc)
         if yamlio.plain(yamlio.loads(text)) != yamlio.plain(doc):
             raise ImportFailed("the generated deck.yaml would not reload to the same deck")

@@ -21,6 +21,11 @@ REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 K = 960 / 720                                   # the page is 720 x 405 pt: everything scales by 4/3
 
 
+def import_mapped(source, out, figures_dir=None):
+    """The template-mapping import (``livedeck import --map``): these tests check how slides land on the templates."""
+    return importer.import_file(source, out, figures_dir, mapping=True)
+
+
 def emu(v: float) -> int:
     return int(round(v * EMU))
 
@@ -192,7 +197,7 @@ def build_pptx(path: Path, page=(720, 405), dtd: bool = False) -> Path:
 @pytest.fixture
 def deck(tmp_path: Path) -> tuple[Path, dict]:
     source = build_pptx(tmp_path / "talk.pptx")
-    report = importer.import_file(source, tmp_path / "deck")
+    report = import_mapped(source, tmp_path / "deck")
     return tmp_path / "deck", report
 
 
@@ -294,7 +299,7 @@ def test_the_imported_deck_lints_takes_an_op_and_round_trips(deck):
     assert again.plain()["slides"][1]["title"] == "The plan"
     assert again.plain()["slides"][0]["notes"] == NOTES_READ                              # Deck.save kept the notes as they were
     with pytest.raises(importer.ImportFailed, match="holds a deck already"):
-        importer.import_file(folder.parent / "talk.pptx", folder)
+        import_mapped(folder.parent / "talk.pptx", folder)
 
 
 LINKED_DRAW = '''
@@ -324,7 +329,7 @@ def test_editing_the_cache_folder_links_a_picture_and_fig_redraws_it(deck):
 
 
 def test_a_4_by_3_page_is_centred(tmp_path: Path):
-    importer.import_file(build_pptx(tmp_path / "square.pptx", page=(720, 540)), tmp_path / "deck")
+    import_mapped(build_pptx(tmp_path / "square.pptx", page=(720, 540)), tmp_path / "deck")
     free = plain(tmp_path / "deck")["slides"][3]
     assert free["boxes"]["image1"] == [160, 100, 200, 120]                                   # scale 1, 120 pt in from the left
 
@@ -342,7 +347,7 @@ def test_sel_and_show_say_how_to_link_an_imported_picture(deck, capsys):
 
 
 def test_cli_import_prints_what_was_kept_and_dropped(tmp_path: Path, capsys):
-    cli.main(["import", str(build_pptx(tmp_path / "talk.pptx")), "-o", str(tmp_path / "deck")])
+    cli.main(["import", str(build_pptx(tmp_path / "talk.pptx")), "-o", str(tmp_path / "deck"), "--map"])
     out = capsys.readouterr().out
     assert "6 slides (1 title, 1 figure, 2 text, 2 free), 1 hidden" in out
     assert "4 pictures as figures in the figure cache" in out and "1 table as one text per cell" in out
@@ -362,20 +367,20 @@ def test_foreign_files_are_refused_and_never_run(tmp_path: Path, name: str, cont
     path = tmp_path / name
     path.write_bytes(content.replace(b"MARKER", repr(str(marker)).encode()))
     with pytest.raises(importer.ImportFailed, match=why):
-        importer.import_file(path, tmp_path / "deck")
+        import_mapped(path, tmp_path / "deck")
     assert not marker.exists() and not (tmp_path / "deck" / "deck.yaml").exists()
 
 
 def test_a_part_with_a_dtd_is_refused(tmp_path: Path):
     with pytest.raises(importer.ImportFailed, match="DTD"):
-        importer.import_file(build_pptx(tmp_path / "evil.pptx", dtd=True), tmp_path / "deck")
+        import_mapped(build_pptx(tmp_path / "evil.pptx", dtd=True), tmp_path / "deck")
 
 
 def test_a_v0_slides_py_still_imports_through_import_file(tmp_path: Path):
     old = tmp_path / "old" / "slides.py"
     old.parent.mkdir()
     old.write_text("SLIDES = [dict(id='t', kind='title', title='Old deck')]\n", encoding="utf-8")
-    report = importer.import_file(old, tmp_path / "deck")
+    report = import_mapped(old, tmp_path / "deck")
     assert report["kind"] == "slides.py" and plain(tmp_path / "deck")["slides"][0]["title"] == "Old deck"
 
 
@@ -400,7 +405,7 @@ def test_a_damaged_member_is_refused_and_leaves_nothing(tmp_path: Path):
         data[k] ^= 0x5A                                                                     # garble the compressed data
     bad.write_bytes(bytes(data))
     with pytest.raises(importer.ImportFailed, match="could not be read|not well-formed"):
-        importer.import_file(bad, tmp_path / "deck")
+        import_mapped(bad, tmp_path / "deck")
     assert not (tmp_path / "deck").exists()
 
 
@@ -411,13 +416,13 @@ def test_a_failed_import_takes_back_what_it_wrote(tmp_path: Path, monkeypatch):
         raise RuntimeError("a bug in the mapping")
     monkeypatch.setattr(pptx, "_free_extras", boom)                # slide 4 is free: slide 3's figures are written by then
     with pytest.raises(importer.ImportFailed, match="a bug in the mapping"):
-        importer.import_file(source, tmp_path / "new")
+        import_mapped(source, tmp_path / "new")
     assert not (tmp_path / "new").exists()
     mine = tmp_path / "mine"
     (mine / "figures").mkdir(parents=True)
     (mine / "figures" / "keep.png").write_bytes(png("white"))
     with pytest.raises(importer.ImportFailed):
-        importer.import_file(source, mine)
+        import_mapped(source, mine)
     assert sorted(p.name for p in (mine / "figures").iterdir()) == ["keep.png"] and not (mine / "deck.yaml").exists()
 
 
@@ -479,7 +484,7 @@ def test_line_spacing_becomes_the_texts_leading(tmp_path: Path):
             + sp("E", para("Loose", sz=20, spacing='<a:spcPts val="9000"/>'), (64, 370, 300, 30))
             + sp("F", para("Big", sz=30, spacing='<a:spcPts val="3600"/>') + para("small", sz=12, spacing='<a:spcPts val="1800"/>'),
                  (64, 420, 300, 60)))
-    importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, {}), tmp_path / "deck")
+    import_mapped(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, {}), tmp_path / "deck")
     slide = plain(tmp_path / "deck")["slides"][1]
     styles = {e["text"].split("\n")[0]: e["style"] for e in slide["extras"]}
     assert styles["Two lines"]["leading"] == 1.15                       # 23 pt / 20 pt
@@ -503,7 +508,7 @@ def test_icons_and_repeated_images_are_image_extras_and_illustrations_stay_figur
             + pic("TileA", "rId3", (200, 200, 150, 150)) + pic("TileB", "rId4", (400, 200, 150, 150))
             + pic("Illustration", "rId5", (600, 200, 110, 90), descr="A person")
             + pic("Screenshot", "rId6", (100, 300, 500, 200)))
-    report = importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, media), tmp_path / "deck")
+    report = import_mapped(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: body}, media), tmp_path / "deck")
     slide = plain(tmp_path / "deck")["slides"][1]
     assert slide["template"] == "free"
     assert [f["id"] for f in slide["figures"]] == ["plot", "shot"]       # the illustration and the screenshot
@@ -521,7 +526,7 @@ def test_a_cover_with_a_small_picture_is_a_title_slide_and_a_long_title_gets_roo
             + sp("By", para("Ruidong, MIT", sz=16), (64, 330, 500, 24))
             + pic("Bolt", "rId2", (740, 290, 48, 48), descr="Lightning"))
     media = {"bolt.png": png("red", (192, 192)), "photo.png": png("blue", (800, 600))}
-    importer.import_file(build_custom(tmp_path / "t.pptx", {1: body}, media), tmp_path / "deck")
+    import_mapped(build_custom(tmp_path / "t.pptx", {1: body}, media), tmp_path / "deck")
     (cover,) = plain(tmp_path / "deck")["slides"]
     assert cover["template"] == "title" and cover["subtitle"] == "Ruidong, MIT" and "hero" not in cover
     assert cover["extras"] == [{"id": "pic1", "type": "image", "src": "figures/bolt.png", "box": [740, 290, 48, 48]}]
@@ -530,7 +535,7 @@ def test_a_cover_with_a_small_picture_is_a_title_slide_and_a_long_title_gets_roo
     assert (tmp_path / "deck" / "figures" / "bolt.png").is_file() and cache.folders(tmp_path / "deck") == []
     big = (title_sp("A short cover", (64, 150, 500, 90), 56) + sp("By", para("Someone", sz=16), (64, 330, 500, 24))
            + pic("Photo", "rId3", (500, 100, 400, 300)))                 # a picture that is not small is no cover's decoration
-    importer.import_file(build_custom(tmp_path / "u.pptx", {1: big}, media), tmp_path / "deck2")
+    import_mapped(build_custom(tmp_path / "u.pptx", {1: big}, media), tmp_path / "deck2")
     (second,) = plain(tmp_path / "deck2")["slides"]
     assert second["template"] == "figure" and second["takeaway"] == "Someone" and "boxes" not in second
 
@@ -543,7 +548,7 @@ def test_a_statement_keeps_its_box_and_type_instead_of_moving_to_the_top(tmp_pat
            + sp("S", para("In that order.", sz=16), (64, 290, 857, 24)) + sp("W", para("The source", sz=12), (64, 330, 857, 18)))
     alone = sp("T", para("A sentence", sz=56), (64, 214, 857, 120), '<p:ph type="title"/>', zero=True)
     plain_title = title_sp("An ordinary title", (64, 64, 857, 37), 32) + sp("S", para("Some text", sz=16), (64, 150, 300, 24))
-    importer.import_file(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: plain_title, 3: big, 4: alone}, {}), tmp_path / "deck")
+    import_mapped(build_custom(tmp_path / "t.pptx", {1: FIRST, 2: plain_title, 3: big, 4: alone}, {}), tmp_path / "deck")
     _, ordinary, statement, only = plain(tmp_path / "deck")["slides"]
     assert ordinary["template"] == "text" and "boxes" not in ordinary and "styles" not in ordinary
     assert statement["template"] == "free" and statement["boxes"]["title"] == [64, 146, 857, 120]

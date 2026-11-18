@@ -539,6 +539,7 @@ function startEdit(eid) {
   const txt = node.querySelector(".txt"); if (!txt) return;
   if (S.editing) { if (S.editing.body) return; finishEdit(true); }
   select(eid);
+  if (txt.querySelector(".para")) txt.textContent = el.text;           // paragraphs with bullets are one plain text while edited
   txt.contentEditable = "plaintext-only";
   if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
   txt.spellcheck = true;
