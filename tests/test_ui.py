@@ -628,6 +628,114 @@ def test_no_lint_panel_and_no_takeaway_placeholder(page, fx):
     expect(page.locator("#lint-sum")).to_be_visible()         # the deck-wide count stays in the top bar
 
 
+SMALL_BIAS = DECK_YAML.replace("style: {size: 22}", "style: {size: 14}")      # min_pt: 14 pt is under the 18 pt floor
+LONG_BIAS = DECK_YAML.replace(f"text: {EXTRA_TEXT}, box: {EXTRA_BOX}", "text: " + " ".join(["word"] * 33) + ", box: [600, 200, 220, 40]")
+
+
+def lint_pop(pg):
+    return pg.locator("#lint-pop")
+
+
+def test_a_click_on_a_lint_dot_says_what_the_finding_is(page, fx):
+    """The dot is a button: it selects the element and opens a note beside it with the rule, the message and the fix;
+    the note survives a rebuild of the stage, the dot stays clickable under the selection's handles, the note closes on
+    Esc, on a second click and on a click elsewhere, and its fix button posts the finding's own op."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    expect(page.locator("#overlay .lint-dot")).to_have_count(0)
+    fx.yaml.write_text(SMALL_BIAS, encoding="utf-8")
+    dot = page.locator('#overlay .lint-dot[data-el="bias"]')
+    expect(dot).to_have_count(1, timeout=4000)
+    expect(dot).to_have_class(re.compile(r"\berror\b"))
+    pop = lint_pop(page)
+    expect(pop).to_be_hidden()
+    dot.click()
+    expect(page.locator("#sel-id")).to_have_text("bias")                         # a click still selects the element
+    expect(pop).to_be_visible()
+    expect(pop).to_contain_text("1 finding on bias")
+    expect(pop.locator(".lp-level")).to_have_text("error")
+    expect(pop.locator(".lp-rule")).to_have_text("min_pt")
+    expect(pop.locator(".lp-msg")).to_have_text("14 pt is below the 18 pt floor; reset the style (the type never shrinks to fit)")
+    expect(pop.locator("[data-fix]")).to_have_text("Reset the size of bias")
+    # next to the dot and inside the window
+    box, d, size = pop.bounding_box(), dot.bounding_box(), page.viewport_size
+    assert 0 <= box["x"] and box["x"] + box["width"] <= size["width"] and 0 <= box["y"] and box["y"] + box["height"] <= size["height"], box
+    assert abs((box["x"] + 24) - (d["x"] + d["width"] / 2)) < 30 and 0 < box["y"] - (d["y"] + d["height"]) < 30, (box, d)
+    # the selection's resize handle does not bury the dot: a click at its centre reaches the dot
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).classList.contains('lint-dot')", [d["x"] + d["width"] / 2, d["y"] + d["height"] / 2])
+    # a deck event rebuilds the stage, the filmstrip and the slide menu; the note is still there
+    fx.yaml.write_text(SMALL_BIAS.replace("Walk through the figure.", "Walk through the figure, slowly."), encoding="utf-8")
+    expect(page.locator("#notes")).to_have_value("Walk through the figure, slowly.", timeout=4000)
+    expect(pop).to_be_visible()
+    expect(pop.locator(".lp-msg")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(pop).to_be_hidden()
+    expect(page.locator("#sel-id")).to_have_text("bias")                          # Esc closed the note, not the selection
+    dot.click()
+    expect(pop).to_be_visible()
+    dot.click()                                                                   # the dot toggles it
+    expect(pop).to_be_hidden()
+    dot.click()
+    expect(pop).to_be_visible()
+    page.locator("#stage-box").click(position={"x": 30, "y": 400})                # a click anywhere else closes it
+    expect(pop).to_be_hidden()
+    dot.click()
+    pop.locator("[data-close]").click()
+    expect(pop).to_be_hidden()
+    # the fix is the op the finding carries; afterwards the dot, the badge and the note are gone
+    dot.click()
+    pop.locator("[data-fix]").click()
+    poll(lambda: "size" not in (fx.slide("fig")["extras"][0].get("style") or {}), what="the fix to reach deck.yaml")
+    expect(pop).to_be_hidden()
+    expect(page.locator("#overlay .lint-dot")).to_have_count(0)
+    expect(page.locator("#slide-badges [data-lint]")).to_have_count(0)
+
+
+def test_the_slide_badge_lists_every_finding_and_a_finding_is_listed_once(page, fx):
+    """The error / warning badge above the stage opens the same note for the whole slide, so a finding with no element
+    (the word budget) is readable too. An overflow the editor measured and the server then repeated is one finding:
+    one dot, one line in the note, one count."""
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    fx.yaml.write_text(LONG_BIAS, encoding="utf-8")
+    badge, warning = page.locator('#slide-badges [data-lint="error"]'), page.locator('#slide-badges [data-lint="warning"]')
+    expect(badge).to_have_text("1 error", timeout=4000)                         # the overflow on bias
+    expect(warning).to_have_text("1 warning")                                     # 33 words on a figure slide
+    poll(lambda: any(l["rule"] == "overflow" for l in http(fx, "/api/deck")[1]["lint"]), what="the server to repeat the overflow")
+    page.wait_for_timeout(300)
+    expect(badge).to_have_text("1 error")
+    expect(page.locator("#lint-sum")).to_have_text("1 error · 1 warning")
+    expect(page.locator("#overlay .lint-dot")).to_have_count(1)                   # words has no element, so no dot
+    badge.click()
+    pop = lint_pop(page)
+    expect(pop).to_be_visible()
+    expect(pop).to_contain_text("2 findings on slide fig")
+    expect(pop.locator(".lp-rule")).to_have_text(["overflow", "words"])           # errors first
+    expect(pop.locator(".lp-level")).to_have_text(["error", "warning"])
+    expect(pop.locator(".lp-on")).to_have_text(["bias"])
+    expect(pop.locator(".lp-msg").nth(1)).to_contain_text("words on the audience layer")
+    expect(pop.locator("[data-fix]")).to_have_text(["Move bias to the notes", "Move bias to the notes"])
+    box, b = pop.bounding_box(), badge.bounding_box()
+    assert 0 < box["y"] - (b["y"] + b["height"]) < 30, (box, b)                  # just under the badge
+    warning.click()                                                               # the other badge moves it, it does not close it
+    expect(pop).to_be_visible()
+    warning.click()
+    expect(pop).to_be_hidden()
+    badge.click()
+    expect(pop).to_be_visible()
+    goto_slide(page, "title")                                                     # another slide: closed
+    expect(pop).to_be_hidden()
+    goto_slide(page, "fig")
+    expect(pop).to_be_hidden()
+    page.locator('#overlay .lint-dot[data-el="bias"]').click()                    # the dot lists its own element's findings
+    expect(pop).to_contain_text("1 finding on bias")
+    expect(pop.locator(".lp-rule")).to_have_text("overflow")
+    pop.locator("[data-fix]").click()
+    poll(lambda: not any(e.get("id") == "bias" for e in fx.slide("fig").get("extras") or []), what="the extra to leave deck.yaml")
+    assert "word word" in fx.slide("fig")["notes"]
+    expect(pop).to_be_hidden()
+
+
 def test_add_takeaway_from_the_slide_menu(page, fx):
     open_editor(page, fx)
     order = page.locator("#slide-head [data-act]").evaluate_all("els => els.map(e => e.dataset.act)")

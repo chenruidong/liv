@@ -13,7 +13,7 @@
     <span class="brand">livedeck</span>
     <span id="deck-title" class="title"></span>
     <span id="status" class="pill quiet">connecting…</span>
-    <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck; a dot on the slide marks the element, hover it for the message">—</span>
+    <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck. A dot on the slide marks the element and a badge above the slide counts them: click either to read the findings (lint never blocks anything)">—</span>
     <span id="claude-sees" class="pill quiet" title="What &quot;this&quot; means to Claude Code: the slide and the element last selected in the editor">Claude sees: nothing selected</span>
   </div>
   <div class="group">
@@ -82,6 +82,7 @@
   </aside>
 </div>
 <div id="toasts"></div>
+<div id="lint-pop" role="dialog" aria-label="Lint findings" hidden></div>
 <div id="back-row" hidden><div class="stage" id="back-stage"></div><div class="cap">Back-row preview (Z to close)</div></div>
 <div id="help-box" hidden>
   <h3>Keys</h3>
@@ -103,6 +104,7 @@
     <tr><td>⌥↑ ⌥↓ · drag</td><td>a This week or Overview line up / down, or dragged to the bar: its slides move with it (a point slide dragged in the filmstrip takes its point)</td></tr>
     <tr><td>B</td><td>selected figure: its drawing before the last redraw / after</td></tr>
     <tr><td>⌫</td><td>remove the selected element</td></tr>
+    <tr><td>red / amber dot · badge</td><td>click a lint dot on the slide, or the error / warning badge above it: the finding, why, and its fix (Esc closes)</td></tr>
   </table>
   <button class="btn" id="help-close">Close</button>
 </div>
