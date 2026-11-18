@@ -79,13 +79,20 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
 
 ## 2. Ops (`ops.py`; `POST /api/op` with one op, or a list applied atomically)
 
-Every op is `{"op": NAME, ...}`; `at` is `"<slide id>/<element id>"`, `slide` a slide id. `expect` is the value the
+Every op is `{"op": NAME, ...}`; `at` is `"<slide id>/<element id>"`, `slide` a slide id. An element without an `id` of its own is
+named by its place: `extra<k>`, `body.<k>`, `asides.<k>`, and `figure` for a slide's only figure or `figure<k>` among several
+(`figure1` still names the first when it is left alone, as when one op list removes several figures, last first:
+the editor's Delete with several elements selected). `expect` is the value the
 caller saw (text, box or notes); a mismatch is refused with HTTP 409 `{"ok": false, "error": "..."}` and nothing is
 written. The server answers `{"ok": true, "rev": n, "summary": "p4 switching: title -> '...'"}`.
+A list is applied in order, all or none (one undo). An op in it with `"optional": true` that is refused (a stale
+`expect` included) is left out instead and writes nothing; its part of the summary is `kept <at>: <why>`, and a list
+in which every op was left out is refused. The editor's Delete with several elements selected sends its removals so,
+last first: what cannot be removed from that slide stays.
 
 | op | fields | effect in deck.yaml |
 | --- | --- | --- |
-| set_text | at, text, expect? | the text at the element's `path` (title, subtitle, byline, cite, takeaway.text or scalar, label, body line, aside, extra text, agenda item text) |
+| set_text | at, text, expect? | the text at the element's `path` (title, subtitle, byline, cite, takeaway.text or scalar, label, body line, aside, extra text, agenda item text); a newline is a line break and stays (a body line with one is still one bullet); on a text with `lines` each entry stays with its line: a line added (Enter) or split off takes a copy of the entry of the line it came from (between two kept lines, the one above), joined lines keep the first one's, the same count changes nothing |
 | set_box | at, box, expect? | `boxes.<el>` (template elements) or the extra's `box` |
 | reset_box | at | removes `boxes.<el>` |
 | set_style | at, style | merges into `styles.<el>` (template elements) or the extra's `style`; `null` values delete keys |
@@ -161,10 +168,14 @@ only `expect` refuses. Temporary files are per writer (`.deck.yaml.<pid>-<thread
 - `POST /api/op`, `/api/undo`, `/api/redo`, `/api/layout {measured}` (→ `.livedeck/layout.json`),
   `/api/save {message}` (git commit), `/api/export {final, out?}`.
 - **The selection record** (`.livedeck/state.json`, `Session.set_state`): `{"slide": id, "step": n, "selection":
-  element id | null, "tab": the editor page that made it, "at": ISO time, "n": serial, "rev": n}`: what the user has
-  selected in the editor, which is what "this" means in a request (`livedeck sel`, §6; the editor's chip "Claude sees:
-  p6 · auc" shows it in every open page, marked when it is another window's). Only the page the user is using writes it:
-  `POST /api/state {slide, step, selection, tab, ago?, adopt?}` → `{state, open, kept?}`.
+  element id | null, "selections": [element ids] | null, "tab": the editor page that made it, "at": ISO time, "n":
+  serial, "rev": n}`: what the user has selected in the editor, which is what "this" means in a request (`livedeck
+  sel`, §6; the editor's chip "Claude sees: p6 · auc" shows it in every open page, marked when it is another window's).
+  Several elements selected at once (a drag across the stage, Shift-click) are `selections`, two or more ids in slide
+  order, with `selection` null (the chip: "p6 · 3 elements"); one element is `selection` with `selections` null; a
+  record written before `selections` existed has no such key and reads as null. Only the page the user is using writes it:
+  `POST /api/state {slide, step, selection, selections?, tab, ago?, adopt?}` → `{state, open, kept?}` (a `selections`
+  list of fewer than two is null; with two or more, `selection` is written null).
   - `ago` (ms before the post): the user's pointer or key action in page `tab` that selected this (a click on an
     element, Esc, another slide or step), or their first action in a page that did not hold the record. It becomes the
     record, timed at that action, unless another page holds a newer one.
@@ -440,21 +451,24 @@ it prints (`slide/element`) are references of the lookup above that name that on
 
 | status | exit | meaning | printed with it |
 | --- | --- | --- | --- |
-| `selected` | 0 | an element is selected and the record is current | the element; a figure's details and `redraw` |
+| `selected` | 0 | an element (or several) is selected and the record is current | the element; a figure's details and `redraw`; several: one `element` line each, with its op address |
 | `slide` | 3 | a slide is open, no element selected, the record is current | that slide's figures as candidates ("the only figure on this slide" when one) |
-| `gone` | 4 | the recorded slide or element is no longer in the deck | the slide's figures, or the deck's |
+| `gone` | 4 | the recorded slide or element (any one of several) is no longer in the deck | the slide's figures, or the deck's |
 | `stale` | 4 | the record is not current | the last record and its slide's figures |
 | `none` | 5 | nothing was ever recorded | the deck's figures (at most 12) |
 
 A record is **current** while the editor page that made it is open, however old it is (that page shows it in its chip).
 Without that page (it closed, no editor runs, or an older livedeck's editor that cannot say) it is current only when
 the selection was made in the last 10 minutes (`selection.FRESH_S`). `--json` prints `{status, exit, why,
-slide: {id, page, template, steps, title, hidden, line}, step, element: {id, kind, role, at, text?, src?}, at, age_s,
-editor: base url | null, open: bool | null, source: "editor" | "file", candidates: [{page, slide, figure, src}],
-candidates_from: "slide" | "deck", figure?: <as in show --json> + {redraw, redraw_missing}}`.
+slide: {id, page, template, steps, title, hidden, line}, step, element: {id, kind, role, at, text?, src?} | null,
+elements: [<as element>], at, age_s, editor: base url | null, open: bool | null, source: "editor" | "file",
+candidates: [{page, slide, figure, src}], candidates_from: "slide" | "deck", figure?: <as in show --json> + {redraw,
+redraw_missing}}`: `elements` lists every selected element (one, the same as `element`, or several, when `element`
+is null and `figure` is left out).
 
 `sel --hook` is the form for the Claude Code and Codex prompt hooks: one line (`livedeck selection: p6 slide / element (figure,
-src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`) when an editor of the deck
+src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`; several:
+`livedeck selection: p6 slide / 3 elements: auc (figure, src), note (text), arrow (arrow), selected ...`) when an editor of the deck
 is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. `new`,
 `new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/livedeck-selection.sh` runs
 `livedeck sel DECK --hook` with the python and source folder of the livedeck that wrote it (else the standard clone
@@ -602,7 +616,8 @@ settings.json and returns what they were; `edit` names draw.py (or code/FILE).
 A shape with text is `<div class="el el-text shaped" data-el="..." style="...background;border;border-radius...">` holding an
 optional `<svg class="shape-bg">` (its `d` path) and the `.txt`; a path is `<svg class="el el-path">`; a text with `lines`
 is `.txt` holding one `<span class="para" data-bu="•">` per line (the newline stays inside the span; the bullet is
-drawn by `::before`). Classes: `off` = not shown at the current step (hidden by stage.css; the editor's stage draws it faint, figures with
+drawn by `::before`). A newline in any text is a line break (`.txt` is `white-space: pre-wrap`); while a text is edited
+the editor makes its `.txt` one plain text (no `.para` or `.nb` spans), so a newline typed there reads back as one. Classes: `off` = not shown at the current step (hidden by stage.css; the editor's stage draws it faint, figures with
 a `step N` tag, and `data-past` marks one gone again after its `until`), `dim` = unfocused agenda item, `pinned`, `overflow` (set by the
 measurer), `selected`, `editing`; weekly: `bullet lvl-1|lvl-2` (a dot drawn by `::before`, sized by the CSS variables
 `--dot --dot-left --dot-top --indent` that render.js sets), `deck-level`, and `hint` (editor only). Numbers joined by

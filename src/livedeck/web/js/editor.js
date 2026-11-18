@@ -13,7 +13,7 @@ let S = {                                                 // editor state
   payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
   slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
   sel: null, editing: null, scale: 1, measured: {}, lintLocal: [], lintPop: null, seenMessages: initial.rev || 0, thumbCache: {},
-  drag: null, pendingNotes: null,
+  drag: null, pendingNotes: null, multi: null,
 };
 const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
 // What Claude sees: the server's record of the selection (`livedeck sel` and the prompt hook read it; CONTRACT §3).
@@ -27,14 +27,25 @@ async function post(url, body) {
   let j; try { j = await r.json(); } catch { j = { ok: false, error: `HTTP ${r.status}` }; }
   return j;
 }
-async function op(o, { toastText = null, undoable = true } = {}) {
+// The editor shows no status messages: an edit that worked says nothing (the slide shows it, and ⌘Z or Undo in the
+// top bar takes it back), and neither does a key that did nothing. Only a failure is a toast, red, with the server's
+// reason (a stale `expect`, a 409, a broken deck.yaml). Callers' `{ toastText: false }` is left from when a notice could be asked for.
+async function op(o) {
   const res = await post("/api/op", o);
   if (!res.ok) { toast(res.error || "that did not work", "error"); return res; }
-  if (toastText !== false) toast(toastText || res.summary, "info", undoable ? { label: "Undo", run: undo } : null);
   return res;
 }
-async function undo() { const r = await post("/api/undo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
-async function redo() { const r = await post("/api/redo"); toast(r.ok ? r.summary : r.error, r.ok ? "info" : "error"); }
+// a text's edit is written in order, and an undo waits for it, so Esc and Ctrl-Z at once back out that very edit (an op
+// the server has answered but not yet pushed back counts as something to undo: S.committed is its revision)
+function commit(o) {
+  const run = (S.commit || Promise.resolve()).then(() => post("/api/op", o))
+    .then(r => { if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0); return r; });
+  S.commit = run.catch(() => {});
+  return run;
+}
+// with nothing to undo (the button is disabled) ⌘Z / ⌃Z does nothing; a refusal (deck.yaml changed since) is a toast
+async function undo() { await S.commit; if (!S.payload.can_undo && !((S.committed || 0) > S.rev)) return; const r = await post("/api/undo"); if (!r.ok) toast(r.error, "error"); }
+async function redo() { if (!S.payload.can_redo) return; const r = await post("/api/redo"); if (!r.ok) toast(r.error, "error"); }
 
 function connect() {
   const es = new EventSource(`/events?tab=${TAB}`);
@@ -46,7 +57,8 @@ function connect() {
 function receive(payload) {
   const prevSlide = current();
   S.payload = payload; S.deck = payload.deck; S.rev = payload.rev;
-  for (const m of payload.messages || []) if (m.rev > S.seenMessages) { if (m.kind === "error") toast(m.text, "error"); else if (S.seenMessages) toast(m.text.replace(/ => \S+$/, ""), "info"); }
+  // the server's log of changes (an op, an undo, a write by Claude or another editor, a save, an export) is not shown: only errors
+  for (const m of payload.messages || []) if (m.rev > S.seenMessages && m.kind === "error") toast(m.text, "error");
   S.seenMessages = Math.max(S.seenMessages, payload.rev);
   if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; S.sel = null; }
   seeState(payload.state, payload.state_open, true);
@@ -68,12 +80,21 @@ function lintAll() {
 const lintFor = (sid) => lintAll().filter(l => l.slide === sid);
 const words = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
 const selected = () => { const s = current(); if (!s || !S.sel) return null; return elementMap(s)[S.sel] || null; };
+// Several elements at once (a drag across empty stage, or Shift-click): S.multi = {slide, ids}, two or more of the
+// slide's top-level elements in slide order, while S.sel is null (so the inspector and the one-element keys rest).
+// What can join: an element without a parent (a body line stands for its box), with a box or two end points; not the
+// page number and not the template's guidance.
+const groupable = (el) => !!el && !el.parent && el.id !== "number" && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
+function multi() {                                        // the multi-selection's elements as the slide has them now
+  const s = current(); if (!s || !S.multi || S.multi.slide !== s.id) return [];
+  const map = elementMap(s); return S.multi.ids.map(id => map[id]).filter(Boolean);
+}
 
-function toast(text, kind = "info", action = null, html = false) {
+function toast(text, kind = "info", action = null) {
   if (!text) return;
   const el = document.createElement("div");
   el.className = "toast" + (kind === "error" ? " error" : "");
-  el.innerHTML = html ? text : `<span>${esc(text)}</span>`;
+  el.innerHTML = `<span>${esc(text)}</span>`;
   if (action) { const b = document.createElement("button"); b.textContent = action.label; b.onclick = () => { el.remove(); action.run(); }; el.appendChild(b); }
   $("toasts").appendChild(el);
   setTimeout(() => el.remove(), kind === "error" ? 9000 : 4500);
@@ -153,6 +174,7 @@ function renderSlideView() {
   const slide = current();
   const stage = $("stage");
   if (S.editing) { S.deferred = true; return; }
+  pruneMulti();
   fitStage();
   if (!slide) { stage.innerHTML = ""; $("overlay").innerHTML = ""; $("slide-head").style.visibility = "hidden"; return; }
   $("slide-head").style.visibility = "";
@@ -213,11 +235,18 @@ function scheduleLayoutPost() {
 // what it made), or to take over the record of a page that is closed, when it shows the same selection (a reload) or
 // the record names a slide or an element that is gone. A re-render after a deck change and a page in the background
 // post nothing.
-const view = () => ({ slide: current() ? S.slideId : null, step: S.step, selection: selected() ? S.sel : null });
-const sameView = (a, b) => (a.slide ?? null) === (b.slide ?? null) && (a.step ?? 1) === (b.step ?? 1) && (a.selection ?? null) === (b.selection ?? null);
+// Several selected elements are `selections` (their ids, in slide order) with `selection` null (CONTRACT §3).
+const view = () => {
+  const many = multi().map(e => e.id);
+  const one = many.length === 1 ? many[0] : !many.length && selected() ? S.sel : null;
+  return { slide: current() ? S.slideId : null, step: S.step, selection: one, selections: many.length > 1 ? many : null };
+};
+const sameView = (a, b) => (a.slide ?? null) === (b.slide ?? null) && (a.step ?? 1) === (b.step ?? 1) && (a.selection ?? null) === (b.selection ?? null)
+  && JSON.stringify(a.selections ?? null) === JSON.stringify(b.selections ?? null);
 function recordStands() {
   const slide = S.deck.slides.find(s => s.id === LINK.seen.slide);
-  return !!slide && (!LINK.seen.selection || !!elementMap(slide)[LINK.seen.selection]);
+  return !!slide && (!LINK.seen.selection || !!elementMap(slide)[LINK.seen.selection])
+    && (LINK.seen.selections || []).every(id => !!elementMap(slide)[id]);
 }
 function intent() {                                       // what this page would record now, or null
   const now = view(), mine = LINK.seen.tab === TAB, same = sameView(now, LINK.seen);
@@ -254,13 +283,15 @@ function renderChip() {
   const due = intent() || LINK.posting, st = due || LINK.seen || {};
   const slide = S.deck.slides.find(s => s.id === st.slide);
   const el = slide && st.selection ? elementMap(slide)[st.selection] : null;
-  const gone = !!slide && !!st.selection && !el, here = !!due || sameView(view(), st);
+  const many = st.selections || [], missing = slide ? many.filter(id => !elementMap(slide)[id]) : [];
+  const gone = !!slide && ((!!st.selection && !el) || missing.length > 0), here = !!due || sameView(view(), st);
+  const what = many.length ? `${many.length} elements` : st.selection;
   const text = !slide ? "Claude sees: nothing selected"
-    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${st.selection ? ` · ${st.selection}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
-  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : st.selection ? "" : "quiet");
+    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${what ? ` · ${what}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
+  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : what ? "" : "quiet");
   const title = !slide ? "Nothing is recorded for Claude Code yet: click an element or a slide."
-    : `What "this" means to Claude Code (livedeck sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${st.selection ? `, element ${st.selection}` : ", no element selected"}.`
-      + (gone ? " That element is no longer on the slide." : "")
+    : `What "this" means to Claude Code (livedeck sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${many.length ? `, elements ${many.join(", ")}` : st.selection ? `, element ${st.selection}` : ", no element selected"}.`
+      + (gone ? ` ${many.length ? `${missing.join(", ")} ${missing.length > 1 ? "are" : "is"}` : "That element is"} no longer on the slide.` : "")
       + (here ? " Click an element to change it; Esc selects none (the slide alone)." : " It was selected in another editor window, not this one: click anything here to make this window's selection the one Claude sees.");
   if (chip.textContent !== text) chip.textContent = text;
   if (chip.className !== cls) chip.className = cls;
@@ -321,6 +352,7 @@ function renderOverlay(slide) {
     ov.appendChild(tag);
   }
   // selection
+  if (multi().length > 1) return renderManyOverlay(ov, slide);
   const el = selected();
   if (el) {
     const box = elBox(el, slide); if (!box) return;
@@ -402,7 +434,7 @@ document.addEventListener("pointerdown", (e) => {                  // anywhere b
 }, true);
 
 function select(eid) {
-  S.sel = eid; LINK.picked = true;
+  S.sel = eid; S.multi = null; LINK.picked = true;
   const slide = current(); if (!slide) return;
   $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
   if (eid) { const n = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (n) n.classList.add("selected"); }
@@ -445,6 +477,7 @@ function renderSide() {
 }
 
 function renderInspector() {
+  if (multi().length > 1) return renderManyInspector();
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
   if (!slide || !el) { $("panel-figure").hidden = true; box.innerHTML = `<div class="muted">Click an element on the slide. Double-click text to edit it. Drag to move, handles resize.</div>`; return; }
@@ -588,7 +621,7 @@ async function setFigure(slide, el, values) {
 
 async function undoFigure(slide, el) {
   const key = figKey(slide, el);
-  if (FIG.busy) return toast("A redraw is still running");
+  if (FIG.busy) return;                                    // a redraw is still running
   FIG.busy = key; renderOverlay(slide);
   const r = await post("/api/figure/undo", { slide: slide.id, figure: el.id });
   FIG.busy = null; delete FIG.report[key];
@@ -609,7 +642,7 @@ function toggleBefore() {
     img.src = probe.src;
     renderOverlay(slide);
   };
-  probe.onerror = () => toast("No earlier drawing of this figure yet: change a setting first");
+  probe.onerror = () => {};                                // no earlier drawing of this figure yet: nothing to show
   probe.src = `/api/figure/before?${figQuery(slide, el)}&t=${Date.now()}`;
 }
 
@@ -622,7 +655,9 @@ function startEdit(eid) {
   const txt = node.querySelector(".txt"); if (!txt) return;
   if (S.editing) { if (S.editing.body) return; finishEdit(true); }
   select(eid);
-  if (txt.querySelector(".para")) txt.textContent = el.text;           // paragraphs with bullets are one plain text while edited
+  // one plain text while edited, the newlines in it: paragraphs with bullets (.para) and numbers kept on one line (.nb)
+  // are spans, and a newline typed inside a nowrap .nb would read back as a space
+  if (txt.firstElementChild) txt.textContent = txt.textContent;
   txt.contentEditable = "plaintext-only";
   if (txt.contentEditable !== "plaintext-only") txt.contentEditable = "true";
   txt.spellcheck = true;
@@ -630,11 +665,21 @@ function startEdit(eid) {
   // expect what is on screen (the DOM may already show a commit the server has not pushed back yet)
   S.editing = { eid, node, txt, original: txt.textContent, slide: slide.id };
   txt.focus();
-  const range = document.createRange(); range.selectNodeContents(txt); range.collapse(false);
+  const range = document.createRange(); range.selectNodeContents(txt);
+  if (txt.textContent !== "…") range.collapse(false);                   // a new line's placeholder: selected, typing replaces it
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  if (S.typeAhead) { const t = S.typeAhead.text; S.typeAhead = null; if (t) document.execCommand("insertText", false, t); }
+  // Enter: a new line. In a slide's own bullets that is a new bullet with the caret in it (toBodyEdit), in This week /
+  // Overview a new point after this line; elsewhere, and Shift-Enter in a bullet, a line break in the text. Esc,
+  // Cmd/Ctrl-Enter, Tab or a click outside: done, the text kept. Ctrl-Z or Cmd-Z backs the whole edit out (the text as
+  // it was, nothing written); right after the edit it undoes it (one op).
   txt.onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finishEdit(true); }
-    else if (e.key === "Escape") { e.preventDefault(); finishEdit(false); }
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); finishEdit(false); }
+    else if (e.key === "Escape" || (e.key === "Enter" && mod)) { e.preventDefault(); finishEdit(true); }
+    else if (e.key === "Enter" && !e.shiftKey && el.parent === "body" && !el.deck_level && ownBody(slide)) { e.preventDefault(); toBodyEdit(slide, el); }
+    else if (e.key === "Enter" && !e.shiftKey && el.deck_level && el.bullet) { e.preventDefault(); newPointAfter(slide); }
+    else if (e.key === "Enter") { e.preventDefault(); document.execCommand("insertLineBreak"); }
     else if (e.key === "Tab" && el.bullet && weekly()) { e.preventDefault(); finishEdit(true).then(() => shiftLevel(eid, e.shiftKey, true)); }
     else if (e.key === "Tab") { e.preventDefault(); finishEdit(true).then(() => cycle(e.shiftKey ? -1 : 1)); }
     e.stopPropagation();
@@ -659,9 +704,8 @@ async function finishEdit(keep) {
   ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
   ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
   if (keep && text !== ed.original) {
-    const res = await post("/api/op", { op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
-    if (res.ok) toast(res.summary, "info", { label: "Undo", run: undo });
-    else {
+    const res = await commit({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
+    if (!res.ok) {
       renderSlideView();
       toast(`Not saved (${res.error || "refused"}). Your text: “${text.slice(0, 80)}${text.length > 80 ? "…" : ""}”`, "error",
         { label: "Apply anyway", run: () => op({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text }) });
@@ -671,6 +715,49 @@ async function finishEdit(keep) {
   }
   if (S.deferred) { S.deferred = false; renderAll(); }
 }
+// the text being edited before and after the caret (a selection is what the Enter replaces)
+function splitAtCaret(txt) {
+  const sel = getSelection(), all = txt.textContent;
+  if (!sel.rangeCount || !txt.contains(sel.getRangeAt(0).startContainer)) return [all, ""];
+  const r = sel.getRangeAt(0), a = document.createRange(), b = document.createRange();
+  a.selectNodeContents(txt); a.setEnd(r.startContainer, r.startOffset);
+  b.selectNodeContents(txt); b.setStart(r.endContainer, r.endOffset);
+  return [a.toString(), b.toString()];
+}
+// Enter in one of a slide's own bullets edited alone: a new bullet below it (the text after the caret goes with it),
+// the caret in it, and typing goes on there; Enter again, Backspace at a line's start, Tab and the arrows work as in
+// the box's editor, which runs underneath ("lines": no box outline, the line being typed tinted as an edited text), so
+// the bullets are written once when done (set_body) and Ctrl-Z backs them all out. When done the bullet with the caret
+// is the selection, not the box.
+function toBodyEdit(slide, el) {
+  const ed = S.editing; if (!ed || ed.body) return;
+  const [before, after] = splitAtCaret(ed.txt);
+  S.editing = null;
+  ed.txt.onblur = null; ed.txt.contentEditable = "false"; ed.txt.removeAttribute("contenteditable");
+  ed.node.classList.remove("editing"); $("stage").classList.remove("editing");
+  startBodyEdit(slide, 0, 0, { k: +el.id.split(".")[1], text: before + after, at: before.length });
+  if (S.editing && S.editing.body) document.execCommand("insertParagraph");
+}
+// Enter in a This week or Overview line (drawn from the deck's sections): the line keeps the text before the caret and
+// a new point after it takes the rest (what + bullet adds: on Overview the rest is its sentence, on This week its label).
+// With nothing before the caret (Enter at a line's start, or on a new point's "…") the line stays as it is, so no
+// label is emptied. Keys typed before the new point opens are kept for it (S.typeAhead).
+async function newPointAfter(slide) {
+  const ed = S.editing; if (!ed || ed.body) return;
+  const [before, after] = splitAtCaret(ed.txt), split = !!before.trim(), rest = split ? after.trim() : "";
+  if (split) ed.txt.textContent = before;
+  S.typeAhead = { text: "", until: performance.now() + 3000 };
+  await finishEdit(true);
+  if (slide.template === "overview") await addPoint(slide, "…", rest);
+  else await addPoint(slide, rest || "…");
+  if (!S.pendingEdit) S.typeAhead = null;
+}
+addEventListener("keydown", (e) => {
+  const t = S.typeAhead; if (!t || S.editing) return;
+  if (performance.now() > t.until) { S.typeAhead = null; return; }
+  if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) t.text += e.key;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
 function cycle(dir) {
   const slide = current(); if (!slide) return;
   const ids = slide.elements.filter(e => e.kind === "text" && e.id !== "number" && !$("stage").querySelector(`.el[data-el="${CSS.escape(e.id)}"]`)?.closest(".off")).map(e => e.id);
@@ -679,8 +766,9 @@ function cycle(dir) {
   startEdit(next);
 }
 
-// a selected text box clicked again: its bullets as one text (Enter: a new bullet; Backspace at a line's start joins it
-// to the line above; Tab / Shift-Tab: in and out on weekly decks; Esc, or a click outside: done, one op, one undo)
+// a selected text box clicked again: its bullets as one text (Enter: a new bullet; Shift-Enter: a line break in the
+// bullet; Backspace at a line's start joins it to the line above; Tab / Shift-Tab: in and out on weekly decks; Esc,
+// Cmd/Ctrl-Enter or a click outside: done, one op, one undo; Ctrl-Z or Cmd-Z: all of it backed out)
 function ownBody(slide) {
   const g = elementMap(slide).body, lines = (slide.elements || []).filter(e => e.parent === "body");
   return g && g.kind === "group" && lines.length && !lines.some(e => e.deck_level || e.hint) ? g : null;
@@ -691,27 +779,37 @@ function lineStyle(base, level) {
   const indent2 = (theme().weekly || {}).indent2 || 24;
   return textStyle(st) + (weekly() ? `;${bulletStyle(st, indent2 * (level - 1), (theme().weekly || {}).indent || 24)}` : "");
 }
-function startBodyEdit(slide, x, y) {
+// `carry` {k, text, at}: a bullet that was being edited alone (toBodyEdit), shown with what was typed, the caret at `at`
+function startBodyEdit(slide, x, y, carry = null) {
   if (S.editing || !ownBody(slide)) return;
   const node = $("stage").querySelector('.el[data-el="body"]'); if (!node) return;
   const lines = slide.elements.filter(e => e.parent === "body");
   const base = (lines.find(l => (l.level || 1) === 1) || lines[0]).style || {};
-  S.editing = { body: true, node, slide: slide.id, lines, base };
+  S.editing = { body: true, node, slide: slide.id, lines, base, bullet: !!carry };
   node.style.setProperty("--gap", getComputedStyle(node).rowGap);
   node.classList.remove("off");
-  node.innerHTML = lines.map((l, k) => `<div class="bline${weekly() ? " dot" : ""}" data-k="${k}" data-level="${l.level || 1}" data-step="${l.step || 1}"${l.until ? ` data-until="${l.until}"` : ""} style="${lineStyle(base, l.level || 1)}">${esc(l.text) || "<br>"}</div>`).join("");
+  node.innerHTML = lines.map((l, k) => `<div class="bline${weekly() ? " dot" : ""}" data-k="${k}" data-level="${l.level || 1}" data-step="${l.step || 1}"${l.until ? ` data-until="${l.until}"` : ""} style="${lineStyle(base, l.level || 1)}">${esc(carry && carry.k === k ? carry.text : l.text) || "<br>"}</div>`).join("");
   node.classList.add("body-edit", "editing"); $("stage").classList.add("editing");
+  node.classList.toggle("lines", !!carry);
   node.contentEditable = "true"; node.spellcheck = true;
-  $("overlay").querySelectorAll(".handle").forEach(h => h.remove());
+  $("overlay").querySelectorAll(carry ? ".handle, .sel" : ".handle").forEach(h => h.remove());
   node.focus();
   const range = document.caretRangeFromPoint && document.caretRangeFromPoint(x, y), sel = getSelection();
   sel.removeAllRanges();
-  if (range && node.contains(range.startContainer)) sel.addRange(range);
+  const line = carry && node.querySelector(`.bline[data-k="${carry.k}"]`);
+  if (line) { const t = line.firstChild, r = document.createRange(); if (t && t.nodeType === 3) r.setStart(t, Math.min(carry.at, t.length)); else r.setStart(line, 0); r.collapse(true); sel.addRange(r); }
+  else if (range && node.contains(range.startContainer)) sel.addRange(range);
   else { const r = document.createRange(); r.selectNodeContents(node.lastElementChild || node); r.collapse(false); sel.addRange(r); }
   const block = () => { const a = getSelection().anchorNode; const b = a && (a.nodeType === 1 ? a : a.parentElement); return b && b.closest(".bline"); };
+  const mark = () => {                                     // the line the caret is in: tinted (lines mode), selected when done
+    const b = block(); if (!b || !node.contains(b) || !S.editing || S.editing.node !== node) return;
+    S.editing.cur = b; node.querySelectorAll(".bline.cur").forEach(x => x !== b && x.classList.remove("cur")); b.classList.add("cur");
+  };
+  node.onkeyup = node.onmouseup = node.oninput = mark; mark();
   node.onkeydown = (e) => {
-    if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); node.blur(); }
-    else if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); document.execCommand("insertParagraph"); }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); finishBodyEdit(false); }   // backs it all out
+    else if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); node.blur(); }
+    else if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); document.execCommand("insertLineBreak"); }   // a line break in the bullet
     else if (e.key === "Tab") {
       e.preventDefault();
       const b = block(); if (!b || !weekly()) return;
@@ -727,13 +825,13 @@ async function finishBodyEdit(keep) {
   const ed = S.editing; if (!ed || !ed.body) return;
   S.editing = null;
   const node = ed.node;
-  node.contentEditable = "false"; node.removeAttribute("contenteditable"); node.onkeydown = node.onpaste = node.onblur = null;
-  node.classList.remove("body-edit", "editing"); $("stage").classList.remove("editing");
+  node.contentEditable = "false"; node.removeAttribute("contenteditable"); node.onkeydown = node.onpaste = node.onblur = node.onkeyup = node.onmouseup = node.oninput = null;
+  node.classList.remove("body-edit", "editing", "lines"); $("stage").classList.remove("editing");
   const blocks = [];                                       // each line as typed, with the line it came from (data-k)
   for (const c of node.childNodes) {
-    const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").replace(/\s*\n\s*/g, " ").trim();
+    const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").trim();   // its line breaks stay
     const d = c.nodeType === 1 ? c.dataset : {};
-    blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null });
+    blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null, cur: c === ed.cur });
   }
   const seen = new Set();                                  // a split line: the half that kept its text keeps its keys
   const order = blocks.map((b, i) => i).sort((i, j) => (blocks[j].text === (ed.lines[blocks[j].k] || {}).text) - (blocks[i].text === (ed.lines[blocks[i].k] || {}).text));
@@ -741,11 +839,15 @@ async function finishBodyEdit(keep) {
   const lines = blocks.filter(b => b.text).map(b => ({ text: b.text, level: b.level, step: b.step, ...(b.until ? { until: b.until } : {}), ...(b.k != null ? { from: b.k } : {}) }));
   const same = lines.length === ed.lines.length && lines.every((l, k) => l.from === k && l.text === ed.lines[k].text && l.level === (ed.lines[k].level || 1));
   if (keep && !same) {
-    const r = await post("/api/op", { op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
-    if (r.ok) { S.seenMessages = Math.max(S.seenMessages, r.rev || 0); toast(r.summary, "info", { label: "Undo", run: undo }); }
-    else toast(`Not saved (${r.error || "refused"})`, "error");
+    const r = await commit({ op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
+    if (!r.ok) toast(`Not saved (${r.error || "refused"})`, "error");
+  }
+  if (keep && ed.bullet) {                                 // begun by Enter in a bullet: the bullet with the caret is selected
+    const i = blocks.findIndex(b => b.cur), n = blocks.slice(0, i + 1).filter(b => b.text).length;
+    if (i >= 0) S.sel = n ? `body.${n - 1}` : null;
   }
   renderSlideView();
+  if (ed.bullet) select(S.sel);
   if (S.deferred) { S.deferred = false; renderAll(); }
 }
 
@@ -766,16 +868,15 @@ async function setSize(el, size) {
   const slide = current(); if (!slide || !el) return;
   const floor = ["cite", "number"].includes(el.role) ? 8 : floorFor(slide, el);
   const v = Math.max(floor, Math.min(96, size));
-  if (v !== size) toast(`The floor is ${floor} pt: smaller text is the thing we are fixing. Use N to move text to the notes instead.`, "info", null);
   if (el.style) el.style.size = v;                         // optimistic, so [ [ [ steps 24 -> 18
   await op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { size: v } }, { toastText: false });
 }
 async function demote() {
-  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (N moves it to the notes).");
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return;
   await op({ op: "demote_to_notes", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = null;
 }
 async function promote() {
-  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return toast("Select a text element first (T makes it the takeaway).");
+  const slide = current(), el = selected(); if (!slide || !el || el.kind !== "text") return;
   await op({ op: "promote_to_takeaway", at: `${slide.id}/${el.id}`, expect: el.text }); S.sel = "takeaway";
 }
 async function spill() {
@@ -847,11 +948,199 @@ function snap(box, others, moving) {
   return { box: [x, y, w, h], guides };
 }
 
+// --------------------------------------------------------------------------------------- several at once ---
+// A drag that starts on empty stage (or on the grey around the slide) draws a rectangle and selects every element
+// with a part in it (so a slide-wide band or background shape is taken often: the user's choice, DESIGN 26); Shift
+// keeps what was selected and adds to it, Shift-click adds or drops one element. Several selected move
+// together (a drag of any of them, the arrow keys) and go together (Delete): each is one op list, so one write and one
+// undo, and every op carries what this page saw (`expect`).
+const placePx = (n, p) => Object.assign(n.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
+function unionBox(boxes) {
+  const x = Math.min(...boxes.map(b => b[0])), y = Math.min(...boxes.map(b => b[1]));
+  return [x, y, Math.max(...boxes.map(b => b[0] + b[2])) - x, Math.max(...boxes.map(b => b[1] + b[3])) - y];
+}
+function topOf(node, slide) {                             // the element a click on this node selects among several
+  const map = elementMap(slide); let el = map[node.dataset.el];
+  while (el && el.parent) el = map[el.parent];
+  return el || null;
+}
+function selectionIds(slide) {                            // what is selected now, as ids that can join several
+  const many = multi(); if (many.length) return many.map(e => e.id);
+  const map = elementMap(slide); let el = selected();
+  while (el && el.parent) el = map[el.parent];
+  return groupable(el) ? [el.id] : [];
+}
+function selectMany(ids) {
+  const slide = current(); if (!slide) return;
+  const want = new Set(ids), keep = slide.elements.filter(e => want.has(e.id) && groupable(e)).map(e => e.id);
+  if (keep.length < 2) return select(keep[0] || null);
+  S.sel = null; S.multi = { slide: slide.id, ids: keep }; LINK.picked = true;
+  $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
+  renderOverlay(slide); renderInspector(); scheduleState(); renderChip();
+}
+function pruneMulti() {                                   // another slide, or some of them gone: what is left of it
+  if (!S.multi) return;
+  const left = multi().map(e => e.id);
+  if (left.length > 1) { S.multi.ids = left; return; }
+  S.multi = null; if (left.length === 1) S.sel = left[0];
+}
+function touched(slide, r) {                              // the elements with a part in the rectangle r (pt)
+  return slide.elements.filter(groupable).filter(el => {
+    const b = elBox(el, slide);
+    return b && b[0] < r[0] + r[2] && b[0] + b[2] > r[0] && b[1] < r[1] + r[3] && b[1] + b[3] > r[1];
+  });
+}
+function renderManyOverlay(ov, slide) {
+  const boxes = [];
+  for (const el of multi()) {
+    const box = elBox(el, slide); if (!box) continue;
+    boxes.push(box);
+    const d = document.createElement("div"); d.className = "sel many" + (el.kind === "image" ? " image" : ""); d.dataset.el = el.id;
+    placePx(d, pxBox(box)); ov.appendChild(d);
+  }
+  if (!boxes.length) return;
+  const g = document.createElement("div"); g.className = "sel-group"; placePx(g, pxBox(unionBox(boxes))); ov.appendChild(g);
+}
+function renderManyInspector() {
+  const many = multi();
+  $("sel-id").textContent = `${many.length} elements`;
+  $("panel-figure").hidden = true;
+  $("inspector").innerHTML = `<div class="row"><span class="mono">${many.map(e => esc(e.id)).join(", ")}</span></div>
+    <div class="muted">Drag one of them to move them all; arrows nudge them (⇧ 10 pt); ⌫ removes them; ⇧-click adds or drops one; Esc selects none. Each is one undo.</div>
+    <div class="actions"><button class="btn small danger" id="ins-remove" title="⌫">Remove ${many.length}</button></div>`;
+  $("ins-remove").onclick = () => removeMany();
+}
+// Shift-click: an element in or out of the selection. A press on one of several selected: they move together, and
+// a click without a move selects that one alone. Anything else is the click of one element (false).
+function pickMany(e, node, slide) {
+  if (e.button !== 0) return false;
+  const top = topOf(node, slide);
+  if (e.shiftKey) {
+    e.preventDefault();
+    if (!groupable(top)) return true;                     // the page number, the guidance: they do not join
+    const ids = selectionIds(slide), k = ids.indexOf(top.id);
+    if (k >= 0) ids.splice(k, 1); else ids.push(top.id);
+    selectMany(ids);
+    return true;
+  }
+  const many = multi();
+  if (many.length > 1 && top && many.some(m => m.id === top.id)) { startGroupDrag(e, slide, many, () => select(top.id)); return true; }
+  return false;
+}
+function startMarquee(e, slide) {
+  if (e.button !== 0) return;
+  const active = document.activeElement;                  // no text selection while dragging, but a click still takes
+  if (active && active !== document.body && active.blur) active.blur();     // the focus from the notes, as it did
+  e.preventDefault();
+  const base = e.shiftKey ? selectionIds(slide) : [], x0 = e.clientX, y0 = e.clientY;
+  let rect = null;
+  const move = (ev) => {
+    if (!rect && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;       // a click, not a drag
+    const ob = $("stage-box").getBoundingClientRect(), k = PT / S.scale, ov = $("overlay");
+    const l = Math.min(x0, ev.clientX) - ob.left, t = Math.min(y0, ev.clientY) - ob.top, w = Math.abs(ev.clientX - x0), h = Math.abs(ev.clientY - y0);
+    rect = [l * k, t * k, w * k, h * k];
+    let m = ov.querySelector(".marquee"); if (!m) { m = document.createElement("div"); m.className = "marquee"; ov.appendChild(m); }
+    placePx(m, { left: l, top: t, width: w, height: h });
+    ov.querySelectorAll(".sel.hit").forEach(n => n.remove());
+    for (const el of touched(slide, rect)) {
+      if (base.includes(el.id)) continue;
+      const d = document.createElement("div"); d.className = "sel hit"; placePx(d, pxBox(elBox(el, slide))); ov.appendChild(d);
+    }
+  };
+  const up = () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    $("overlay").querySelectorAll(".marquee, .sel.hit").forEach(n => n.remove());
+    if (rect) selectMany(base.concat(touched(current() || slide, rect).map(el => el.id)));
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+// Moves every element by (dx, dy) pt as one op list: set_box or set_points, each with the value it had. The move is
+// rounded once (to 0.5 pt) and added to every element as it is, so they keep their sizes and their places to each
+// other (a 3 pt bar of an imported deck stays 3 pt). The new values are kept at once so a key held down builds on
+// them, and put back if the server refuses.
+async function moveMany(slide, els, dx, dy) {
+  const mx = Math.round(dx * 2) / 2, my = Math.round(dy * 2) / 2, ops = [], before = [];
+  if (!mx && !my) return null;
+  for (const el of els) {
+    const at = `${slide.id}/${el.id}`;
+    if (el.kind === "line" || el.kind === "arrow") {
+      const from = [el.start[0] + mx, el.start[1] + my], to = [el.end[0] + mx, el.end[1] + my];
+      ops.push({ op: "set_points", at, from, to, expect: [el.start, el.end] });
+      before.push([el, { start: el.start, end: el.end }]); el.start = from; el.end = to;
+    } else if (el.box) {
+      const b = el.box, box = [b[0] + mx, b[1] + my, b[2], b[3]];
+      ops.push({ op: "set_box", at, box, expect: el.pinned ? b : null });
+      before.push([el, { box: b, pinned: el.pinned }]); el.box = box; el.pinned = true;
+    }
+  }
+  if (!ops.length) return null;
+  const r = await op(ops, { toastText: false });
+  if (!r.ok) { for (const [el, was] of before) Object.assign(el, was); renderSlideView(); }
+  else S.seenMessages = Math.max(S.seenMessages, r.rev || 0);     // no echo: a box per element is a wall of text
+  return r;
+}
+function startGroupDrag(e, slide, many, onClick) {
+  e.preventDefault(); e.stopPropagation();
+  const k = PT / S.scale, ids = new Set(many.map(m => m.id));
+  const items = many.map(el => ({ el, box: elBox(el, slide), line: el.kind === "line" || el.kind === "arrow",
+    node: $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`) })).filter(it => it.box);
+  if (!items.length) return;
+  const u = unionBox(items.map(it => it.box));
+  const others = slide.elements.filter(o => !ids.has(o.id) && !o.parent && o.kind !== "line" && o.kind !== "arrow" && o.box).map(o => o.box);
+  const x0 = e.clientX, y0 = e.clientY;
+  let moved = false, dx = 0, dy = 0;
+  S.drag = { many: true };
+  const move = (ev) => {
+    if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;      // a click, not a move
+    moved = true;
+    const snapped = snap([u[0] + (ev.clientX - x0) * k, u[1] + (ev.clientY - y0) * k, u[2], u[3]], others, true);
+    dx = snapped.box[0] - u[0]; dy = snapped.box[1] - u[1];
+    const ov = $("overlay");
+    for (const it of items) {
+      if (it.node) { if (it.line) it.node.style.transform = `translate(${dx}pt, ${dy}pt)`; else Object.assign(it.node.style, { left: `${it.box[0] + dx}pt`, top: `${it.box[1] + dy}pt` }); }
+      const d = ov.querySelector(`.sel.many[data-el="${CSS.escape(it.el.id)}"]`);
+      if (d) placePx(d, pxBox([it.box[0] + dx, it.box[1] + dy, it.box[2], it.box[3]]));
+    }
+    const g = ov.querySelector(".sel-group"); if (g) placePx(g, pxBox(snapped.box));
+    ov.querySelectorAll(".guide").forEach(n => n.remove());
+    for (const gd of snapped.guides) { const gl = document.createElement("div"); gl.className = `guide ${gd.axis}`; gl.style[gd.axis === "v" ? "left" : "top"] = `${gd.pos * S.scale / PT}px`; ov.appendChild(gl); }
+  };
+  const up = async () => {
+    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    S.drag = null;
+    $("overlay").querySelectorAll(".guide").forEach(n => n.remove());
+    if (!moved) return onClick && onClick();
+    if (!(await moveMany(slide, items.map(it => it.el), dx, dy))) renderSlideView();   // snapped back where it was
+  };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}
+function nudgeMany(e) {
+  const slide = current(); if (!slide) return;
+  const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;
+  return moveMany(slide, multi(), dx, dy);
+}
+// Delete with several selected: one list of remove_element, last first (an id that counts places, extra<k>,
+// figure<k>, stays right while the ones after it go), a label left to its figure. Each is `optional`: what cannot be
+// removed from this slide (a text drawn from the deck's sections or inherited from the slide it extends, a template's
+// own heading, the agenda's asides) or was changed by someone else since (`expect`) is kept, and stays selected.
+async function removeMany() {
+  const slide = current(), many = multi(); if (!slide || many.length < 2) return;
+  const ids = new Set(many.map(el => el.id)), order = slide.elements.map(el => el.id);
+  const gone = many.filter(el => !(el.id.startsWith("label.") && ids.has(el.id.slice(6))))
+    .sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id));
+  const r = await op(gone.map(el => ({ op: "remove_element", at: `${slide.id}/${el.id}`, optional: true,
+    expect: el.kind === "text" && !el.hint ? el.text : undefined })), { toastText: false });
+  if (!r.ok) return;
+  S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // no message on success, nor the server's echo of it
+  selectMany((r.summary || "").split("; ").map(s => s.match(/^kept [^/]+\/(.+?): /)).filter(Boolean).map(m => m[1]));   // what was kept
+}
+
 // --------------------------------------------------------------------------------------------------- stage ---
 $("stage").addEventListener("pointerdown", (e) => {
   if (S.editing) return;
   const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
-  if (!node) { select(null); return; }
+  if (!node) { if (!e.shiftKey) select(null); return startMarquee(e, slide); }
+  if (pickMany(e, node, slide)) return;                   // Shift-click, or a drag of one of several selected
   const was = S.sel;
   let eid = node.dataset.el;
   const group = node.closest(".el-group"); if (group && node !== group && e.detail < 2 && !node.matches(".el-text")) eid = group.dataset.el;
@@ -865,6 +1154,12 @@ $("stage").addEventListener("pointerdown", (e) => {
   else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
   else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide, edit);
   else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
+});
+$("stage-wrap").addEventListener("pointerdown", (e) => {     // the grey around the slide: a click selects none, a drag selects
+  if (S.editing || e.target.closest("#stage-box")) return;
+  const slide = current(); if (!slide) return;
+  if (!e.shiftKey) select(null);
+  startMarquee(e, slide);
 });
 function startLineDrag(e, el) {
   if (e.button !== 0) return;
@@ -916,7 +1211,7 @@ async function action(act) {
 function drawnFromSections(slide) {
   return weekly() && ["this-week", "overview"].includes(slide.template) && !(slide.elements || []).some(e => e.id.startsWith("body."));
 }
-async function addPoint(slide) {
+async function addPoint(slide, label = "…", text = "") {
   const real = (S.deck.sections || []).filter(x => !x.example);
   let sec = null, after = null;
   const item = S.sel && S.sel.match(/^items\.([^.]+)(?:\.(.+))?$/), sentence = S.sel && S.sel.match(/^points\.(.+)$/);
@@ -928,7 +1223,7 @@ async function addPoint(slide) {
     const m = r.ok && r.summary.match(/section (\S+) added/); if (m && slide.template === "this-week") { S.sel = `items.${m[1]}`; S.pendingEdit = S.sel; }
     return;
   }
-  const r = await op({ op: "add_point", section: sec.id, label: "…", ...(after ? { after } : {}) }, { toastText: false });
+  const r = await op({ op: "add_point", section: sec.id, label, ...(text ? { text } : {}), ...(after ? { after } : {}) }, { toastText: false });
   const m = r.ok && r.summary.match(/point (\S+) added to section (\S+)/);
   if (m) { S.sel = slide.template === "overview" ? `points.${m[1]}` : `items.${m[2]}.${m[1]}`; S.pendingEdit = S.sel; }
 }
@@ -936,7 +1231,7 @@ async function addPoint(slide) {
 async function shiftLevel(eid, out, reopen = false) {
   const slide = current(); if (!slide) return false;
   const el = elementMap(slide)[eid]; if (!el || !el.bullet || !weekly()) return false;
-  if (slide.template === "overview" && eid.startsWith("points.")) { toast("Overview lines have one level: each is a point's sentence", "info"); return true; }
+  if (slide.template === "overview" && eid.startsWith("points.")) return true;   // one level: each is a point's sentence
   const level = Math.max(1, Math.min(2, (el.level || 1) + (out ? -1 : 1)));
   if (level === (el.level || 1)) { if (reopen) startEdit(eid); return true; }
   const r = await op({ op: "set_level", at: `${slide.id}/${eid}`, level }, { toastText: false });
@@ -975,16 +1270,13 @@ function itemMove(slide, eid, dir) {
 async function moveItem(o, slide, eid) {
   const r = await op(o, { toastText: false });
   if (!r.ok) return;
-  S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // one toast, with Undo: not the server's echo of it too
-  toast(r.summary.replace(/ => \S+$/, ""), "info", { label: "Undo", run: undo });
   const m = r.summary.match(/=> (\S+)$/), id = slide.template === "overview" ? eid : m && m[1];
   if (id) { S.sel = id; const s = current(); if (s && elementMap(s)[id]) select(id); }
 }
 async function nudgeItem(eid, dir) {
   const slide = current(); if (!slide) return;
   const o = itemMove(slide, eid, dir);
-  if (typeof o === "string") return toast(o, "info");
-  if (o) return moveItem(o, slide, eid);
+  if (o && typeof o === "object") return moveItem(o, slide, eid);   // a string says why it cannot move: not shown
 }
 // drag a This week or Overview line: a bar shows where it goes; on drop the point or section moves, its slides with it
 function startItemDrag(e, el, slide, onClick = null) {
@@ -1121,18 +1413,23 @@ $("save").onclick = save;
 $("view").onclick = toggleView;
 $("help").onclick = () => { $("help-box").hidden = !$("help-box").hidden; };
 $("help-close").onclick = () => { $("help-box").hidden = true; };
+// no toast: the button says "Exporting…" while headless Chrome prints, then "Open PDF" beside it opens the file
 async function exportPdf() {
-  toast("Exporting the PDF with headless Chrome…", "info", null);
-  const r = await post("/api/export", {});
+  const btn = $("export"), link = $("pdf"); if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "Exporting…";
+  let r;
+  try { r = await post("/api/export", {}); } catch (error) { r = { ok: false, error: `the export did not finish (${error.message})` }; }
+  btn.disabled = false; btn.textContent = "Export PDF";
   if (!r.ok) return toast(r.error, "error");
   const rel = r.pdf.startsWith(S.payload.dir) ? r.pdf.slice(S.payload.dir.length + 1) : null;
-  toast(`<span>PDF: ${esc(r.pdf.split("/").slice(-2).join("/"))} · ${r.pages ?? "?"} pages · ${r.seconds} s</span>${rel ? ` <a href="${fileUrl(rel)}" target="_blank" rel="noopener">Open</a>` : ""}`, "info", null, true);
+  link.hidden = !rel;
+  if (rel) { link.href = `${fileUrl(rel)}?v=${Date.now()}`; link.title = `${rel} · ${r.pages ?? "?"} pages · exported in ${r.seconds} s`; }
 }
 async function save() {
   const msg = prompt("Commit message (empty: the edits since the last commit)", "");
   if (msg === null) return;
   const r = await post("/api/save", { message: msg });
-  toast(r.ok ? `Saved as commit ${r.commit}` : r.error, r.ok ? "info" : "error");
+  if (!r.ok) toast(r.error, "error");                     // the status pill shows the new commit
 }
 function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(renderSlideView, 50); }
 function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step); st.appendChild(sec); settle(sec, slide); } }
@@ -1162,6 +1459,7 @@ document.addEventListener("keydown", async (e) => {
         const d = e.shiftKey ? 10 : 1, dx = e.key === "ArrowRight" ? d : e.key === "ArrowLeft" ? -d : 0, dy = e.key === "ArrowDown" ? d : e.key === "ArrowUp" ? -d : 0;
         return setPoints(el, [el.start[0] + dx, el.start[1] + dy], [el.end[0] + dx, el.end[1] + dy]);
       }
+      if (multi().length > 1) { e.preventDefault(); if (!mod) nudgeMany(e); return; }   // several: they move together (no resize)
       if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") gotoSlide(e.key === "ArrowUp" ? -1 : 1); return; }
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1, b = el.box.slice();
@@ -1171,7 +1469,7 @@ document.addEventListener("keydown", async (e) => {
     }
     case "[": case "]": if (el && el.kind === "text") { e.preventDefault(); return setSize(el, (el.style.size || 22) + (e.key === "]" ? 2 : -2)); } return;
     case "0": if (el && el.pinned && slide) { e.preventDefault(); return op({ op: "reset_box", at: `${slide.id}/${el.id}` }); } return;
-    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } return;
+    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } if (multi().length > 1) { e.preventDefault(); return removeMany(); } return;
     case "n": case "N": if (!mod) { e.preventDefault(); return demote(); } return;
     case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
     case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
@@ -1180,7 +1478,7 @@ document.addEventListener("keydown", async (e) => {
     case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:
-      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }, { toastText: `${el.id} shows from step ${e.key}` }); }
+      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }); }
       if (e.key.toLowerCase() === "s" && e.shiftKey && !mod && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
   }
 });
@@ -1191,7 +1489,7 @@ $("stage").addEventListener("click", async (e) => {
   const slide = current(); if (!slide || slide.template !== "agenda") return;
   const node = e.target.closest(".el.role-agenda"); if (!node || S.drag) return;
   const id = node.dataset.el.replace(/^items\./, "");
-  if (slide.focus !== id && e.altKey) await op({ op: "set_focus", slide: slide.id, focus: id }, { toastText: `focus → ${id} (⌥-click an item to focus it)` });
+  if (slide.focus !== id && e.altKey) await op({ op: "set_focus", slide: slide.id, focus: id });
 });
 
 // after a render, open an edit box on a freshly added element
@@ -1203,6 +1501,7 @@ if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
 { // a reload keeps the selection when its element is still on the slide
   const st = initial.state || {}, slide = current();
   if (slide && st.slide === slide.id && st.selection && elementMap(slide)[st.selection]) S.sel = st.selection;
+  else if (slide && st.slide === slide.id && (st.selections || []).length > 1 && st.selections.every(id => elementMap(slide)[id])) S.multi = { slide: slide.id, ids: st.selections.slice() };
 }
 renderAll();
 document.fonts.ready.then(() => renderSlideView());

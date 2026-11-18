@@ -24,11 +24,23 @@ font too small, built for the author's own iteration rather than for an audience
    Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor. *(2026-11-17: the floor is per deck, the
    user's call while importing a talk with 12-16 pt text: the theme's `floor`, 18 unless it says; an import sets it to the
    original's smallest text size; appendix and annotation floors never exceed it; lint and the stepper read the same value.)*
-5. **The server is off the hot path.** Typing is local; a commit (Enter, blur, drop) posts one op; the server applies
+5. **The server is off the hot path.** Typing is local; a commit (Esc, Cmd-Enter, blur, drop) posts one op; the server applies
    it to the ruamel model, writes `deck.yaml` atomically, journals it and pushes the resolved deck over SSE (~10 ms on
-   localhost). Drags move the DOM directly and post `set_box` on drop.
+   localhost). Drags move the DOM directly and post `set_box` on drop. *(2026-11-18: Enter in a text box starts a new
+   line, the user's call; it used to commit. A line break is a newline in the text (`.txt` is `pre-wrap`); in a slide's
+   own bullets Enter is a new bullet with the caret in it, typed at once ("enter should create new bullet and edit
+   text": no box outline, the bullet typed in is the selection afterwards; the box's editor runs underneath, so the
+   bullets are one `set_body`), on This week and Overview a new point, and Shift-Enter a line break inside the bullet.
+   Esc, Cmd-Enter and a click outside end every edit and keep the text, as in slide editors and the box's editor. The
+   cancel is Ctrl-Z ("cancel: use ctrl-z"), Cmd-Z alike: during an edit it backs the whole edit out, not the last
+   word, so the key means the same as right after the edit, when it undoes it (an undo waits for the edit's op).)*
 6. **Every op carries `expect`** (the old text or box) and is refused when stale, so the GUI and Claude Code never
    clobber each other silently. Undo/redo restore the exact previous file text and refuse if the file moved meanwhile.
+   *(2026-11-18: the editor shows no status messages, the user's call; a failure is the only toast. An edit, an undo,
+   a change written by someone else, a save, an export or a key that did nothing shows none: the slide, the status
+   pill and the "Open PDF" button show what happened, and Cmd-Z takes an edit back. A refused edit keeps its toast,
+   with the typed text and "Apply anyway", since nothing else says it was not saved. The server still logs each
+   change in the payload's `messages`; the editor shows only those of kind `error`.)*
 7. **Export = one-shot headless Chrome printing the static `/print` page** (no SSE on that page), `@page 960pt 540pt`,
    one page per (slide, step). Measured 0.8 s warm. `CreationDate`/`ModDate` are rewritten so same-host exports are
    byte-identical; cross-version reproducibility is the page model (`layout.json`) plus a pixel diff.
@@ -212,9 +224,29 @@ font too small, built for the author's own iteration rather than for an audience
       original's smallest text size; the stepper and `min_pt` read it) and a three-line title is a lint warning, not an error.
     - Not done: table styles applied by id, charts and SmartArt (kept as dropped), bullets and run styles inside a line
       beyond the first run, preset shapes beyond those listed, elbow and curved connectors, text rotation, `normAutofit`.
+26. **Several elements at once** *(2026-11-18)*. The user: "in main editor when mouse drag create selection of
+    multiple objects so i can delete or move many objects together." A drag that starts on empty stage, or on the grey
+    around the slide, draws a rectangle and selects every element **with a part in it**. The user chose that ("select
+    anything that has a part in the box") over wholly inside (PowerPoint, Google Slides), knowing that an imported
+    deck copies its master's and layout's decorations (a full-width bar, a logo) onto every slide as elements, so a
+    rectangle near them takes them too. Shift keeps what is selected and adds; Shift-click adds
+    or drops one element. Only top-level elements join (a body line stands for its box),
+    never the page number or the template's guidance. Several selected move together (a drag of any of them snaps
+    their common box; the arrow keys): the move is rounded once and added to each box as it is, so sizes and the
+    places to each other stay (a 3 pt bar stays 3 pt). They go together (Delete). Each is one op list, so one undo,
+    and every op carries `expect` as a single one would. A move is all or none; the removals are `optional` (CONTRACT
+    §2), because a whole-slide rectangle takes what one slide cannot remove (a weekly title is its section's, an
+    agenda slide's title is inherited, the asides are a group of the agenda): those are kept and stay selected (no
+    message: the user wants none after an edit, only for a failure), and a text someone else changed since is kept
+    too, never removed. The removals go last first, so an id that counts
+    places (`extra<k>`, `figure<k>`) still names what the page saw (`figure1` names the first figure without an id
+    when it is left alone). The selection record names them (`selections`, with `selection` null) so "these" in a
+    request is the group: `sel` prints each with its op address and the hook's line lists them. Not chosen: one
+    member as `selection` (an agent would act on one of them); `selection` as a string or a list (every reader of the
+    record would have to tell them apart); the editor deciding what is removable (the server's rules, `extends` and
+    the weekly sections, would have a second copy); resizing several at once, and an inspector that edits their style.
 
-27. **A deck builds without Claude** *(2026-11-18; the number is provisional: another change in flight uses 26)*. The
-    user had Claude make a talk from code and data, exported it to a .pptx and imported that, for three things:
+27. **A deck builds without Claude** *(2026-11-18)*. The user had Claude make a talk from code and data, exported it to a .pptx and imported that, for three things:
     slides made by a procedure, local code and data that redraw without an agent, and a mapping from each plot to its
     code. The .pptx loses the last two. Asked what must survive, the user said: "same deck should be built outside of
     claude, using local assets and code", "no need to adhere to template", and, on whether a rebuild regenerates the

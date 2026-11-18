@@ -29,6 +29,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .btn { border: 1px solid var(--ui-line); background: #fff; border-radius: 7px; padding: 4px 11px; cursor: pointer; white-space: nowrap; }
 .btn:hover:not(:disabled) { border-color: #aeb6c0; background: #f7f8fa; }
 .btn:disabled { opacity: .45; cursor: default; }
+a.btn { color: inherit; text-decoration: none; }
 .btn.small { padding: 2px 8px; font-size: 12.5px; }
 .btn.primary { background: var(--ui-accent); border-color: var(--ui-accent); color: #fff; }
 .btn.primary:hover:not(:disabled) { background: #0a6678; }
@@ -68,11 +69,18 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #overlay .sel.image { border-color: #7c3aed; }
 #overlay .handle { position: absolute; width: 10px; height: 10px; background: #fff; border: 1.5px solid var(--ui-accent); border-radius: 2px; pointer-events: auto; margin: -5px 0 0 -5px; }
 #overlay .guide { position: absolute; background: #ff3b8d; pointer-events: none; }
+/* several selected (a drag across the stage, Shift-click): each outlined, the group dashed round them; the rectangle */
+#overlay .sel.hit { border-style: dashed; }
+#overlay .sel-group { position: absolute; pointer-events: none; outline: 1px dashed var(--ui-accent); outline-offset: 5px; }
+#overlay .marquee { position: absolute; pointer-events: none; border: 1px solid var(--ui-accent); background: rgba(11,114,133,.08); z-index: 3; }
 #overlay .item-drop { position: absolute; height: 3px; background: var(--ui-accent); border-radius: 2px; pointer-events: none; }
 #stage .el.item-dragging { opacity: .35; }
 /* a text box edited as one text (its bullets as lines) */
 #stage .el-group.body-edit { outline: 1.5pt solid var(--ui-accent); outline-offset: 3pt; cursor: text; display: block; }
 #stage .el-group.body-edit > .bline + .bline { margin-top: var(--gap, .45em); }   /* blocks, not flex: Home / End work */
+/* begun by Enter in a bullet: a bullet's edit, so no box outline; the line being typed is tinted as an edited text */
+#stage .el-group.body-edit.lines { outline: none; }
+#stage .el-group.body-edit.lines > .bline.cur { caret-color: var(--ui-accent); background: rgba(11,114,133,.06); }
 #stage .bline { position: relative; white-space: pre-wrap; overflow-wrap: break-word; min-height: 1em; outline: none; }
 #stage .bline.dot { padding-left: var(--indent, 1em); }
 #stage .bline.dot::before { content: ""; position: absolute; left: var(--dot-left, 2pt); top: var(--dot-top, 8pt); width: var(--dot, 11pt);
@@ -95,6 +103,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .stage .el-text { cursor: default; }
 .stage .el .txt[contenteditable] { cursor: text; caret-color: var(--ui-accent); background: rgba(11,114,133,.06); }
 .stage.editing .el:not(.editing) { pointer-events: none; }
+.stage.editing .el.editing { pointer-events: auto; }   /* a bullet being edited: its box has none, it takes the clicks */
 #steps { display: flex; align-items: center; gap: 8px; padding: 0 14px 10px; font-size: 12.5px; }
 #step-dots { display: inline-flex; gap: 6px; align-items: center; }
 #step-dots .sd { width: 10px; height: 10px; border-radius: 50%; background: #cfd5dc; cursor: pointer; }
@@ -118,7 +127,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 #toasts { position: fixed; left: calc(var(--film-w) + 16px); bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: 8px; max-width: min(560px, 60vw); }
 .toast { background: #1f2933; color: #fff; padding: 9px 14px; border-radius: 9px; box-shadow: 0 8px 24px rgba(16,24,40,.25); display: flex; gap: 12px; align-items: baseline; font-size: 13px; overflow-wrap: anywhere; }
 .toast.error { background: var(--ui-danger); }
-.toast button { background: none; border: 0; color: #8ee3f0; font-weight: 600; cursor: pointer; padding: 0; }
+.toast button { background: none; border: 0; color: #8ee3f0; font-weight: 600; cursor: pointer; padding: 0; flex: none; white-space: nowrap; }
 .toast a { color: #8ee3f0; }
 #back-row { position: fixed; right: 16px; bottom: 16px; z-index: 40; width: 320px; height: 180px; background: #000; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
 #back-row .stage { transform: scale(0.25); }

@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from .model import Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
 
@@ -96,6 +97,9 @@ class Target:
             default = "figure" if len(figs) == 1 else f"figure{k + 1}"
             if str(fid or default) == self.eid:
                 return figs, k
+        if (len(figs) == 1 and self.eid == "figure1" and not (isinstance(figs[0], dict) and figs[0].get("id"))
+                and self.extra() is None):
+            return figs, 0          # the first of several without ids, now alone (an op list that removes them last first)
         return None
 
     def extra(self) -> tuple[CommentedSeq, int] | None:
@@ -166,7 +170,7 @@ class Target:
 
     def set_text(self, text: str) -> None:
         eid, slide = self.eid, self.slide
-        text = _clean(text)
+        text = _lined(_clean(text))
         if (hit := self.deck_text()) is not None:
             hit[0][hit[1]] = text
             return
@@ -197,7 +201,9 @@ class Target:
                     lines[k] = text
                 return
         if (hit := self.extra()) is not None:
-            hit[0][hit[1]]["text"] = text
+            extra = hit[0][hit[1]]
+            _follow_paragraphs(extra, _text(extra.get("text")), text)
+            extra["text"] = text
             return
         raise OpError(f"{self.sid}/{eid} has no text")
 
@@ -357,6 +363,50 @@ def _clean(text) -> str:
     return re.sub(r"[\r  ]", "", text).replace("\t", " ").strip()
 
 
+def _lined(text: str) -> str:
+    """A text with a line break is written double-quoted, the break as ``\n``: ruamel keeps a value's old quotes, and a
+    single-quoted text folded over a blank line loses its break to the first hand edit that tidies the blank away."""
+    return DoubleQuotedScalarString(text) if "\n" in text else text
+
+
+def _follow_paragraphs(extra: CommentedMap, old: str, new: str) -> None:
+    """A text's ``lines`` (one entry per line of the text: an imported box's bullets, indents and spacing) after its
+    text went from ``old`` to ``new``, so each entry stays with its line: the lines kept at the start and at the end
+    keep theirs, a line typed in (Enter) or split off takes a copy of the one it came from (between two kept lines: the
+    one above it), and lines joined into one keep the first one's.  Nothing changes while the count stays the same."""
+    lines = extra.get("lines")
+    a, b = old.split("\n"), new.split("\n")
+    if not isinstance(lines, list) or len(a) == len(b):
+        return
+    n = min(len(a), len(b))
+    head = 0
+    while head < n and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < n - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    def entry(i: int):                                                  # a line may have no entry
+        return lines[i] if 0 <= i < len(lines) else None
+
+    gone = list(range(head, len(a) - tail))
+    born = len(b) - tail - head
+    if gone:
+        middle = [entry(gone[min(j, len(gone) - 1)]) for j in range(born)]
+    else:
+        middle = [entry(head - 1 if head else head)] * born
+    out: list = []
+    for e in [entry(i) for i in range(head)] + middle + [entry(i) for i in range(len(a) - tail, len(a))]:
+        out.append(copy.deepcopy(e) if e is not None and any(e is x for x in out) else e)
+    out += list(lines[len(a):])
+    while out and out[-1] is None:
+        out.pop()
+    for k, e in enumerate(out):
+        if e is None:
+            out[k] = CommentedMap()
+            out[k].fa.set_flow_style()
+    lines[:] = out
+
+
 def _ensure_map(seq: CommentedSeq, k: int) -> CommentedMap:
     if not isinstance(seq[k], dict):
         seq[k] = _cm({"src": str(seq[k])})
@@ -470,11 +520,23 @@ def apply(deck: Deck, op: dict) -> str:
 
 
 def apply_all(deck: Deck, ops: list[dict]) -> list[str]:
+    """Apply ``ops`` in order, all or none: a refused op refuses the list and leaves the document as it was.  An op
+    with ``optional: true`` that is refused is left out instead (it writes nothing) and its summary is ``kept <at>:
+    <why>``: the editor's Delete with several elements selected keeps what cannot go.  A list in which nothing but
+    left-out ops remain is refused."""
     snapshot = copy.deepcopy(deck.doc)
-    out = []
+    out, applied = [], 0
     try:
         for op in ops:
-            out.append(apply(deck, op))
+            try:
+                out.append(apply(deck, op))
+                applied += 1
+            except OpError as error:
+                if not (isinstance(op, dict) and op.get("optional")):
+                    raise
+                out.append(f"kept {op.get('at') or op.get('slide') or op.get('op')}: {error}")
+        if ops and not applied:
+            raise OpError("nothing could be done: " + "; ".join(out))
     except OpError:
         deck.doc = snapshot
         raise
@@ -1182,7 +1244,7 @@ def op_set_body(deck, op):
     out, used, kept, added = CommentedSeq(), set(), 0, 0
     for line in lines:
         line = line if isinstance(line, dict) else {"text": line}
-        text = _clean(line.get("text", ""))
+        text = _lined(_clean(line.get("text", "")))
         if not text:
             continue
         k = line.get("from")

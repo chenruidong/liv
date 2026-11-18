@@ -65,6 +65,58 @@ def test_set_text_keeps_comments_and_refuses_stale(deck: Deck):
     assert "A sharper claim" in deck.dumps()                     # nothing changed on refusal
 
 
+def test_set_text_keeps_line_breaks(deck: Deck):
+    """Enter in a text box is a line break: the text keeps its newline through the YAML round trip, in a scalar, a
+    body line and a flow mapping alike (the editor's Enter used to commit instead)."""
+    ops.apply(deck, {"op": "set_text", "at": "fig/title", "text": "One figure\nsays it all", "expect": "One figure says it all"})
+    ops.apply(deck, {"op": "set_text", "at": "txt/body.1", "text": "two\nand a half", "expect": "two"})
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "text", "text": "note", "box": [600, 200, 200, 40]}})
+    ops.apply(deck, {"op": "set_text", "at": "fig/text", "text": "a\nnote", "expect": "note"})
+    plain = reload(deck).plain()
+    assert plain["slides"][0]["title"] == "One figure\nsays it all"
+    assert plain["slides"][2]["body"] == ["one", "two\nand a half", "three"]           # still three bullets
+    assert plain["slides"][0]["extras"][0]["text"] == "a\nnote"
+    r = Deck.load(deck.dir).resolved()["slides"]
+    assert [e["text"] for e in r[2]["elements"] if e.get("parent") == "body"] == ["one", "two\nand a half", "three"]
+
+
+def test_a_line_break_is_written_as_backslash_n_even_where_the_text_was_single_quoted(tmp_path: Path):
+    """ruamel keeps a value's quotes; a single-quoted text with a line break would be folded over a blank line, which a
+    hand edit that tidies the blank away turns into a space. It is written double-quoted, the break as \\n."""
+    (tmp_path / "deck.yaml").write_text(DECK.replace("title: Summary", "title: 'Summary: so far'")
+                                        .replace("body: [one, two, three]", "body:\n      - 'one: a'\n      - {text: 'two: b', step: 2}"),
+                                        encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    ops.apply(deck, {"op": "set_text", "at": "txt/title", "text": "Summary:\nso far", "expect": "Summary: so far"})
+    ops.apply(deck, {"op": "set_body", "slide": "txt", "lines": [{"text": "one:\na", "from": 0}, {"text": "two:\nb", "from": 1}],
+                     "expect": ["one: a", "two: b"]})
+    text = deck.save()
+    assert 'title: "Summary:\\nso far"' in text and '- "one:\\na"' in text and '{text: "two:\\nb", step: 2}' in text, text
+    assert Deck.load(tmp_path).plain()["slides"][2]["body"] == ["one:\na", {"text": "two:\nb", "step": 2}]
+
+
+def test_set_text_moves_an_imported_texts_lines_with_its_paragraphs(deck: Deck):
+    """An imported text box keeps one `lines` entry per line (bullet, indent, size). A line added by Enter takes a copy
+    of the entry of the line it was typed from, so the lines after it keep their own; joined lines keep the first's."""
+    first, sub = {"bullet": "•", "margin": 20, "indent": -20}, {"bullet": "–", "margin": 40, "indent": -20, "size": 20}
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"type": "text", "text": "Point\nDetail", "box": [60, 100, 400, 200]}})
+    ex = deck.doc["slides"][0]["extras"][0]
+    ex["lines"] = [dict(first), dict(sub)]
+
+    def edit(old, new):
+        ops.apply(deck, {"op": "set_text", "at": "fig/text", "text": new, "expect": old})
+        return [dict(x) for x in reload(deck).plain()["slides"][0]["extras"][0]["lines"]]
+
+    assert edit("Point\nDetail", "Point\nNext point\nDetail") == [first, first, sub]           # Enter after the first line
+    assert edit("Point\nNext point\nDetail", "Point\nNext point\nDetail\nMore detail") == [first, first, sub, sub]   # after the last
+    assert edit("Point\nNext point\nDetail\nMore detail", "Point\nNext point\nDetail\nMore") == [first, first, sub, sub]   # same count
+    assert edit("Point\nNext point\nDetail\nMore", "Point\nNext pointDetail\nMore") == [first, first, sub]   # Backspace joins
+    assert edit("Point\nNext pointDetail\nMore", "Po\nint\nNext pointDetail\nMore") == [first, first, first, sub]   # a split
+    assert edit("Po\nint\nNext pointDetail\nMore", "Changed") == [first]
+    text = deck.save()
+    assert "lines:" in text and Deck.load(deck.dir).plain()["slides"][0]["extras"][0]["text"] == "Changed"
+
+
 def test_box_pin_and_reset(deck: Deck):
     ops.apply(deck, {"op": "set_box", "at": "fig/figure", "box": [60, 120, 500, 300]})
     assert "boxes:" in deck.dumps() and "figure: [60, 120, 500, 300]" in deck.dumps()
@@ -135,6 +187,79 @@ def test_apply_all_is_atomic(deck: Deck):
     with pytest.raises(ops.OpError):
         ops.apply_all(deck, [{"op": "set_text", "at": "fig/title", "text": "changed"}, {"op": "set_text", "at": "nope/title", "text": "x"}])
     assert deck.dumps() == before
+
+
+SEVERAL = """\
+livedeck: 1
+slides:
+  - id: s
+    template: free
+    title: Several at once
+    figures: [{src: figures/a.png}, {src: figures/a.png}]
+    extras:
+      - {type: text, text: one, box: [600, 100, 200, 40]}
+      - {type: text, text: two, box: [600, 200, 200, 40]}
+      - {type: text, text: three, box: [600, 300, 200, 40]}
+"""
+
+
+def test_one_list_removes_several_elements_last_first(tmp_path: Path):
+    """The editor's Delete with several elements selected: one list of remove_element, last first, so an id that
+    counts places (extra<k>, figure<k> of figures without ids) still names what the page saw when the ones after it
+    have gone; the last of the figures, alone by then, is still figure1. A refusal anywhere writes nothing."""
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (400, 300), "white").save(tmp_path / "figures" / "a.png")
+    (tmp_path / "deck.yaml").write_text(SEVERAL, encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    seen = {e["id"]: e for e in deck.resolved()["slides"][0]["elements"]}
+    assert {"figure1", "figure2", "extra1", "extra2", "extra3"} <= set(seen)
+    want = {"figure1", "figure2", "extra1", "extra3"}
+    order = [eid for eid in reversed(list(seen)) if eid in want]
+    ops.apply_all(deck, [{"op": "remove_element", "at": f"s/{eid}", **({"expect": seen[eid]["text"]} if seen[eid]["kind"] == "text" else {})}
+                         for eid in order])
+    left = reload(deck).resolved()["slides"][0]["elements"]
+    assert not [e for e in left if e["kind"] == "image"]
+    assert [e["text"] for e in left if e["id"].startswith("extra")] == ["two"]
+    before = deck.dumps()
+    with pytest.raises(ops.OpError):
+        ops.apply_all(deck, [{"op": "remove_element", "at": "s/extra1", "expect": "two"},
+                             {"op": "remove_element", "at": "s/title", "expect": "not what it says"}])
+    assert deck.dumps() == before
+
+
+def test_an_optional_op_that_is_refused_is_left_out(deck: Deck):
+    """`optional: true` (the editor's Delete with several selected): a refused op writes nothing and is reported as
+    kept, the others apply; a stale `expect` is still a refusal, so nothing someone else changed is removed. A list
+    of nothing but refused optional ops is refused."""
+    out = ops.apply_all(deck, [
+        {"op": "remove_element", "at": "txt/body.2", "expect": "three", "optional": True},
+        {"op": "remove_element", "at": "txt/body.1", "expect": "changed by an agent", "optional": True},
+        {"op": "remove_element", "at": "ag/items.a", "optional": True},             # the deck's agenda: set_agenda
+        {"op": "remove_element", "at": "txt/body.0", "expect": "one", "optional": True},
+    ])
+    assert out[1].startswith("kept txt/body.1: ") and "changed since you saw it" in out[1]
+    assert out[2] == "kept ag/items.a: agenda items are removed with set_agenda"
+    assert reload(deck).doc["slides"][2]["body"] == ["two"] and len(reload(deck).doc["agenda"]) == 2
+    before = deck.dumps()
+    with pytest.raises(ops.OpError, match="nothing could be done: kept ag/items.a"):
+        ops.apply_all(deck, [{"op": "remove_element", "at": "ag/items.a", "optional": True}])
+    with pytest.raises(ops.OpError):                                                  # not optional: the list refuses
+        ops.apply_all(deck, [{"op": "remove_element", "at": "txt/body.0", "expect": "two", "optional": True},
+                             {"op": "remove_element", "at": "ag/items.a"}])
+    assert deck.dumps() == before
+
+
+def test_figure1_is_still_an_extra_of_that_name(tmp_path: Path):
+    """`figure1` names a slide's only figure without an id when nothing else has that name; an extra called
+    `figure1` is that extra."""
+    (tmp_path / "figures").mkdir()
+    Image.new("RGB", (400, 300), "white").save(tmp_path / "figures" / "a.png")
+    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: s\n    template: free\n    figures: [{src: figures/a.png}]\n"
+                                        "    extras:\n      - {id: figure1, type: text, text: a note, box: [600, 100, 200, 40]}\n", encoding="utf-8")
+    deck = Deck.load(tmp_path)
+    ops.apply(deck, {"op": "remove_element", "at": "s/figure1", "expect": "a note"})
+    slide = reload(deck).resolved()["slides"][0]
+    assert [e["id"] for e in slide["elements"] if e["kind"] == "image"] == ["figure"] and "extras" not in reload(deck).doc["slides"][0]
 
 
 def test_set_points_moves_an_arrow(deck: Deck):

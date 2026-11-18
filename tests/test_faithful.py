@@ -336,11 +336,13 @@ playwright = pytest.importorskip("playwright.sync_api")
 def _browser():
     from playwright.sync_api import sync_playwright
     p = sync_playwright().start()
-    try:
-        return p, p.chromium.launch()
-    except Exception:                                                                       # noqa: BLE001
-        p.stop()
-        pytest.skip("Playwright's Chromium is not installed")
+    for channel in (None, "chrome"):                     # no Playwright download: the Google Chrome already installed
+        try:
+            return p, p.chromium.launch(channel=channel) if channel else p.chromium.launch()
+        except Exception:                                                                   # noqa: BLE001
+            pass
+    p.stop()
+    pytest.skip("Playwright's Chromium is not installed")
 
 
 def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_clickable_element(imported):
@@ -409,12 +411,24 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         editor.wait_for_timeout(400)
         editor.keyboard.press("ControlOrMeta+a")
         editor.keyboard.type("Changed point")
-        editor.keyboard.press("Shift+Enter")
-        editor.keyboard.type("Second line")
         editor.keyboard.press("Enter")
+        editor.keyboard.type("Second line")
+        editor.keyboard.press("Escape")
         editor.wait_for_timeout(1000)
         edited = next(x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"] if x["id"] == body["id"])
         assert edited["text"] == "Changed point\nSecond line" and edited["lines"] == body["lines"] and "\n\n" not in edited["text"]
+        # Enter at its end: a third line, with the bullet and indent of the line it was typed from
+        editor.locator(f'#stage [data-el="{body["id"]}"] .txt').dblclick()
+        editor.wait_for_timeout(400)
+        editor.keyboard.press("ControlOrMeta+a")
+        editor.keyboard.press("ArrowRight")                                                 # the caret at the end
+        editor.keyboard.press("Enter")
+        editor.keyboard.type("A third line")
+        editor.keyboard.press("Escape")
+        editor.wait_for_timeout(1000)
+        third = next(x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"] if x["id"] == body["id"])
+        assert third["text"] == "Changed point\nSecond line\nA third line" and third["lines"] == body["lines"] + [body["lines"][1]]
+        assert editor.locator(f'#stage [data-el="{body["id"]}"] .para[data-bu]').count() == 3
     finally:
         browser.close()
         p.stop()

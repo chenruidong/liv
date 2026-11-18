@@ -28,7 +28,8 @@ p6 · auc"). `livedeck sel .` prints it: page, slide, step and element, and for 
 data, settings and the redraw command, with the record's age. Exit 0 only when an element is selected and the record
 is current; otherwise it lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same
 to each prompt as a `livedeck selection:` line (the SELECTION of an agent's brief). `sel` names the element as
-`slide/element`, which `show`, `fig` and `callout` take as it is; a figure the user names instead goes by any of its
+`slide/element`, which `show`, `fig` and `callout` take as it is (several selected at once, "3 elements: ...", are each
+named so, and "these" means all of them); a figure the user names instead goes by any of its
 names (the note under `fig` in Commands).
 
 1. **Start with `livedeck show . N`** (N = the page number the user says, or a slide id). One call prints the slide
@@ -158,7 +159,8 @@ set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text or box you saw) so a stale edit is
-refused instead of overwriting someone else's change.
+refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types
+in the editor's text boxes); a bullet holding one is still one bullet.
 
 `.livedeck/state.json` is the selection record behind `livedeck sel` (use `sel`: it checks the record against the
 deck and says when it is stale); `.livedeck/lint.json` and `.livedeck/layout.json` hold the latest lint and measured

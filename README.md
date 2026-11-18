@@ -108,7 +108,9 @@ the editor on 8781 logs which kind of request came from which device (never what
   one, and dropping an image from the Finder adds a figure (on the slide) or a new slide (on the filmstrip).
 - **Stage (centre):** the slide at the size you will project. Click selects, a second click (or a double-click) edits text, a click inside
   a selected text box edits all its bullets, drag moves,
-  handles resize, snap guides appear against other elements. Red outline means overflow. The strip below has the build
+  handles resize, snap guides appear against other elements. A drag from empty stage (or from the grey around the
+  slide) selects every element with a part in its rectangle, and Shift-click adds or drops one: several selected move
+  together (drag any of them, or the arrow keys) and Delete removes them all, each in one undo. Red outline means overflow. The strip below has the build
   steps; what other steps show stays on the stage, faint (figures tagged with their step), so nothing seems missing
   at step 1. The projector and the PDF show only the step.
 - **Inspector (right, top):** position, size, font size (the deck's floor, 18 unless its theme says), alignment, bold and italic, step and until, the
@@ -118,19 +120,26 @@ the editor on 8781 logs which kind of request came from which device (never what
 - **Lint:** there is no panel. The pill in the top bar counts the findings of the whole deck, the filmstrip and the slide
   menu show a dot or a badge per slide, and a dot on the stage marks the element (just outside its top-right corner).
   **Click a dot** and the element is selected and a note opens beside it: each finding's level, rule and message, and a
-  button for its fix when it has one (reset the size, move the text to the notes, ...; Undo is in the toast). **Click the
+  button for its fix when it has one (reset the size, move the text to the notes, ...; Cmd-Z undoes it). **Click the
   error or warning badge above the stage** for the same note listing the whole slide, including findings that have no
   element, such as the word budget. Esc, a click anywhere else, another slide or the x closes the note. Lint stays a
   badge: nothing in the note blocks editing, presenting or export.
 - **Speaker notes (right, bottom):** never projected; dense material belongs here.
+- **Messages (bottom left):** only failures, in red. An edit that works says nothing (the slide shows it, Cmd-Z or
+  Undo takes it back), and neither does an undo, a redo, a change Claude or another editor writes, a save, an export
+  or a key that does nothing (Cmd-Z with nothing to undo, N with no text selected, `[` at the floor). A red message
+  says why an edit was not saved (deck.yaml changed under it: your text and "Apply anyway"; deck.yaml does not load)
+  or why an undo, a redraw, an upload, a save or an export failed.
 - **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
+  Export PDF reads "Exporting…" while it prints, then "Open PDF" beside it opens the file (`build/`); the status pill
+  shows the commit a Save made.
   The chip "Claude sees: p6 · auc" is what "this" means to Claude Code: the page and the element you last selected
   (the slide alone after Esc). With two editor windows it follows the one you last clicked in, and the other says so.
 
 | Key | Action |
 | --- | --- |
-| Double-click text, or click it again when selected | edit; Enter commits, Shift-Enter new line, Esc cancels |
-| Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc or a click outside: done (one undo) |
+| Double-click text, or click it again when selected | edit; Enter starts a new line (in a bullet: a new bullet below it with the caret in it, split at the caret, and typing goes on there; on This week and Overview: a new point), Shift-Enter a line break inside a bullet; Esc, Cmd-Enter or a click outside: done, the text kept, and after Enter in a bullet the bullet you were typing is selected; Ctrl-Z or Cmd-Z: backs the whole edit out (right after it: undoes it); Tab: done, the next text |
+| Click inside a selected text box | edit all its bullets as one text: Enter a new bullet, Shift-Enter a line break inside the bullet, Backspace at a line's start joins it to the line above, Tab / Shift-Tab in and out (weekly), Esc, Cmd-Enter or a click outside: done (one undo); Ctrl-Z or Cmd-Z backs it all out |
 | Arrows / Shift | nudge 1 pt / 10 pt; Cmd-arrows resize |
 | `[` `]` | font size -2 / +2 (the deck's floor, 18 unless its theme says) |
 | `0` | reset the box to the template |
@@ -139,14 +148,15 @@ the editor on 8781 logs which kind of request came from which device (never what
 | `,` `.` | previous / next step (rolls over to the previous / next slide); Up / Down with nothing selected: slides |
 | Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free (weekly decks: last week, this week, overview, point, summary, free); add a slide (weekly: a point of this section) |
 | Shift-S | split the body lines into one step each |
-| Cmd-Z, Shift-Cmd-Z | undo, redo |
+| Cmd-Z (or Ctrl-Z), Shift-Cmd-Z | undo, redo |
 | Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
 | Drag an arrow | moves it (arrow keys nudge it) |
 | `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
 | Tab, Shift-Tab | weekly decks, with a bullet selected or being edited: one level in or out (on This week a point becomes a section and back; + bullet there adds a point below the selected line) |
 | Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |
-| Backspace | remove the selected element |
+| Backspace | remove the selected element (or all the selected ones) |
+| Drag on empty stage, Shift-click | select every element with a part in the rectangle (Shift: add to the selection); add or drop one. Several selected: a drag of any of them, or the arrows, moves them all; Backspace removes them all; one undo each |
 | Click a lint dot, or the error / warning badge above the stage | read the finding (rule, message, fix); Esc or a click elsewhere closes it |
 | Alt-click an agenda item | focus it (on an agenda slide; the focus menu next to the template does the same) |
 
@@ -232,7 +242,8 @@ LiveDeck includes the selected slide and element with each prompt, so you can le
 For Codex, start the chat in the deck folder. Trust the project and review and enable the LiveDeck
 `UserPromptSubmit` hook with `/hooks` in the Codex CLI. For an existing deck, run `livedeck guide mydeck` first.
 The editor’s top bar shows the selection. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
-the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook. It exits
+the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook; several
+elements selected at once (a drag across the stage, Shift-click) are listed one by one, and “these” means all of them. It exits
 non-zero with the candidates when nothing is selected, when the element is gone, or when the record is stale (the
 editor page that made it is closed and the selection is more than 10 minutes old); the agents then ask instead of
 guessing.

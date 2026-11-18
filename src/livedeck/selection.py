@@ -5,9 +5,9 @@ something (``server.Session.set_state`` -> ``.livedeck/state.json``); ``read`` a
 that record and for whether the page that made it is still open, and falls back to the file.  ``resolve`` checks the
 record against the deck as it is now and says how far it can be trusted:
 
-    selected   an element is selected, and the record is current
+    selected   an element (or several: a drag across the stage, Shift-click) is selected, and the record is current
     slide      a slide is open and no element is selected (its figures are the candidates)
-    gone       the recorded slide or element is no longer in the deck
+    gone       the recorded slide or element (any of several) is no longer in the deck
     stale      the page that made the record is closed (or no editor runs) and the selection is older than ``FRESH_S``
     none       nothing was ever recorded
 
@@ -73,10 +73,11 @@ def _slide_info(slide: dict) -> dict:
 
 
 def resolve(resolved: dict, rec: dict, now: dt.datetime | None = None) -> dict:
-    """The record ``rec`` (from ``read``) against the resolved deck: ``{status, why, slide, step, element, at, age_s,
-    editor, open, source, candidates, candidates_from}`` (module docstring).  ``element`` is ``{id, kind, role, at:
-    "slide/element", text?, src?}``; ``candidates`` are figures ``{page, slide, figure, src}``: the open slide's, or
-    the deck's when no slide is known."""
+    """The record ``rec`` (from ``read``) against the resolved deck: ``{status, why, slide, step, element, elements, at,
+    age_s, editor, open, source, candidates, candidates_from}`` (module docstring).  ``elements`` are the selected
+    elements, each ``{id, kind, role, at: "slide/element", text?, src?}`` (several when the record's ``selections``
+    names them); ``element`` is the one selected element, None when there are none or several; ``candidates`` are
+    figures ``{page, slide, figure, src}``: the open slide's, or the deck's when no slide is known."""
     state = rec.get("state") or {}
     now = now or dt.datetime.now().astimezone()
     at, seconds = state.get("at"), None
@@ -86,7 +87,7 @@ def resolve(resolved: dict, rec: dict, now: dt.datetime | None = None) -> dict:
     except (TypeError, ValueError):
         at = None
     slides = resolved.get("slides") or []
-    out = {"status": "none", "why": None, "slide": None, "step": state.get("step") or 1, "element": None, "at": at,
+    out = {"status": "none", "why": None, "slide": None, "step": state.get("step") or 1, "element": None, "elements": [], "at": at,
            "age_s": None if seconds is None else round(seconds, 1), "editor": rec.get("editor"), "open": rec.get("open"),
            "source": rec.get("source"), "candidates": [], "candidates_from": "deck"}
     everywhere = [c for s in slides for c in _figures(s)]
@@ -99,23 +100,35 @@ def resolve(resolved: dict, rec: dict, now: dt.datetime | None = None) -> dict:
                    candidates=everywhere[:MAX_CANDIDATES])
         return out
     out.update(slide=_slide_info(slide), candidates=_figures(slide), candidates_from="slide")
-    wanted = state.get("selection")
-    el = next((e for e in slide.get("elements") or [] if e["id"] == wanted), None) if wanted else None
-    if wanted and el is None:
-        out.update(status="gone", why=f"the recorded element {wanted!r} is no longer on slide {slide['id']}")
+    many = [str(x) for x in state["selections"]] if isinstance(state.get("selections"), list) else []
+    wanted = many if len(many) > 1 else [str(state["selection"])] if state.get("selection") else []
+    by_id = {e["id"]: e for e in slide.get("elements") or []}
+    missing = [w for w in wanted if w not in by_id]
+    if missing:
+        what = f"element {missing[0]!r} is" if len(missing) == 1 else f"elements {', '.join(map(repr, missing))} are"
+        out.update(status="gone", why=f"the recorded {what} no longer on slide {slide['id']}")
         return out
-    if el is not None:
-        out["element"] = {"id": el["id"], "kind": el.get("kind"), "role": el.get("role"), "at": f"{slide['id']}/{el['id']}",
-                          **({"text": el["text"]} if el.get("kind") == "text" else {}),
-                          **({"src": el.get("src")} if el.get("kind") == "image" else {})}
+    out["elements"] = [_element(slide, by_id[w]) for w in wanted]
+    if len(wanted) == 1:
+        out["element"] = out["elements"][0]
     if rec.get("open") is not True and (seconds is None or seconds > FRESH_S):
         where = ("no editor of this deck is running" if not rec.get("editor")
                  else "the editor page that made it is closed" if rec.get("open") is False
                  else "the running editor is an older livedeck and cannot say whether its page is still open")
         out.update(status="stale", why=f"{where}, and the record is from {age(seconds)} (current for {FRESH_S // 60} min)")
         return out
-    out["status"] = "selected" if el is not None else "slide"
+    out["status"] = "selected" if out["elements"] else "slide"
     return out
+
+
+def _element(slide: dict, el: dict) -> dict:
+    return {"id": el["id"], "kind": el.get("kind"), "role": el.get("role"), "at": f"{slide['id']}/{el['id']}",
+            **({"text": el["text"]} if el.get("kind") == "text" else {}),
+            **({"src": el.get("src")} if el.get("kind") == "image" else {})}
+
+
+def _what(el: dict) -> str:
+    return f"figure, {el.get('src')}" if el.get("role") == "figure" else str(el.get("role") or el.get("kind"))
 
 
 def where(info: dict) -> str:
@@ -142,9 +155,12 @@ def line(info: dict, command: str) -> str | None:
         return None
     step = f", step {info['step']} of {info['slide']['steps']}" if info["slide"]["steps"] > 1 else ""
     tail = f"{age(info['age_s'])}; {live(info)}. Details: {command}"
+    els = info.get("elements") or []
+    if len(els) > 1:
+        listed = ", ".join(f"{el['id']} ({_what(el)})" for el in els)
+        return f"livedeck selection: {where(info)} / {len(els)} elements: {listed}{step}, selected {tail}"
     el = info.get("element")
     if el:
-        what = f"figure, {el.get('src')}" if el.get("role") == "figure" else str(el.get("role") or el.get("kind"))
-        return f"livedeck selection: {where(info)} / {el['id']} ({what}){step}, selected {tail}"
+        return f"livedeck selection: {where(info)} / {el['id']} ({_what(el)}){step}, selected {tail}"
     figures = ", ".join(c["figure"] for c in info["candidates"]) or "none"
     return f"livedeck selection: {where(info)}{step}, no element selected (figures on it: {figures}); recorded {tail}"
