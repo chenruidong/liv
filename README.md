@@ -265,6 +265,51 @@ agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck ne
 `.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json` and Codex’s
 `.codex/hooks.json` alongside any existing hooks.
 
+## Building a deck without Claude
+
+```bash
+livedeck build mydeck                 # deck.yaml from deck.py, every figure from its folder, check, lint, the PDF
+livedeck build mydeck --pull          # first copy again every table whose source file changed
+```
+
+A deck folder holds its own sources, and `livedeck build` makes again everything they derive, with no agent: each
+figure from its folder (`figures/<id>/draw.py`, `code/`, `data/`, `settings.json`), the PDF, and, when the folder has a
+`deck.py`, the slides. `deck.py` is the deck's own script. It prints the deck as JSON in `deck.yaml`'s own format, so a
+title can quote a number it computes from a table and a loop can make one slide per session; it is run with the python
+its first line names (`# python: ~/miniconda/envs/x/bin/python`):
+
+```python
+# python: ~/miniconda/envs/x/bin/python
+import csv, json
+acc = [float(r["accuracy"]) for r in csv.DictReader(open("figures/learning-curve/data/curve.csv"))]
+slides = [
+    {"id": "cover", "template": "free", "title": "Learning after a rule change",
+     "boxes": {"title": [64, 150, 800, 70]},
+     "extras": [{"id": "who", "type": "text", "text": "Toy data", "box": [64, 252, 600, 30], "style": {"size": 18}}]},
+    {"id": "learning", "template": "figure", "title": f"Accuracy reaches {acc[-1]:.2f} by trial {len(acc)}",
+     "figures": [{"id": "learning-curve", "src": "figures/learning-curve/figure.png"}]},
+]
+print(json.dumps({"livedeck": 1, "meta": {"title": "Learning"}, "theme": "theme.yaml", "slides": slides}))
+```
+
+The script gives text and boxes and measures nothing: the browser lays the text out, and what does not fit is a lint
+finding after the build (lint never fails a build). With `--pull`, the tables a figure folder copied from your analysis
+outputs (`figure.yaml`, `data`, rule `copied`) are copied again when their source changed; an extracted table is listed
+for you to bring in. Every file a build replaces is kept under `.livedeck/build/<time>/`, and the build says where.
+
+**Edits made in the editor and a rebuild.** A rebuild writes what `deck.py` prints, so it would drop a slide edit made
+in the editor. It never does that silently: the build marks the `deck.yaml` it writes (`meta.built`, a hash of the
+deck) and replaces a `deck.yaml` only while it is still exactly what a build wrote. After an edit it stops, changes
+nothing, and lists what differs (`p2 learning/title: 'old' -> 'new'`), so you can put the edit into the deck's source
+(`deck.py` and the files it reads; or ask Claude to); once `deck.py` prints the deck as edited, the build goes through.
+`--discard-edits` replaces the file and keeps the edited one. So: which slides there are, their order, text, numbers,
+steps, notes and boxes belong in the deck's source; the editor is for presenting, lint, trying a wording or a layout,
+and figure settings, which live in the figure folder and survive every rebuild. A deck without a `deck.py` (a weekly
+deck, an imported one) is unaffected:
+its `deck.yaml` stays the source and a build only redraws its figures. Opening the editor, selecting, undoing an edit,
+`fig --set`, `lint`, `export` and `shot` are not edits. The exit code is 1 when the deck was not built (the script
+failed, an edited deck was refused, a figure did not draw, `check` found errors). Details: [docs/CONTRACT.md](docs/CONTRACT.md) §6.
+
 ## Weekly decks
 
 The lab's weekly-meeting template (`projects/presentation/reference/weekly_template.pdf` in Dropbox) is a kind of deck
@@ -340,7 +385,8 @@ src/livedeck/
   importer.py    `livedeck import`: a .pptx (through pptx.py) or a v0 slides.py into a livedeck folder; refuses the rest
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
-  cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider
+  cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
+  build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
   guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`),
                  and the editor selection hook for Claude Code and Codex (.claude/settings.json, .codex/hooks.json)

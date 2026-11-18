@@ -4,6 +4,7 @@
     livedeck cache check . ID         # redraw it from the cache with its default settings, compare with the original
     livedeck cache list .             # the cached figures: source, code, data, check
     livedeck py . ID -c "..."         # run python in the figure's folder and environment, against its data/
+    livedeck build . --pull           # copy again every table whose source changed, then redraw (build.py; pull below)
 
 A cache folder, ``figures/<id>/`` (docs/CONTRACT.md §8)::
 
@@ -46,6 +47,7 @@ ACCEPTED = RASTER + (".svg", ".pdf")
 DATA_SUFFIXES = (".csv", ".tsv", ".json", ".parquet", ".feather", ".npz", ".npy", ".pkl", ".pickle", ".h5", ".hdf5",
                  ".mat", ".txt", ".yaml", ".yml")
 CODE_ROOTS = "LIVEDECK_CODE"           # folders holding code clones (os.pathsep-separated); default ~/code
+SKELETON_MARK = "draw.py is not filled in yet"          # what the skeleton draw.py says when it is run (DRAW_SKELETON)
 
 
 class CacheError(Exception):
@@ -285,21 +287,30 @@ def image_info(path: Path) -> dict:
     return out
 
 
-def _copy_images(path: Path, folder: Path) -> None:
+def _copy_original(path: Path, folder: Path) -> Path:
+    """``original.<ext>`` (a PDF also as ``original.png``, a raster the browser can show) from the file as found;
+    returns the file a slide can show.  ``figure.*`` is not touched."""
     suffix = path.suffix.lower()
-    for old in list(folder.glob("original.*")) + list(folder.glob("figure.*")):
+    for old in folder.glob("original.*"):
         if old.suffix.lower() in ACCEPTED:
             old.unlink()
     shutil.copy2(path, folder / f"original{suffix}")
-    if suffix == ".pdf":                                # the browser shows no PDF: a raster of it for the slide
-        raster = folder / "original.png"
-        run = subprocess.run(["sips", "-s", "format", "png", "-Z", "2400", str(path), "--out", str(raster)],
-                             capture_output=True, text=True)
-        if run.returncode != 0 or not raster.exists():
-            raise CacheError(f"could not turn {path.name} into a PNG for the slide (sips: {run.stderr.strip()[-200:]})")
-        shutil.copy2(raster, folder / "figure.png")
-    else:
-        shutil.copy2(path, folder / f"figure{suffix}")
+    if suffix != ".pdf":
+        return folder / f"original{suffix}"
+    raster = folder / "original.png"                    # the browser shows no PDF: a raster of it for the slide
+    run = subprocess.run(["sips", "-s", "format", "png", "-Z", "2400", str(path), "--out", str(raster)],
+                         capture_output=True, text=True)
+    if run.returncode != 0 or not raster.exists():
+        raise CacheError(f"could not turn {path.name} into a PNG for the slide (sips: {run.stderr.strip()[-200:]})")
+    return raster
+
+
+def _copy_images(path: Path, folder: Path) -> None:
+    for old in folder.glob("figure.*"):
+        if old.suffix.lower() in ACCEPTED:
+            old.unlink()
+    shown = _copy_original(path, folder)
+    shutil.copy2(shown, folder / f"figure{shown.suffix}")
 
 
 def _source(path: Path, sha: str) -> dict:
@@ -691,9 +702,14 @@ def defaults(folder: Path) -> dict:
 def check(deck_dir: Path, key: str, figure: str | None = None) -> dict:
     """Redraw the figure from its cache with every setting at its default and compare it with the original, pixel
     by pixel; the result is kept as ``check`` in figure.yaml (``ok`` when no pixel differs)."""
+    deck_dir = Path(deck_dir).resolve()
+    return check_folder(deck_dir, resolve(deck_dir, key, figure))
+
+
+def check_folder(deck_dir: Path, folder: Path) -> dict:
+    """:func:`check` for a cache folder that is already known (``livedeck build --pull`` after it brought new data)."""
     from . import figs
     deck_dir = Path(deck_dir).resolve()
-    folder = resolve(deck_dir, key, figure)
     original = next((p for p in sorted(folder.glob("original.*")) if p.suffix.lower() in RASTER), None)
     if original is None:
         raise CacheError(f"{folder.name} has no raster original to compare with")
@@ -769,6 +785,140 @@ def listing(deck_dir: Path) -> list[dict]:
                      "entry": code.get("entry"), "data_files": len(data), "data_bytes": size, "check": card.get("check"),
                      "python": card.get("python")})
     return rows
+
+
+# ------------------------------------------------------------------------------ new data (livedeck build --pull) ---
+def drawable(folder: Path) -> bool:
+    """True when the folder's draw.py is filled in (there, and not the skeleton): livedeck can redraw the figure."""
+    try:
+        return SKELETON_MARK not in (Path(folder) / DRAW).read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def data_source(card: dict, record: dict) -> Path | None:
+    """The file a ``data`` record's table was copied from: its ``from`` as a path (``~`` for home; a relative one is
+    under the card's ``repo.path``).  None when the record names none."""
+    raw = str(record.get("from") or "").strip()
+    if not raw:
+        return None
+    path = Path(os.path.expanduser(raw))
+    if not path.is_absolute():
+        repo = card.get("repo") if isinstance(card.get("repo"), dict) else {}
+        if not repo.get("path"):
+            return None
+        path = Path(os.path.expanduser(str(repo["path"]))) / path
+    return path
+
+
+def pull(deck_dir: Path, keep: Path) -> list[dict]:
+    """Bring changed sources into every figure folder of the deck (``livedeck build --pull``; docs/CONTRACT.md §8).
+
+    A ``data`` record whose ``rule`` begins ``copied`` is copied again from its ``from`` when that file's sha256 is
+    no longer the table's (the record's ``sha256`` is updated); any other rule (``extracted: ...``) is only listed.
+    When the figure's own file (``source.path``) changed, ``original.*`` and ``source`` are replaced as ``livedeck
+    add`` does, but ``figure.*`` stays for the build to redraw from the folder at its settings (a folder without
+    drawing code takes the new picture as its figure too).  A folder that got anything new is checked again (``cache
+    check``).  Every file replaced is first copied under ``keep`` (``figures/<id>/...``).  Nothing outside the deck
+    is written.  Returns one row per table and per refreshed original or check: {figure, what, status, note?,
+    from?, kept?}; ``status`` is ``copied``, ``unchanged``, ``not pulled`` (another rule, or a ``file`` outside the
+    folder), ``source missing``, ``failed`` (a copy that went wrong), ``refreshed``, ``ok`` or ``differs``."""
+    deck_dir, keep = Path(deck_dir).resolve(), Path(keep)
+    rows: list[dict] = []
+    for folder in folders(deck_dir):
+        try:
+            card = read_card(folder)
+        except CacheError as error:
+            rows.append({"figure": folder.name, "what": CARD, "status": "failed", "note": str(error)})
+            continue
+        got_new = False
+        for k, record in enumerate(card.get("data") if isinstance(card.get("data"), list) else []):
+            if isinstance(record, dict) and record.get("file"):
+                row = _pull_table(folder, card, k, record, keep)
+                rows.append(row)
+                got_new = got_new or row["status"] == "copied"
+        row = _pull_original(folder, card, keep)
+        if row is not None:
+            rows.append(row)
+            got_new = got_new or row["status"] == "refreshed"
+        if got_new and drawable(folder) and any(p.suffix.lower() in RASTER for p in folder.glob("original.*")):
+            result = check_folder(deck_dir, folder)
+            if result.get("ok"):
+                rows.append({"figure": folder.name, "what": "check", "status": "ok", "note": "redraws the original exactly"})
+            elif result.get("error"):
+                rows.append({"figure": folder.name, "what": "check", "status": "failed", "note": str(result["error"]).splitlines()[-1][:200]})
+            else:
+                rows.append({"figure": folder.name, "what": "check", "status": "differs",
+                             "note": f"{result.get('pixels_changed')} of {result.get('of')} px differ from the original"
+                                     + (f"; old | new: {result['diff_png']}" if result.get("diff_png") else "")})
+    return rows
+
+
+def _keep(folder: Path, path: Path, keep: Path) -> str:
+    """Copy a file of a figure folder under ``keep`` before it is replaced; returns where it is now."""
+    target = keep / "figures" / folder.name / path.relative_to(folder)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, target)
+    return str(target)
+
+
+def _pull_table(folder: Path, card: dict, index: int, record: dict, keep: Path) -> dict:
+    name = str(record["file"])
+    row = {"figure": folder.name, "what": name}
+    rule = " ".join(str(record.get("rule") or "").split())
+    if not rule.lower().startswith("copied"):
+        return dict(row, status="not pulled", note=f"its rule is not `copied` ({rule[:80] or 'none'}): bring it in by hand")
+    dest = folder / name
+    if folder.resolve() not in dest.resolve().parents:
+        return dict(row, status="not pulled", note="its `file` is not inside this figure's folder")
+    source = data_source(card, record)
+    if source is None or not source.is_file():
+        return dict(row, status="source missing", note=f"{record.get('from') or 'no `from`'}: the table in the folder is kept")
+    try:
+        sha = _sha256(source)
+        if dest.is_file() and _sha256(dest) == sha:
+            return dict(row, status="unchanged")
+        kept = _keep(folder, dest, keep) if dest.is_file() else None
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.livedeck-tmp")
+        shutil.copy2(source, tmp)
+        os.replace(tmp, dest)
+        path = folder / CARD
+        doc = yamlio.load(path)
+        doc["data"][index]["sha256"] = sha
+        yamlio.write_atomic(path, yamlio.dumps(doc))
+    except (OSError, KeyError, IndexError, TypeError) as error:
+        return dict(row, status="failed", note=f"{error.__class__.__name__}: {error}")
+    return dict(row, status="copied", kept=kept, **{"from": _home(source)})
+
+
+def _pull_original(folder: Path, card: dict, keep: Path) -> dict | None:
+    """The figure as found, again, when its file changed (None when it did not, or when it has no file of its own)."""
+    source = card.get("source") if isinstance(card.get("source"), dict) else {}
+    if not source.get("path"):
+        return None
+    row = {"figure": folder.name, "what": "original"}
+    real = Path(os.path.expanduser(str(source["path"])))
+    if not real.is_file():
+        return dict(row, status="source missing", note=f"{source['path']}: the original in the folder is kept")
+    try:
+        sha = _sha256(real)
+        if sha == source.get("sha256"):
+            return None
+        redrawn = drawable(folder)
+        old = [p for p in sorted(folder.glob("original.*")) + ([] if redrawn else sorted(folder.glob("figure.*")))
+               if p.suffix.lower() in ACCEPTED]
+        kept = [_keep(folder, p, keep) for p in old]
+        if redrawn:
+            _copy_original(real, folder)
+        else:
+            _copy_images(real, folder)                  # nothing can redraw it: the new picture is its figure too
+        update_card(folder, source=_source(real, sha), check=None,
+                    refreshed={"at": _now(), "previous_sha256": source.get("sha256")})
+    except (OSError, CacheError) as error:
+        return dict(row, status="failed", note=f"{error.__class__.__name__}: {error}")
+    return dict(row, status="refreshed", kept=os.path.dirname(kept[0]) if kept else None, **{"from": _home(real)},
+                note=None if redrawn else "no drawing code in this folder: the new picture is its figure too")
 
 
 # ---------------------------------------------------------------------------------------------- quick python ---

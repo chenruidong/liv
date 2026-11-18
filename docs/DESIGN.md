@@ -246,11 +246,49 @@ font too small, built for the author's own iteration rather than for an audience
     record would have to tell them apart); the editor deciding what is removable (the server's rules, `extends` and
     the weekly sections, would have a second copy); resizing several at once, and an inspector that edits their style.
 
+27. **A deck builds without Claude** *(2026-11-18)*. The user had Claude make a talk from code and data, exported it to a .pptx and imported that, for three things:
+    slides made by a procedure, local code and data that redraw without an agent, and a mapping from each plot to its
+    code. The .pptx loses the last two. Asked what must survive, the user said: "same deck should be built outside of
+    claude, using local assets and code", "no need to adhere to template", and, on whether a rebuild regenerates the
+    pictures only or the slides too, "Slides too". So `livedeck build DECK` makes again everything a deck folder
+    derives from its sources, with no agent (CONTRACT §6, §8):
+    - **The folder is the build input; there is no second format.** A figure folder (decision 18) is the source of its
+      picture. The slides' source is `deck.py`, a script in the folder that prints the deck in deck.yaml's own format,
+      run with the analysis python, so a title can quote a number computed from a table and a loop can make a slide
+      per session. Considered and not taken: the v0 `slides.py` format (three kinds of slide, no free slide, it runs
+      inside livedeck's python, and two cached figures both became `figures/figure.png`); an ops file (static, no op
+      sets `theme`, it edits a deck instead of making one); a text template with placeholders (a new small language
+      that cannot loop).
+    - **In place, and only over its own output.** Figure folders hold sources (code, data, settings), so a build into
+      a new folder each time would copy them and leave several decks. The build stamps the deck.yaml it writes with a
+      hash of its data (`meta.built`) and replaces a deck.yaml only while it still fits that stamp. The stamp is in
+      the file, so it travels with the deck to another machine; nothing under `.livedeck/` is needed. `import` refuses
+      every existing deck.yaml; the build refuses every deck.yaml that is not its own unedited output.
+    - **Edits made in the editor.** A rebuild writes what `deck.py` prints, so a slide edit made in the editor is not
+      in it. The build therefore refuses to run over one, lists it by slide and element, and changes nothing; the
+      user (or Claude, asked to) puts the edit into the deck's source (`deck.py` and the files it reads: in the first
+      real deck the fixed part of the slides was a `slides.json`), and the build goes through once the script prints the
+      deck as edited. `--discard-edits` drops them and keeps the file. Figure tweaks made in the editor live in the
+      figure folder and survive. The working rule: which slides there are, their order, text, numbers, steps, notes
+      and boxes go in the deck's source; the editor is for presenting, lint, figure settings and trying a wording or
+      a layout.
+      Not built: replaying the editor's ops over the regenerated slides (allowed by decision 21, it is what
+      `ops.commit` does; but the journal has `undo` entries, hand edits are not in it and ops without `expect` would
+      apply blind, so it needs its own record of edits). Ruled out: merging two deck.yaml texts or their data
+      (decision 21: a second editing model; the three-way merge is in the Cut list).
+    - **Free slides.** The script gives each element its box, the theme carries what the deck shares, the browser
+      lays the text out and the lint, run after the build, says what does not fit. The build measures nothing and
+      shrinks nothing; lint findings never fail it.
+    - **A deck without a `deck.py`** keeps deck.yaml as its source: the build redraws its figures and never writes it.
+    - Not in this step: `build --init` (a `deck.py` for an existing deck), a figure folder made without a picture
+      (`add --new`), `new --theme`, running an extraction for `--pull`, the guide for a session that makes such a
+      deck.
+
 ## Spec: `deck.yaml`
 
 ```yaml
 livedeck: 1
-meta: {title: Learning by watching, author: Ruidong Chen, date: 2026-10-14}
+meta: {title: Learning by watching, author: Ruidong Chen, date: 2026-10-14}   # + built: {by, sha256}, in a deck `livedeck build` wrote from a deck.py
 theme: theme.yaml                      # optional: a file, or an inline mapping of theme overrides
 protect: [../live]                     # optional: folders livedeck never writes into (CONTRACT.md §8)
 figure_provider: {python: ~/env/bin/python, script: figure_provider.py}   # optional: how `livedeck fig` redraws

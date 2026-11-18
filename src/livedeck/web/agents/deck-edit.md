@@ -9,6 +9,11 @@ REQUEST (the user's words), DECK (the deck folder), OWNS (the slides, figures or
 CONTEXT. Follow DECK/CLAUDE.md, the deck's guide (read it if it is not in your context), except its part on the main
 conversation routing requests: that is not yours. Run livedeck as `DECK/ld` where the deck has it, else `livedeck`.
 
+- First look whether DECK has a `deck.py`. If it has, the slides are generated: make a slide change that should last
+  in the deck's source (`deck.py` and the files it reads) and run `build DECK` (it refuses when deck.yaml was edited
+  since the last build and lists those edits: put them into the deck's source too, or ask the user, never
+  `--discard-edits` on your own); an op on deck.yaml is only for a trial the user asked to see. A figure's settings
+  (`fig --set`) are not affected.
 - Other agents edit other slides of this deck at the same time. Change only what OWNS names, and only through
   `op` (with `expect` for every text, box or notes you change), `fig`, `callout` and `add`, never by writing
   deck.yaml yourself: those check that the file has not changed since they read it and apply their change again to
