@@ -24,9 +24,16 @@ font too small, built for the author's own iteration rather than for an audience
    Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor. *(2026-11-17: the floor is per deck, the
    user's call while importing a talk with 12-16 pt text: the theme's `floor`, 18 unless it says; an import sets it to the
    original's smallest text size; appendix and annotation floors never exceed it; lint and the stepper read the same value.)*
-5. **The server is off the hot path.** Typing is local; a commit (Enter, blur, drop) posts one op; the server applies
+5. **The server is off the hot path.** Typing is local; a commit (Esc, Cmd-Enter, blur, drop) posts one op; the server applies
    it to the ruamel model, writes `deck.yaml` atomically, journals it and pushes the resolved deck over SSE (~10 ms on
-   localhost). Drags move the DOM directly and post `set_box` on drop.
+   localhost). Drags move the DOM directly and post `set_box` on drop. *(2026-11-18: Enter in a text box starts a new
+   line, the user's call; it used to commit. A line break is a newline in the text (`.txt` is `pre-wrap`); in a slide's
+   own bullets Enter is a new bullet with the caret in it, typed at once ("enter should create new bullet and edit
+   text": no box outline, the bullet typed in is the selection afterwards; the box's editor runs underneath, so the
+   bullets are one `set_body`), on This week and Overview a new point, and Shift-Enter a line break inside the bullet.
+   Esc, Cmd-Enter and a click outside end every edit and keep the text, as in slide editors and the box's editor. The
+   cancel is Ctrl-Z ("cancel: use ctrl-z"), Cmd-Z alike: during an edit it backs the whole edit out, not the last
+   word, so the key means the same as right after the edit, when it undoes it (an undo waits for the edit's op).)*
 6. **Every op carries `expect`** (the old text or box) and is refused when stale, so the GUI and Claude Code never
    clobber each other silently. Undo/redo restore the exact previous file text and refuse if the file moved meanwhile.
 7. **Export = one-shot headless Chrome printing the static `/print` page** (no SSE on that page), `@page 960pt 540pt`,

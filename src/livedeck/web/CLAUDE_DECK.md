@@ -151,7 +151,8 @@ set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text or box you saw) so a stale edit is
-refused instead of overwriting someone else's change.
+refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types
+in the editor's text boxes); a bullet holding one is still one bullet.
 
 `.livedeck/state.json` is the selection record behind `livedeck sel` (use `sel`: it checks the record against the
 deck and says when it is stale); `.livedeck/lint.json` and `.livedeck/layout.json` hold the latest lint and measured
