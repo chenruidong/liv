@@ -280,9 +280,52 @@ font too small, built for the author's own iteration rather than for an audience
       lays the text out and the lint, run after the build, says what does not fit. The build measures nothing and
       shrinks nothing; lint findings never fail it.
     - **A deck without a `deck.py`** keeps deck.yaml as its source: the build redraws its figures and never writes it.
-    - Not in this step: `build --init` (a `deck.py` for an existing deck), a figure folder made without a picture
-      (`add --new`), `new --theme`, running an extraction for `--pull`, the guide for a session that makes such a
-      deck.
+    - Not in this step: `build --init` (a `deck.py` for an existing deck: decision 28), a figure folder made without a
+      picture (`add --new`), `new --theme`, running an extraction for `--pull`, the guide for a session that makes
+      such a deck.
+28. **A handed-over deck gets its source and its figure code by command** *(2026-11-18)*. The first real deck through
+    `livedeck build` came from a chat as a .pptx and a handoff folder (scripts, tables, a manifest row per picture).
+    Two things were done by hand, in two scripts of 220 lines: the slides' source was written from the imported
+    deck, and five figure folders were filled from the manifest. The user asked for both as commands.
+    - **`livedeck build --init`** writes the source of a deck that has none. The fixed part of the slides is a JSON
+      file, `slides.json`, in deck.yaml's own format, written so that a person can edit it (a box on one line), and
+      `deck.py` prints it: JSON because the script reads it with the standard library of any python; a YAML file would
+      need a YAML reader in the analysis python, or a new protocol in which livedeck feeds the script. `--init` also
+      writes the stamp, so the first build writes nothing and nobody needs `--discard-edits` to start.
+    - **Where the fixed part lives** is recorded on the first line of `deck.py` (`# fixed: slides.json`), beside the
+      `# python:` line, not in deck.yaml: the deck's data stays what it was, and the stamp is the only thing `--init`
+      adds to it. Nothing reads the line yet; a write-back of editor edits would (not built).
+    - **Ids are kept.** In the trial the 27 slide ids of the import were replaced by the chat's own; `--init` never
+      renames. A deck could only be born with ids from a manifest, at import; that is the user's call and not built.
+    - **`livedeck fill DECK HANDOFF`** amends decision 24, which kept the tying of a picture to its code out of
+      livedeck. What stays of 24: nothing is searched, hashed or matched by likeness. The manifest was written by the
+      generator and says which picture each script drew; a row is matched to one figure by slide number and alt text,
+      exactly as the import kept them (34 of 34 figure folders had exactly one row), and a row that fits none or
+      several is reported, not guessed. It copies scripts and tables and writes the card; it runs nothing that was
+      handed over, refuses a path that leaves the handoff folder and leaves a folder that already has drawing code.
+    - **Handed-over code waits for the user's word.** Filling a folder made it drawable, so the next `fig`, `build`
+      or settings control would have run a script nobody had read. Asked whether such code should wait before its
+      first draw, the user said: "Yes, wait". A folder `fill` wrote into therefore waits until `livedeck allow` has
+      recorded the word in its card. The check sits where a figure's code is started (`cache.draw` and
+      `cache.run_python`), so no path can miss it, and nothing of the script runs before, not even an import. A build
+      with waiting figures goes through and keeps their pictures: waiting is a state, not a failure. Naming the python
+      (`fill --python`) is not the word: it is part of the same command that copied the code, and the word has to be
+      an act of its own, after the reading. The word stays, because the code it was given for can no longer change
+      without a person's hands (`fill` leaves such a folder alone; after the word `--pull` takes only what a reader
+      parses, a plain table or a picture by its name, and lists a changed `.py`, pickle or file of a type it does
+      not know as not pulled: a file a script loads can be code as much as the script is). An agent reads the
+      scripts and says what they do; it does not give the word (the guides say so, as for `--discard-edits`; nothing
+      in the command can tell a person from an agent).
+    - **Filled or copied.** A script with `draw(data, out, *, options)`, the form the chat was asked for, becomes a
+      working `draw.py` with every option as a setting (the file names it is given go in as string literals: a name
+      from a manifest is data, never a piece of the file). Any other script (the two composites of that deck, built
+      around constants and a `main()`) is copied and its `draw.py` left to a person: generating a call into code of
+      unknown shape would be a guess.
+    - Not built: the write-back of editor edits into the fixed file, ids from a manifest, slider hints for the
+      settings, the origin of an uploaded picture written into its card. Nor are three known limits of the wait
+      closed: its refusal names `draw.py` and `code/` to read, but not the files in `data/` that a script could load
+      as code; it prints file names as they are, so a crafted name could reword the instruction; and the word is not
+      tied to file contents, so a pull between the reading and `allow` can still change a file of a waiting figure.
 
 ## Spec: `deck.yaml`
 
@@ -436,5 +479,6 @@ stale_figure and four rules of their own:
 The Python layout engine and matplotlib PDF renderer, FreeType wrapping, shrink-to-fit, "(cont.)" pages, the
 side/below reading-guide templates, folder-overlay versions (git replaces them), editing figure text through source
 mapping, re-importing an edited .pptx with a three-way merge (the import itself is in: decision 24), the Google Slides
-API and Keynote scripting (both export a .pptx), matching or searching figures against analysis code (decision 24),
+API and Keynote scripting (both export a .pptx), matching or searching figures against analysis code (decision 24;
+`livedeck fill` reads the generator's own manifest and still searches nothing: decision 28),
 Moveable/Selecto.

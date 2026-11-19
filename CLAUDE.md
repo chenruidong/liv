@@ -84,7 +84,8 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
   op (`Session.catch_up`) instead of waiting for the watcher. Every new writer of deck.yaml goes through these.
   `livedeck build` (`build.py`, CONTRACT §6) is such a writer in a deck that has a `deck.py`: it writes through
   `Deck.save()`, replaces a deck.yaml only while that still fits the stamp the build put in it (`meta.built`, a hash of
-  the deck's data), refuses an edited one and names the edits, and keeps what it replaces under `.livedeck/build/`.
+  the deck's data), refuses an edited one and names the edits, and keeps what it replaces under `.livedeck/build/`;
+  `build --init` writes only that stamp, the same way, into a deck that has no `deck.py` yet.
 
 ## Where state lives
 

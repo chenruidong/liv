@@ -81,10 +81,12 @@ original render by 0.7 % of the page's luminance (the earlier template mapping: 
 slide, a title with one to three pictures the figure slide, a title with bullets the text slide, the rest free slides).
 
 Every picture is a plain image in the figure cache, `figures/<id>/` (see Weekly decks), and the deck works without
-anything else: editor, lint, export. **Linking a picture to the code that draws it is not a livedeck function:**
-livedeck never looks for, matches or hashes a figure against analysis code. A picture is linked by filling its folder:
-`figure.yaml` (`code`, `python`, `data`) and `draw.py`, by hand or by asking Claude to walk you through it (the deck's
-`CLAUDE.md`, "Linking a picture to its code"). `livedeck fig` then redraws it from code. A slides.py of the v0 deck
+anything else: editor, lint, export. **Which code draws a picture is not something livedeck works out:** it never
+looks for, matches or hashes a figure against analysis code. A picture is linked by filling its folder: `figure.yaml`
+(`code`, `python`, `data`) and `draw.py`, by hand, by asking Claude to walk you through it (the deck's `CLAUDE.md`,
+"Linking a picture to its code"), or, when the deck came with a handoff folder whose manifest names each plot's
+script, with `livedeck fill` (see "A deck that came with its scripts"), which copies what the manifest names and
+searches nothing. `livedeck fig` then redraws it from code. A slides.py of the v0 deck
 still imports the same way. Either import makes a new deck: a folder that already holds a `deck.yaml` is refused, so an
 import never replaces a deck you have edited.
 
@@ -295,7 +297,10 @@ print(json.dumps({"livedeck": 1, "meta": {"title": "Learning"}, "theme": "theme.
 The script gives text and boxes and measures nothing: the browser lays the text out, and what does not fit is a lint
 finding after the build (lint never fails a build). With `--pull`, the tables a figure folder copied from your analysis
 outputs (`figure.yaml`, `data`, rule `copied`) are copied again when their source changed; an extracted table is listed
-for you to bring in. Every file a build replaces is kept under `.livedeck/build/<time>/`, and the build says where.
+for you to bring in. In a figure whose code was handed over and has your word (below), a pull takes only plain tables
+and pictures (`.csv`, `.tsv`, `.txt`, `.json`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`): a changed file of any other
+type could be loaded as code, so the build names it and leaves the copy you read; read the new one and copy it in
+yourself. Every file a build replaces is kept under `.livedeck/build/<time>/`, and the build says where.
 
 **Edits made in the editor and a rebuild.** A rebuild writes what `deck.py` prints, so it would drop a slide edit made
 in the editor. It never does that silently: the build marks the `deck.yaml` it writes (`meta.built`, a hash of the
@@ -309,6 +314,42 @@ deck, an imported one) is unaffected:
 its `deck.yaml` stays the source and a build only redraws its figures. Opening the editor, selecting, undoing an edit,
 `fig --set`, `lint`, `export` and `shot` are not edits. The exit code is 1 when the deck was not built (the script
 failed, an edited deck was refused, a figure did not draw, `check` found errors). Details: [docs/CONTRACT.md](docs/CONTRACT.md) §6.
+
+**A source for a deck that has none.** `livedeck build mydeck --init` turns a deck that has only a `deck.yaml` (an
+imported one, one made by hand) into a generated one: it writes `slides.json`, the slides exactly as they are, with
+their ids and every key, in a form you can edit, and a small `deck.py` that prints that file, and it marks `deck.yaml`
+as built. Nothing else changes, and the next `livedeck build` has nothing to write. From then on a slide change that
+should last goes into `slides.json`, and a text that quotes a number can be computed in `deck.py`. It refuses a deck
+that already has a `deck.py`.
+
+**A deck that came with its scripts.** A deck made elsewhere (a chat that cannot run livedeck) can arrive as a `.pptx`
+plus a handoff folder: the scripts that drew its plots, their tables, and a `manifest.csv` with one row per picture
+(`slide_number`, `alt_text`, `script_file`, `data_files`, `options`). After `livedeck import`, `livedeck fill mydeck
+HANDOFF` puts each script and its tables into the folder of the figure the row names, by slide number and alt text
+exactly, with the script's named options as the figure's settings:
+
+```bash
+livedeck import talk.pptx -o mydeck
+livedeck fill mydeck handoff/ --python ~/miniconda/envs/x/bin/python   # 3 filled, 2 copied, 41 no script (of 46 rows)
+livedeck build mydeck --init
+livedeck build mydeck                 # goes through: "3 wait for your word", their handed-over pictures are shown
+# read mydeck/figures/<id>/draw.py and code/ for each figure that waits, then:
+livedeck allow mydeck image-13-1 image-13-4 image-23-1
+livedeck build mydeck                 # now their scripts run and the three figures are redrawn
+```
+
+`fill` only copies files and writes each figure's card: it runs none of the scripts, refuses a path that leaves the
+handoff folder, and leaves a folder that already has drawing code. `--python` names the python that has the scripts'
+packages in each card it fills. **Handed-over code waits for your word.** Until you give it with `livedeck allow`,
+nothing runs a filled figure's code: `livedeck fig`, the figure settings in the editor and `livedeck cache check`
+refuse and say where the code is to read, and a build goes through with the picture the figure came with. `livedeck
+allow mydeck` lists the figures that wait; `--all` takes them all. The word is recorded in the figure's card and
+stays; neither `fill` (with `--python` or run again) nor `--pull` gives it. The wait has three known limits: the
+refusal names `draw.py` and `code/` to read, but not the files in `data/` that a script could load as code (a pickle,
+a `.py`); it prints file names as they are, so a crafted name could reword the instruction; and your word is not tied
+to file contents, so a `--pull` between your reading and `livedeck allow` can still change a file of a figure that
+waits. A script that has no `draw(data, out, *, options)` function is copied but its `draw.py` is left for you to
+write. A row that fits no figure, or several, is reported and nothing is guessed.
 
 ## Weekly decks
 
@@ -386,7 +427,9 @@ src/livedeck/
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
-  build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF
+  build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF;
+                 `--init`: the source (slides.json, deck.py) of a deck that has none
+  handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
   guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`),
                  and the editor selection hook for Claude Code and Codex (.claude/settings.json, .codex/hooks.json)

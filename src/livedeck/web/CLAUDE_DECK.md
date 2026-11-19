@@ -14,7 +14,8 @@ prints, and refuses to run over a `deck.yaml` that was edited since. So a change
 number, a box, a step, notes, a new or removed slide, the order) goes into the deck's source (`deck.py` and the files
 it reads, a `slides.json` for instance), followed by `livedeck build .`; an edit of `deck.yaml` (an op, the editor) is
 a trial that the next build lists and stops at. A figure's settings (`livedeck fig . N --set`) live in its folder and
-are not affected. Without a `deck.py` the rest of this guide applies as it is.
+are not affected. Without a `deck.py` the rest of this guide applies as it is; `livedeck build . --init` gives such a
+deck a source (`slides.json` and a `deck.py` that prints it), only when the user asks for a generated deck.
 
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
@@ -65,7 +66,14 @@ images repeated on a slide stay plain image extras, `figures/<name>.png`, with n
 - `settings.json` and a `draw.py` skeleton.
 
 Nothing has to be linked: the deck works as it is. livedeck never looks for a picture's code, and neither do you
-unless the user asks you to link one. When they do:
+unless the user asks you to link one. When they do, and the deck came with a handoff folder (a `manifest.csv` that
+names, per picture, its slide number, alt text, script and data), `livedeck fill . HANDOFF` does step 2 below for every
+row that names a script and reports the rows it could not place (`--python PY` names their python in the cards). A
+figure it filled **waits for the user's word**: `fig`, `build`, `cache check` and the editor refuse to run its code
+until `livedeck allow . ID` has been given. Read `figures/<id>/draw.py` and `code/`, tell the user what the scripts do
+(what they read, what they write, anything that is not drawing), and let the user give the word; never run `livedeck
+allow` on your own, as you never use `--discard-edits` on your own. After it, go on with steps 3 and 4 (a figure
+reported as `copied` still needs its `draw()` written). Without such a folder:
 
 1. **Find the script with the user.** Show them the picture (`livedeck show . N`, `figures/<id>/original.png`) and
    ask which script or notebook made it, with which python (conda env) and data. Do not guess from file names. If

@@ -7,6 +7,7 @@
     theme.yaml                                              build/<name>.pdf
 
     livedeck build DECK [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]
+    livedeck build DECK --init          # give a deck that has only a deck.yaml its source: slides.json and deck.py
 
 The steps, in this order (docs/CONTRACT.md §6):
 
@@ -20,6 +21,8 @@ The steps, in this order (docs/CONTRACT.md §6):
    server of the build's own, which reads the files as the build left them (never a running editor's copy).
 
 A deck without a ``deck.py`` keeps deck.yaml as its source: the build never writes it, only steps 2, 4 and 5 run.
+``--init`` (:func:`init`) turns such a deck into one with a source: the slides as they are go into ``slides.json``, a
+minimal ``deck.py`` prints that file, and deck.yaml gets its stamp, so the next build has nothing to write.
 
 deck.yaml is written through ``Deck.save()`` (the deck lock, and a refusal when the file changed since it was read),
 like every other writer.  The build lays no text out and measures none: the script gives text and boxes, the browser
@@ -34,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,6 +51,7 @@ from . import cache, figs, yamlio
 from .model import Deck, DeckChanged, DeckError
 
 SOURCE = "deck.py"
+FIXED = "slides.json"                   # the fixed part of the slides, which the deck.py that --init writes prints
 STATE = "build"                         # .livedeck/build/: last.yaml, and <time>/ with what a build replaced
 LAST = "last.yaml"
 PYTHON_LINE = re.compile(r"^#\s*python:\s*(\S.*?)\s*$")
@@ -56,6 +61,17 @@ DIFFERENCES_SHOWN = 40
 
 class BuildError(Exception):
     pass
+
+
+def keep_dir(deck_dir: Path) -> Path:
+    """``.livedeck/build/<time>/`` for what this run replaces (made only when something is kept): a folder that is
+    not there yet, so a run never reports another run's copies as its own."""
+    base = Path(deck_dir) / ".livedeck" / STATE / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    keep, n = base, 1
+    while keep.exists():
+        n += 1
+        keep = base.with_name(f"{base.name}-{n}")
+    return keep
 
 
 # ------------------------------------------------------------------------------------------------- the stamp ---
@@ -437,6 +453,148 @@ def _slide_differences(where: str, a: dict, b: dict) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------------------- a source for an existing deck ---
+SOURCE_TEMPLATE = '''# fixed: {fixed}
+"""The slides of this deck.  `livedeck build .` runs this file and writes deck.yaml from the JSON it prints.
+
+{fixed} holds the slides as they were when `livedeck build --init` made this source: every slide, text, box
+and note, in deck.yaml's own format.  Change a slide for good in that file (or below), then build: an edit made in the
+editor lasts until the next build, which lists it and stops.
+
+To compute a text from a table instead of typing it, set it between the two lines below, for example
+
+    import csv
+    rows = list(csv.DictReader(open(HERE / "figures" / "ID" / "data" / "TABLE.csv")))
+    slides["SLIDE"]["title"] = f"{{len(rows)}} sessions"
+
+A script that needs more than the standard library names its python in a comment on one of the first five lines:
+# python: ~/miniconda/envs/NAME/bin/python
+"""
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+deck = json.loads((HERE / "{fixed}").read_text(encoding="utf-8"))
+slides = {{slide["id"]: slide for slide in deck["slides"]}}
+
+print(json.dumps(deck))
+'''
+
+
+def _jsonable(value):
+    """A deck document as JSON can hold it: every key and value as it is, a YAML date or other non-JSON scalar as its
+    text (which is also how the stamp's hash reads it)."""
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)
+
+
+def fixed_text(value, level: int = 0, width: int = 110) -> str:
+    """JSON a person can edit: a mapping or list of plain values on one line while it fits (a box, a style), one entry
+    per line otherwise.  ``json.loads`` reads it back as the same data."""
+    flat = json.dumps(value, ensure_ascii=False)
+    if not isinstance(value, (dict, list)) or not value:
+        return flat
+    items = value.values() if isinstance(value, dict) else value
+    if all(not isinstance(v, (dict, list)) for v in items) and len(flat) + level <= width:
+        return flat
+    pad, end = " " * (level + 1), " " * level
+    if isinstance(value, dict):
+        lines = [f"{pad}{json.dumps(k, ensure_ascii=False)}: {fixed_text(v, level + 1, width)}" for k, v in value.items()]
+        return "{\n" + ",\n".join(lines) + "\n" + end + "}"
+    return "[\n" + ",\n".join(f"{pad}{fixed_text(v, level + 1, width)}" for v in value) + "\n" + end + "]"
+
+
+def init(deck_dir: Path) -> dict:
+    """Give a deck that has a deck.yaml and no ``deck.py`` its source (``livedeck build --init``), so that the next
+    build goes through and has nothing to write: ``slides.json`` (the deck document as it is: every slide, id and key,
+    the ones livedeck does not know included), a minimal ``deck.py`` that prints that file (its first line, ``# fixed:
+    slides.json``, records where the fixed part of the slides lives), and ``meta.built`` in deck.yaml, written through
+    ``Deck.save()``.  The script is run once to see that it prints this deck back; if it does not, nothing is kept.
+    A file this replaces (deck.yaml before its stamp, a ``slides.json`` that was there) is first copied to
+    ``.livedeck/build/<time>/``.  Returns {dir, source, fixed, slides, stamp, kept: folder | None}."""
+    deck_dir = Path(deck_dir).resolve()
+    source, fixed, path = deck_dir / SOURCE, deck_dir / FIXED, deck_dir / "deck.yaml"
+    if not path.is_file():
+        raise BuildError(f"{deck_dir} holds no deck.yaml: --init makes the source of a deck that exists")
+    if source.exists():
+        raise BuildError(f"{deck_dir.name} has a {SOURCE} already: its slides are generated; change that source and build")
+    try:
+        plain = Deck.load(deck_dir).plain()
+    except DeckError as error:
+        raise BuildError(f"deck.yaml does not load, so no source is made from it: {error}") from None
+    document = _jsonable(plain)
+    if isinstance(document.get("meta"), dict):
+        document["meta"].pop("built", None)
+    text = fixed_text(document) + "\n"
+    if json.loads(text) != document or digest(document) != digest(plain):
+        raise BuildError(f"this deck cannot be written to {FIXED} and read back as the same data")
+    keep = keep_dir(deck_dir)
+    had = fixed.read_bytes() if fixed.is_file() else None
+    if had is not None:
+        keep.mkdir(parents=True, exist_ok=True)
+        (keep / FIXED).write_bytes(had)
+
+    def take_back() -> None:
+        source.unlink(missing_ok=True)
+        if had is None:
+            fixed.unlink(missing_ok=True)
+        else:
+            fixed.write_bytes(had)
+
+    try:
+        yamlio.write_atomic(fixed, text)
+        yamlio.write_atomic(source, SOURCE_TEMPLATE.format(fixed=FIXED))
+        if digest(run_source(deck_dir)) != digest(plain):
+            raise BuildError(f"the {SOURCE} it wrote does not print this deck back")
+        for _ in range(10):
+            deck = Deck.load(deck_dir)
+            now = deck.plain()
+            if digest(now) != digest(plain):
+                raise BuildError("deck.yaml changed while its source was written: run --init again")
+            if fits(now):
+                break
+            meta = deck.doc.get("meta")
+            if not isinstance(meta, CommentedMap):
+                meta = CommentedMap()
+                deck.doc.pop("meta", None)
+                deck.doc.insert(sum(1 for key in ("livedeck", "kind") if key in deck.doc), "meta", meta)
+            built = CommentedMap(by=SOURCE, sha256=digest(plain))
+            built.fa.set_flow_style()
+            meta["built"] = built
+            keep.mkdir(parents=True, exist_ok=True)
+            (keep / "deck.yaml").write_text(deck.text, encoding="utf-8")      # before the write: kept whenever it happens
+            try:
+                deck.save()                             # the deck lock; refuses if the file changed since it was read
+            except DeckChanged:
+                (keep / "deck.yaml").unlink(missing_ok=True)                 # nothing was replaced
+                continue                                # an edit landed meanwhile: look again (it then differs: refused)
+            break
+        else:
+            raise BuildError("deck.yaml kept changing while its stamp was written (another writer): run --init again")
+    except BaseException as error:
+        # whatever stopped it, the folder is left in one of two states: the deck as it was and no source (the stamp is
+        # not in deck.yaml), or the stamped deck with its source (the write of the stamp went through)
+        try:
+            now = Deck.load(deck_dir).plain()
+            stamped = fits(now) and digest(now) == digest(plain)
+        except Exception:                               # noqa: BLE001 - deck.yaml unreadable now: it holds no stamp of ours
+            stamped = False
+        if not stamped:
+            take_back()
+            shutil.rmtree(keep, ignore_errors=True)     # this run's own folder: nothing was replaced
+        if isinstance(error, (DeckError, OSError)):
+            raise BuildError(f"no source was made: {error}") from None
+        raise
+    _remember(deck_dir)
+    return {"dir": str(deck_dir), "source": SOURCE, "fixed": FIXED, "slides": len(plain.get("slides") or []),
+            "stamp": digest(plain), "kept": str(keep) if keep.is_dir() else None}
+
+
 # --------------------------------------------------------------------------------------------------- figures ---
 def redraw_figures(deck_dir: Path) -> list[dict]:
     """Redraw every figure folder a slide shows, from its ``draw.py`` at its settings and for its box on the slide
@@ -444,7 +602,8 @@ def redraw_figures(deck_dir: Path) -> list[dict]:
     and replace ``figure.<ext>`` when the picture came out different (what was there goes into ``.livedeck/figs/`` as
     for ``livedeck fig``, so ``fig --undo`` works).  A picture that came out the same is left alone, with no history
     entry.  One row per folder: {figure, src, shown, status, seconds?, note?}; ``status`` is ``drawn`` (there was no
-    picture), ``redrawn``, ``unchanged``, ``picture only`` (no drawing code), ``on no slide`` or ``failed``."""
+    picture), ``redrawn``, ``unchanged``, ``picture only`` (no drawing code), ``waits`` (its handed-over code has not
+    been allowed to run: the picture it came with stays, and that is no failure), ``on no slide`` or ``failed``."""
     deck_dir = Path(deck_dir).resolve()
     deck = Deck.load(deck_dir)
     roots = figs.protected_roots(deck)
@@ -467,6 +626,9 @@ def redraw_figures(deck_dir: Path) -> list[dict]:
             row = {"figure": folder.name, "src": src, "shown": item["at"]}
             if not cache.drawable(folder):
                 rows.append(dict(row, status="picture only", note="no drawing code in its folder: left as it is"))
+                continue
+            if cache.waits(folder):                     # handed-over code: not run until a person gives the word
+                rows.append(dict(row, status="waits", note=cache.wait_text(folder)))
                 continue
             dest = deck_dir / src
             out = work / f"{folder.name}{dest.suffix}"
@@ -527,7 +689,7 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, py
         raise BuildError(f"no such folder: {deck_dir}")
     if not source.is_file() and not path.is_file():
         raise BuildError(f"{deck_dir} holds neither a deck.yaml nor a {SOURCE}")
-    keep = deck_dir / ".livedeck" / STATE / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    keep = keep_dir(deck_dir)
     report: dict = {"dir": str(deck_dir), "source": source.is_file(), "ok": False, "failed": [], "kept": None, "pulled": [],
                     "slides": None, "figures": [], "check": None, "lint": None, "export": None}
 
@@ -586,7 +748,7 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, py
 
     # 4. the figures
     report["figures"] = redraw_figures(deck_dir)
-    _say_figures(say, report["figures"])
+    _say_figures(say, report["figures"], deck_dir)
     if any(row["status"] == "failed" for row in report["figures"]):
         report["failed"].append("a figure could not be drawn")
 
@@ -725,7 +887,7 @@ def _say_slides(say, result: dict, deck_dir: Path) -> None:
             say("", f"the deck.yaml that was there is kept: {_rel(deck_dir, result['kept'])}")
 
 
-def _say_figures(say, rows: list[dict]) -> None:
+def _say_figures(say, rows: list[dict], deck_dir: Path) -> None:
     for row in rows:
         where = f" ({', '.join(row['shown'][:3])}{' ...' if len(row['shown']) > 3 else ''})" if row["shown"] else ""
         if row["status"] in ("drawn", "redrawn", "unchanged"):
@@ -734,6 +896,11 @@ def _say_figures(say, rows: list[dict]) -> None:
         elif row["status"] == "failed":
             lines = str(row.get("note") or "").splitlines() or ["failed"]
             say("figure", f"{row['figure']}: FAILED, the picture is as it was{where}: {lines[0]}" + "".join(f"\n          {line}" for line in lines[1:][-8:]))
+    waiting = [row["figure"] for row in rows if row["status"] == "waits"]
+    if waiting:
+        say("figure", f"{len(waiting)} wait{'s' if len(waiting) == 1 else ''} for your word: {', '.join(waiting)}. Their code was "
+                      f"handed over with the deck and has not been run; the pictures they came with are shown.")
+        say("", f"Read figures/<id>/draw.py and figures/<id>/code/, then: livedeck allow {shlex.quote(str(deck_dir))} {' '.join(waiting)}")
     for status, what in (("picture only", "no drawing code in the folder"), ("on no slide", "shown on no slide")):
         names = [row["figure"] for row in rows if row["status"] == status]
         if names:

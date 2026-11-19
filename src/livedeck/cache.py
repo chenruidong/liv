@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,11 @@ DATA_SUFFIXES = (".csv", ".tsv", ".json", ".parquet", ".feather", ".npz", ".npy"
                  ".mat", ".txt", ".yaml", ".yml")
 CODE_ROOTS = "LIVEDECK_CODE"           # folders holding code clones (os.pathsep-separated); default ~/code
 SKELETON_MARK = "draw.py is not filled in yet"          # what the skeleton draw.py says when it is run (DRAW_SKELETON)
+#: What a pull may replace in a handed-over figure once the word was given for its code (by the file's name): types
+#: whose readers only parse (text tables, JSON, raster pictures).  Every other type, one livedeck does not know
+#: included, might be run or loaded as code (a .py, a pickle, an array file read with pickling allowed, YAML read
+#: with an unsafe loader) and is left for a person's hands.
+PLAIN_DATA = (".csv", ".tsv", ".txt", ".json", ".png", ".jpg", ".jpeg", ".gif", ".webp")
 
 
 class CacheError(Exception):
@@ -668,11 +674,79 @@ def _threads(store: Path, real: Path) -> list[dict]:
     return []
 
 
+# ------------------------------------------------------------------------ handed-over code waits for a person's word ---
+def waits(folder: Path) -> bool:
+    """True while a figure folder that ``livedeck fill`` filled from a handoff has not been allowed to run its code:
+    its card carries a ``handoff`` record and no ``handoff.allowed``.  Only such folders ever wait: one made by
+    ``livedeck add`` and a cache builder, or filled by hand, has no ``handoff`` record."""
+    try:
+        record = read_card(folder).get("handoff")
+    except CacheError:
+        return False
+    return isinstance(record, dict) and not record.get("allowed")
+
+
+def wait_text(folder: Path) -> str:
+    """What every refusal says: which figure waits, where its code is to read, how the word is given."""
+    folder = Path(folder)
+    code = sorted(p.name for p in (folder / "code").iterdir() if p.is_file()) if (folder / "code").is_dir() else []
+    deck_dir = folder.parent.parent
+    return (f"{folder.name} waits for your word: its code was handed over with the deck (livedeck fill) and nothing of it "
+            f"has been run. Read figures/{folder.name}/draw.py and figures/{folder.name}/code/ ({', '.join(code) or 'empty'}), "
+            f"then give the word: livedeck allow {shlex.quote(str(deck_dir))} {folder.name}")
+
+
+def require_word(folder: Path) -> None:
+    """Refuse (CacheError) to run anything in a figure folder that waits.  Called where a figure's code is started:
+    :func:`draw` (every redraw: ``fig``, the editor's figure settings, ``build``, ``cache check``) and
+    :func:`run_python` (``livedeck py``), before any process is made, so nothing of a waiting script runs, not even
+    up to an import."""
+    if waits(folder):
+        raise CacheError(wait_text(folder))
+
+
+def allow(deck_dir: Path, keys: list, everything: bool = False) -> list[dict]:
+    """Give the word for figures that wait (``livedeck allow``): ``handoff.allowed: {at, by}`` in each card, after
+    which their code runs like any other figure's.  ``keys`` name figures as every command does (a cache id, a page,
+    ``slide/element`` ...); ``everything`` takes every figure of the deck that waits.  A figure that never waited (no
+    ``handoff`` record) is refused, and then nothing is written.  Returns [{figure, status: allowed | already
+    allowed, at?, by?}]."""
+    deck_dir = Path(deck_dir).resolve()
+    if everything and keys:
+        raise CacheError("name the figures, or take --all: not both")
+    targets = [f for f in folders(deck_dir) if waits(f)] if everything else [resolve(deck_dir, str(key)) for key in keys]
+    seen, records = [], {}
+    for folder in targets:
+        if folder in seen:
+            continue
+        record = read_card(folder).get("handoff")
+        if not isinstance(record, dict):
+            raise CacheError(f"{folder.name} was not filled from a handoff folder: it never waited, and its code runs as it is")
+        seen.append(folder)
+        records[folder] = record
+    try:
+        import getpass
+        who = getpass.getuser()
+    except Exception:                                   # noqa: BLE001 - no user name in this environment
+        who = "unknown"
+    out = []
+    for folder in seen:
+        record = records[folder]
+        if record.get("allowed"):
+            out.append({"figure": folder.name, "status": "already allowed", **dict(record["allowed"])})
+            continue
+        word = {"at": _now(), "by": who}
+        update_card(folder, handoff=dict(record, allowed=word))
+        out.append({"figure": folder.name, "status": "allowed", **word})
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- drawing it ---
 def draw(folder: Path, out: Path, settings: dict | None = None, box=None, env: dict | None = None,
          timeout: float = 900) -> float:
     """Run the folder's draw.py with its python: OUT, ``--set`` the settings, ``--box`` the slot in inches."""
     folder = Path(folder)
+    require_word(folder)
     if not (folder / DRAW).is_file():
         raise CacheError(f"{folder.name} has no {DRAW} yet: build the cache (the deck's CLAUDE.md, 'Figure cache')")
     py = python_of(folder)
@@ -710,6 +784,7 @@ def check_folder(deck_dir: Path, folder: Path) -> dict:
     """:func:`check` for a cache folder that is already known (``livedeck build --pull`` after it brought new data)."""
     from . import figs
     deck_dir = Path(deck_dir).resolve()
+    require_word(folder)                                # before anything is recorded in the card
     original = next((p for p in sorted(folder.glob("original.*")) if p.suffix.lower() in RASTER), None)
     if original is None:
         raise CacheError(f"{folder.name} has no raster original to compare with")
@@ -816,13 +891,16 @@ def pull(deck_dir: Path, keep: Path) -> list[dict]:
 
     A ``data`` record whose ``rule`` begins ``copied`` is copied again from its ``from`` when that file's sha256 is
     no longer the table's (the record's ``sha256`` is updated); any other rule (``extracted: ...``) is only listed.
+    In a handed-over figure for whose code the word was given (``handoff.allowed``), only a plain table or a picture
+    is copied again (``PLAIN_DATA``, by the file's name): a changed file of any other type could be loaded as code,
+    so it is listed as not pulled and stays as it was read.
     When the figure's own file (``source.path``) changed, ``original.*`` and ``source`` are replaced as ``livedeck
     add`` does, but ``figure.*`` stays for the build to redraw from the folder at its settings (a folder without
     drawing code takes the new picture as its figure too).  A folder that got anything new is checked again (``cache
     check``).  Every file replaced is first copied under ``keep`` (``figures/<id>/...``).  Nothing outside the deck
     is written.  Returns one row per table and per refreshed original or check: {figure, what, status, note?,
-    from?, kept?}; ``status`` is ``copied``, ``unchanged``, ``not pulled`` (another rule, or a ``file`` outside the
-    folder), ``source missing``, ``failed`` (a copy that went wrong), ``refreshed``, ``ok`` or ``differs``."""
+    from?, kept?}; ``status`` is ``copied``, ``unchanged``, ``not pulled`` (another rule, a ``file`` outside the
+    folder, or a file that could be loaded as code after the word was given), ``source missing``, ``failed`` (a copy that went wrong), ``refreshed``, ``ok`` or ``differs``."""
     deck_dir, keep = Path(deck_dir).resolve(), Path(keep)
     rows: list[dict] = []
     for folder in folders(deck_dir):
@@ -841,7 +919,7 @@ def pull(deck_dir: Path, keep: Path) -> list[dict]:
         if row is not None:
             rows.append(row)
             got_new = got_new or row["status"] == "refreshed"
-        if got_new and drawable(folder) and any(p.suffix.lower() in RASTER for p in folder.glob("original.*")):
+        if got_new and drawable(folder) and not waits(folder) and any(p.suffix.lower() in RASTER for p in folder.glob("original.*")):
             result = check_folder(deck_dir, folder)
             if result.get("ok"):
                 rows.append({"figure": folder.name, "what": "check", "status": "ok", "note": "redraws the original exactly"})
@@ -878,6 +956,14 @@ def _pull_table(folder: Path, card: dict, index: int, record: dict, keep: Path) 
         sha = _sha256(source)
         if dest.is_file() and _sha256(dest) == sha:
             return dict(row, status="unchanged")
+        handed = card.get("handoff") if isinstance(card.get("handoff"), dict) else {}
+        if handed.get("allowed") and dest.suffix.lower() not in PLAIN_DATA:
+            # the word was given for the folder as it was read: after it, a file that could run or be loaded as code
+            # changes only by a person's hands
+            return dict(row, status="not pulled", **{"from": _home(source)},
+                        note=f"the word was given for this figure's code, and {dest.name} is not a plain table or a picture "
+                             f"({', '.join(PLAIN_DATA)}): it could be loaded as code, so the copy in the folder stays. To take "
+                             f"the new one, read it and copy it in by hand")
         kept = _keep(folder, dest, keep) if dest.is_file() else None
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".{dest.name}.{os.getpid()}.livedeck-tmp")
@@ -928,6 +1014,7 @@ def run_python(deck_dir: Path, key: str, code: str | None = None, script: str | 
     in the chat).  A script, or code with ``save``, is kept in analysis/ with its output; every run is logged in
     analysis/RUNS.jsonl.  Returns the exit status."""
     folder = resolve(Path(deck_dir).resolve(), key, figure)
+    require_word(folder)
     py = python_of(folder)
     analysis = folder / "analysis"
     analysis.mkdir(exist_ok=True)

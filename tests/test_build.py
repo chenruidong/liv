@@ -625,3 +625,194 @@ def test_a_build_exports_what_it_wrote_not_what_a_running_editor_holds(made, cap
         payload = call(bg.base, "/api/deck")[1]
         assert payload["error"] is None and "TYPED" not in json.dumps(payload["deck"]["slides"][0])
     capsys.readouterr()
+
+
+def by_hand(tmp_path: Path) -> Path:
+    """A deck made without a source: `new`, edits through ops, a comment, a YAML date, keys livedeck does not know,
+    and one figure folder with drawing code."""
+    deck_dir = tmp_path / "talk"
+    cli.main(["new", str(deck_dir), "--title", "By hand"])
+    figure_folder(deck_dir, "bars", None)
+    ops.commit(Deck.load(deck_dir), [
+        {"op": "add_figure", "slide": "first", "src": "figures/bars/figure.png", "id": "bars"},
+        {"op": "add_slide", "slide": {"id": "free", "template": "free", "title": "A free slide", "mykey": {"kept": [1, 2.5]},
+                                      "extras": [{"id": "who", "type": "text", "text": "a note", "box": [64, 252.5, 600, 30], "style": {"size": 18}}]}},
+        {"op": "set_meta", "meta": {"x-status": "draft"}}])
+    path = deck_dir / "deck.yaml"
+    text = path.read_text(encoding="utf-8").replace("meta:\n", "# my own comment\nmeta:\n  date: 2026-10-14\n", 1)
+    path.write_text(text + "x-top: {a: 1}\n", encoding="utf-8")
+    return deck_dir
+
+
+def test_init_gives_a_deck_its_source_and_the_next_build_writes_nothing(tmp_path: Path, capsys):
+    deck_dir = by_hand(tmp_path)
+    before = (deck_dir / "deck.yaml").read_text(encoding="utf-8")
+    plain = Deck.load(deck_dir).plain()
+    cli.main(["build", str(deck_dir), "--init"])
+    out = capsys.readouterr().out
+    assert "deck.py and slides.json written: 3 slides as they are, every id and key kept" in out
+    assert "deck.yaml marked as built (meta.built); what it replaced is kept in .livedeck/build/" in out
+    # deck.yaml: one line more, the stamp; its comment, its date and its layout are as they were
+    after = (deck_dir / "deck.yaml").read_text(encoding="utf-8")
+    added = [line for line in after.splitlines() if line not in before.splitlines()]
+    assert len(added) == 1 and added[0].startswith("  built: {by: deck.py, sha256: ") and len(after.splitlines()) == len(before.splitlines()) + 1
+    assert "# my own comment\n" in after and "  date: 2026-10-14\n" in after
+    assert build.fits(Deck.load(deck_dir).plain())
+    kept = sorted((deck_dir / ".livedeck" / "build").glob("2*/deck.yaml"))
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == before
+    # the source: the fixed slides as data a person can edit, and a script that prints them and says where they are
+    script = (deck_dir / "deck.py").read_text(encoding="utf-8")
+    assert script.startswith("# fixed: slides.json\n") and 'print(json.dumps(deck))' in script
+    fixed = (deck_dir / "slides.json").read_text(encoding="utf-8")
+    data = json.loads(fixed)
+    assert [s["id"] for s in data["slides"]] == [s["id"] for s in plain["slides"]] == ["title", "first", "free"]     # ids as found
+    assert data["slides"][2]["mykey"] == {"kept": [1, 2.5]} and data["x-top"] == {"a": 1} and data["meta"]["x-status"] == "draft"
+    assert data["meta"]["date"] == "2026-10-14" and "built" not in data["meta"]
+    assert '     "box": [64, 252.5, 600, 30],\n' in fixed and '     "style": {"size": 18}\n' in fixed          # one line each
+    # the next build goes through without --discard-edits and writes nothing but the picture that was not there
+    report = run(deck_dir)
+    assert report["ok"] and report["slides"]["status"] == "unchanged" and [r["status"] for r in report["figures"]] == ["drawn"]
+    assert (deck_dir / "deck.yaml").read_text(encoding="utf-8") == after
+    snapshot = tree(deck_dir)
+    assert run(deck_dir)["ok"] and tree(deck_dir) == snapshot
+    # from here it is a generated deck: an editor edit is refused and named against the deck as --init found it...
+    ops.commit(Deck.load(deck_dir), [{"op": "set_text", "at": "free/title", "text": "Typed", "expect": "A free slide"}])
+    refusal = run(deck_dir)["slides"]
+    assert refusal["status"] == "refused" and refusal["against"] == "the last build"
+    assert refusal["differs"] == ["p3 free/title: 'A free slide' -> 'Typed'"]
+    # ...and the same change in the fixed file makes the build go through again
+    (deck_dir / "slides.json").write_text(fixed.replace('"title": "A free slide"', '"title": "Typed"'), encoding="utf-8")
+    assert run(deck_dir)["slides"]["status"] == "adopted"
+    (deck_dir / "slides.json").write_text(fixed.replace('"title": "A free slide"', '"title": "Typed again"'), encoding="utf-8")
+    report = run(deck_dir)
+    assert report["slides"]["status"] == "regenerated" and titles(deck_dir)[2] == "Typed again"
+    assert Deck.load(deck_dir).plain()["x-top"] == {"a": 1}
+
+
+def test_init_refuses_and_leaves_nothing_behind(tmp_path: Path, monkeypatch, capsys):
+    deck_dir = by_hand(tmp_path)
+    before = tree(deck_dir)
+    for argv in (["--init", "--pull"], ["--init", "--discard-edits"], ["--init", "--no-export"], ["--init", "-o", "x.pdf"]):
+        with pytest.raises(SystemExit, match="--init only writes the deck's source"):
+            cli.main(["build", str(deck_dir), *argv])
+    with pytest.raises(build.BuildError, match="holds no deck.yaml"):
+        build.init(deck_dir / "figures")
+    # a source that would not print the deck back is taken away again, and a slides.json that was there is put back
+    (deck_dir / "slides.json").write_text("mine\n", encoding="utf-8")
+    monkeypatch.setattr(build, "run_source", lambda folder, python=None: {"slides": []})
+    with pytest.raises(build.BuildError, match="the deck.py it wrote does not print this deck back"):
+        build.init(deck_dir)
+    monkeypatch.undo()
+    assert (deck_dir / "slides.json").read_text(encoding="utf-8") == "mine\n" and not (deck_dir / "deck.py").exists()
+    outside_state = lambda files: {k: v for k, v in files.items() if k != "slides.json" and not k.startswith(".livedeck/")}   # noqa: E731
+    assert outside_state(tree(deck_dir)) == outside_state(before)
+    # a deck.yaml that does not load: no source
+    good = (deck_dir / "deck.yaml").read_text(encoding="utf-8")
+    (deck_dir / "deck.yaml").write_text("slides: [\n", encoding="utf-8")
+    with pytest.raises(build.BuildError, match="deck.yaml does not load"):
+        build.init(deck_dir)
+    (deck_dir / "deck.yaml").write_text(good, encoding="utf-8")
+    assert not (deck_dir / "deck.py").exists()
+    # it goes through; the slides.json that was there is kept; a second --init is refused, as is one on a generated deck
+    made = build.init(deck_dir)
+    assert (Path(made["kept"]) / "slides.json").read_text(encoding="utf-8") == "mine\n" and (Path(made["kept"]) / "deck.yaml").read_text() == good
+    assert made["slides"] == 3 and made["fixed"] == "slides.json" and made["stamp"] == Deck.load(deck_dir).plain()["meta"]["built"]["sha256"]
+    with pytest.raises(SystemExit, match="livedeck build --init: talk has a deck.py already"):
+        cli.main(["build", str(deck_dir), "--init"])
+    capsys.readouterr()
+    # two runs in one second never share a keep folder
+    first = build.keep_dir(deck_dir)
+    first.mkdir(parents=True)
+    assert build.keep_dir(deck_dir) != first
+
+
+def test_init_on_a_weekly_deck_and_on_one_without_meta(tmp_path: Path):
+    week = tmp_path / "2026-10-15"
+    weekly.new_deck(week, previous=False)
+    before = (week / "deck.yaml").read_text(encoding="utf-8")
+    build.init(week)
+    after = (week / "deck.yaml").read_text(encoding="utf-8")
+    assert after.startswith(before.split("livedeck: 1")[0]) and len(after.splitlines()) == len(before.splitlines()) + 1   # its header comment stays
+    assert json.loads((week / "slides.json").read_text())["kind"] == "weekly"
+    report = run(week)
+    assert report["ok"] and report["slides"]["status"] == "unchanged" and (week / "deck.yaml").read_text(encoding="utf-8") == after
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: only, template: text, title: No meta at all}\n", encoding="utf-8")
+    build.init(bare)
+    text = (bare / "deck.yaml").read_text(encoding="utf-8")
+    assert text.startswith("livedeck: 1\nmeta:\n  built: {by: deck.py, sha256: ") and "  - {id: only, template: text, title: No meta at all}\n" in text
+    assert "meta" not in json.loads((bare / "slides.json").read_text()) and run(bare)["slides"]["status"] == "unchanged"
+
+
+def test_init_and_an_edit_that_lands_while_it_writes(tmp_path: Path, monkeypatch):
+    """An edit of deck.yaml between --init's read and its stamp: no deck.py is left beside an unstamped deck.yaml, no
+    stamp is written that does not fit the source, the edit is kept, and nothing is recorded as replaced."""
+    deck_dir = by_hand(tmp_path)
+
+    def state() -> tuple:
+        plain = Deck.load(deck_dir).plain()
+        return ((deck_dir / "deck.py").exists(), (deck_dir / "slides.json").exists(), "built" in plain["meta"],
+                plain["slides"][2]["title"], sorted(p.name for p in (deck_dir / ".livedeck").glob("build/*")))
+
+    # the edit lands after the deck was read and the source written, before the stamp
+    printed = build.run_source
+
+    def edit_then_print(folder, python=None):
+        ops.commit(Deck.load(folder), [{"op": "set_text", "at": "free/title", "text": "Typed meanwhile", "expect": "A free slide"}])
+        return printed(folder, python)
+
+    monkeypatch.setattr(build, "run_source", edit_then_print)
+    with pytest.raises(build.BuildError, match="deck.yaml changed while its source was written: run --init again"):
+        build.init(deck_dir)
+    monkeypatch.undo()
+    assert state() == (False, False, False, "Typed meanwhile", [])
+
+    # the edit lands between the look at deck.yaml and the write of the stamp: Deck.save() refuses, --init looks again
+    save, raced = Deck.save, []
+
+    def edit_then_save(self):
+        if not raced:
+            raced.append(True)
+            ops.commit(Deck.load(deck_dir), [{"op": "set_text", "at": "free/title", "text": "Typed again", "expect": "Typed meanwhile"}])
+        return save(self)
+
+    monkeypatch.setattr(Deck, "save", edit_then_save)
+    with pytest.raises(build.BuildError, match="deck.yaml changed while its source was written: run --init again"):
+        build.init(deck_dir)
+    monkeypatch.undo()
+    assert raced and state() == (False, False, False, "Typed again", [])
+
+    # anything else that stops it before the stamp is written (an interrupt, once) takes the source back too
+    fits, stopped = build.fits, []
+
+    def stop_once(document):
+        if not stopped:
+            stopped.append(True)
+            raise KeyboardInterrupt()
+        return fits(document)
+
+    monkeypatch.setattr(build, "fits", stop_once)
+    with pytest.raises(KeyboardInterrupt):
+        build.init(deck_dir)
+    monkeypatch.undo()
+    assert stopped and state() == (False, False, False, "Typed again", [])
+
+    # stopped right after the stamp was written: the deck is stamped, so its source stays, and so does the kept copy
+    unstamped = (deck_dir / "deck.yaml").read_text(encoding="utf-8")
+
+    def save_then_stop(self):
+        save(self)
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(Deck, "save", save_then_stop)
+    with pytest.raises(KeyboardInterrupt):
+        build.init(deck_dir)
+    monkeypatch.undo()
+    assert state()[:4] == (True, True, True, "Typed again") and len(state()[4]) == 1
+    assert next((deck_dir / ".livedeck" / "build").glob("2*/deck.yaml")).read_text(encoding="utf-8") == unstamped
+    # the source is of the deck as edited: the stamp fits it, and the next build has nothing to write
+    assert json.loads((deck_dir / "slides.json").read_text())["slides"][2]["title"] == "Typed again"
+    assert build.fits(Deck.load(deck_dir).plain())
+    assert Deck.load(deck_dir).plain()["meta"]["built"]["sha256"] == build.digest(build.run_source(deck_dir))
+    assert run(deck_dir)["slides"]["status"] == "unchanged"

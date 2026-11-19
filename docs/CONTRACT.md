@@ -264,7 +264,8 @@ FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--fig
 [--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
 `.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`,
-`build [DIR] [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]` (below).
+`build [DIR] [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]`, `build [DIR]
+--init`, `fill DIR HANDOFF [--python PY]`, `allow DIR [FIGURE ...] [--all]` (all below).
 `DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
 options (`fig . 8 --set k=v`): `--set` takes every word after it.
 
@@ -410,7 +411,8 @@ source: the build never writes it there.
   [--set recipe.set] [--box W H]`, §8; a picture two elements show is drawn once, for the first one's box); a
   picture that comes out the same (bytes, or pixels) is left alone and gets no
   history entry, another one is swapped in as `fig` does (`.livedeck/figs/`, so `fig --undo` works). A folder whose
-  `draw.py` is missing or the skeleton is a picture only and is left; so is a folder no slide shows, and every picture
+  `draw.py` is missing or the skeleton is a picture only and is left; so is a figure whose handed-over code waits
+  for the word (`fill`, below: its picture stays, and that is no failure), a folder no slide shows, and every picture
   outside a figure folder (a deck's `figure_provider` is not called). (5) `check`, after the figures, since on a first
   build the pictures do not exist when the slides are written; then the lint, measured in headless Chrome unless
   `--no-measure` (`.livedeck/layout.json`); then the PDF (`-o`, default `build/<folder name>.pdf`; not with
@@ -426,10 +428,78 @@ source: the build never writes it there.
   others are redrawn, and then no PDF is written. `--json` prints the report: `{dir, source: bool, ok, failed: [what],
   kept: folder | null, pulled: [§8 rows], slides: {status: created | regenerated | unchanged | adopted | refused |
   failed, slides?, stamp?, changed?: {changed, new, gone}, kept?, why?, against?, differs?, note?} | null, figures:
-  [{figure, src, shown: ["pN slide/element"], status: drawn | redrawn | unchanged | picture only | on no slide |
+  [{figure, src, shown: ["pN slide/element"], status: drawn | redrawn | unchanged | picture only | waits | on no slide |
   failed, seconds?, note?}], check: {errors}, lint: {errors, warnings, info, measured (now), stored (the last
   measurement was used), note, findings}, export:
   {status: wrote | unchanged | failed, pdf, pages} | null, lines}`.
+
+- **`build [DIR] --init`** (`build.init`) gives a deck that has a deck.yaml and no `deck.py` its source, and builds
+  nothing. It writes `slides.json`, the deck document as it is (every slide under the id it has, every key, the ones
+  livedeck does not know included; without `meta.built`; a YAML date as its text; a box or a small mapping on one
+  line, so a person can edit the file), and a `deck.py` that prints that file. The script's first line, `# fixed:
+  slides.json`, records which file holds the fixed part of the slides; nothing reads that line yet. It then runs the
+  script it wrote, once, with livedeck's own python, to see that it prints this deck back, and writes `meta.built` into
+  deck.yaml through `Deck.save()`: one line more, the comments and the way the file is written stay. So the next
+  `build` goes through without `--discard-edits` and has nothing to write, and from then on a slide change that should
+  last goes into `slides.json` (or is computed in `deck.py`). Refused, with nothing left behind (exit 1): a folder that
+  has a `deck.py` already, one without a deck.yaml, a deck.yaml that does not load, a source that would not print the
+  deck back, and any other `build` option beside `--init`. What it replaces is kept under `.livedeck/build/<time>/`:
+  deck.yaml as it was before its stamp, and a `slides.json` that was already in the folder.
+
+**`fill DIR HANDOFF [--python PY]`** (`handoff.py`) fills figure folders from a handoff folder: the scripts and tables a deck that
+was generated elsewhere came with, and `HANDOFF/manifest.csv`, one row per picture. Columns it needs: `slide_number`,
+`alt_text`, `script_file`; it also reads `data_files` and `options`, keeps `slide_id`, `order_on_slide`, `kind`,
+`how_made`, `upload_file_name` and `upload_origin` in the card, and takes `notes` as the card's `context.caveats`; a
+cell with several paths separates them with `;`. Only a row that names a script is acted on.
+- **Matching.** A row names the figure on slide `slide_number` (the position in deck.yaml, hidden slides counted:
+  `import` keeps the file's order) whose card has the row's `alt_text` as `source.alt` (white space aside), exactly.
+  Nothing is searched and no similar text is taken. No figure with that alt text on that slide, or a row without alt
+  text, is `no match`; several such figures, or a second row for one figure, is `ambiguous`; neither is filled.
+- **What it writes**, into the matched figure folder (§8) and nowhere else (not deck.yaml): the row's scripts and,
+  found by parsing them, the modules beside them that they import, unchanged, into `code/`; its data files into
+  `data/`; and the card's `code`, `data` (`{file, from, sha256, rule: copied ...}` each, so `build --pull` works),
+  `context` and `handoff`. When the first script has `def draw(data, out, *, option=default, ...)` (two positional
+  parameters, then keyword-only options whose defaults are literals; read from the source) and the row names a data
+  file, the folder is `filled`: `settings.json` gets every option, with the value the row's `options` cell gives it
+  (`name=value; ...`, converted to the type of the default; `out=` and a name that is no option are skipped) or else
+  the script's default, as value and as default, so the defaults redraw the picture as it was handed over; and
+  `draw.py` calls that function on the first data file with the settings. The script's and the data file's names
+  are written into `draw.py` as Python string literals and nowhere else, so no character of a name (a quote, a
+  backslash, a brace, a line break) can change what that file does. Otherwise it is `copied`: code, data and
+  card are there (`code.entry` null, so the folder reads as not built), `draw.py` is still the skeleton for a person
+  to write. `--python PY` (an executable file, else nothing is written) is recorded as `python` in the card of every
+  folder it fills or copies into; without it `python` is not set.
+- **It runs nothing that was handed over.** Scripts are copied and parsed, never imported or executed. A script or
+  data path that is absolute outside the handoff folder, leaves it through `..` or a link, or is not a file there is
+  `refused`, as are two files of one name in a row and a file that cannot be copied; a figure folder that already has
+  drawing code, or for whose code the word was given, is left as it is (`has code`). Files are copied by content, not
+  mode, so a read-only upload leaves nothing in the deck that cannot be replaced.
+- **Handed-over code waits for a person's word.** A folder `fill` wrote into carries `handoff` in its card and
+  *waits* until that record has `allowed` (`cache.waits`). While it waits, nothing starts its code: `cache.draw`, the
+  one place a figure's `draw.py` is run (so `fig` with or without `--set` and `--dry`, the editor's figure settings
+  through `POST /api/figure/set`, `build`, `cache check`), and `cache.run_python` (`py`) refuse before any process is
+  made, so not a line of the script runs, with any python. The refusal is one text everywhere: `<id> waits for your
+  word: its code was handed over with the deck (livedeck fill) and nothing of it has been run. Read
+  figures/<id>/draw.py and figures/<id>/code/ (<files>), then give the word: livedeck allow <deck> <id>`. `fig` and
+  `cache check` exit 1 with it and write nothing (no setting, no `check` record); the server answers 409 with it,
+  which the editor shows as its red failure message. `build` does not fail: it leaves the picture the figure came
+  with, reports `N wait for your word: <ids>` with the same instruction, and exits 0 (figure status `waits`).
+  `fill` never gives the word, with `--python` or run again, and neither does `--pull`.
+- **`allow DIR [FIGURE ...] [--all]`** (`cache.allow`) gives it: `handoff.allowed: {at, by}` in the card of each named
+  figure (any reference of "References" above), or of every figure that waits with `--all`. With neither it lists
+  the figures that wait and exits 1. A figure that never waited (no `handoff` record) is refused and then nothing is
+  written. The word stays: `fill` no longer writes into that folder, and after the word `--pull` copies again only
+  a plain table or a picture there, never a file that could run or be loaded as code (§8), so what the word was
+  given for changes only by a person's hands. Only handed-over figures wait: a folder made by `add` and a
+  cache builder, or filled by hand, has no `handoff` record.
+- **Three known limits of the wait.** The refusal names `draw.py` and `code/` to read, but not the files in `data/`
+  that a script could load as code (a pickle, a `.py`). It prints file names as they are, so a crafted name could
+  reword the instruction. And the word is not tied to file contents: a pull between the reading and `allow` can
+  still change a file of a figure that waits.
+- It prints one line per row that names a script, then the counts (`3 filled, 2 copied, 41 no script (of 46 rows)`).
+  Exit 1 only when there is no manifest, a needed column is missing or the deck does not load. `handoff.fill` returns
+  `[{row (the line in the file), slide_number, slide_id, alt_text, status: filled | copied | no script | no match |
+  ambiguous | has code | refused, figure, note, code: [files], data: [files], settings: n}]`.
 
 `show --json` adds to the resolved slide `line` (where it starts in deck.yaml) and `figures`: one per figure,
 `{id, src, recipe, source, cache, file: {src, exists, link, resolved, protected, bytes, size}, provider?: <info>,
@@ -585,7 +655,14 @@ python of the repository's `environment.yml` conda env or `.venv`.
 `{file (in the folder), from (the file it was copied from: `~` for home; a relative path is under `repo.path`), sha256,
 rule}`. A record whose `rule` begins `copied` is copied again when the sha256 of `from` is no longer the table's, and
 its `sha256` is updated; a `from` that is not there is reported and the table kept. Any other rule (`extracted: ...`)
-and a `file` outside the folder are listed as not pulled: nothing runs an extraction. When the figure's own file
+and a `file` outside the folder are listed as not pulled: nothing runs an extraction. In a handed-over figure for
+whose code the word was given (`handoff.allowed`, §6), a record is copied again only when its `file` is a plain table
+or a picture by its name (`cache.PLAIN_DATA`: `.csv`, `.tsv`, `.txt`, `.json`, `.png`, `.jpg`, `.jpeg`, `.gif`,
+`.webp`; readers of these only parse). A changed file of any other type, one livedeck does not know included (a `.py`,
+a pickle, `.npy`, `.yaml`, no suffix), could be loaded as code: it is listed as not pulled with the file it would
+have come from, the copy in the folder and its `sha256` stay, and nothing fails; a person reads the new file and
+copies it in by hand, after which a pull finds it unchanged. A handed-over figure that still waits, and a figure
+nobody handed over, pull every `copied` record as before. When the figure's own file
 (`source.path`) changed, `original.*`, `source` and `refreshed` are replaced as `add` does and `check` is cleared, but
 `figure.*` stays for the build to redraw from the folder at its settings (a folder without drawing code takes the new
 picture as its figure too, as `add` does). A folder that got anything new is checked again (`cache check`: exact, or
@@ -593,6 +670,12 @@ the count that differs; a difference is reported and fails nothing). Every file 
 `.livedeck/build/<time>/figures/<id>/...`, and the build prints that path. Nothing outside the deck is written. Rows:
 `{figure, what (the record's file, "original" or "check"), status: copied | unchanged | not pulled | source missing |
 failed | refreshed | ok | differs, note?, from?, kept?}`.
+
+A card that `fill` (§6) filled also carries `handoff: {folder, row, slide_number, slide_id?, order_on_slide?, kind?,
+how_made?, options?, upload_file_name?, upload_origin?, allowed?: {at, by}}`: the manifest row it came from and, once
+`livedeck allow` gave it, the word that lets its code run (without `allowed` the figure waits, §6). Its
+`code.entry.file` and every `from` are paths in the handoff folder (`~` for home); its `python` is what `fill --python`
+named, else absent until someone sets one.
 
 Cached figures are redrawn by livedeck itself: `figs.provider_for(deck, el)` is the built-in provider (`figs.BUILTIN`,
 answered in-process by `cache.provider_command`, `settings: code`) for a figure whose file sits in a cache folder, else
