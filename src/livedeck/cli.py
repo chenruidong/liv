@@ -1,5 +1,5 @@
 """Command line: ``livedeck serve | export | shot | show | fig | add | cache | py | outline | lint | check | fmt | op | new |
-import | build | guide | save | verify | sel``.
+import | build | fill | allow | guide | save | verify | sel``.
 
 Every command works on a deck folder (default: the current folder) and without a running editor; ``export`` and
 ``shot`` start a temporary server when none is running.  ``lint --json``, ``show --json`` and ``op`` are the
@@ -9,7 +9,9 @@ figures into the deck's figure cache, ``cache`` checks and lists it, ``py`` runs
 figure's data (cache.py); ``new --weekly`` starts a deck from the weekly-meeting template.  ``sel`` says what the user
 has selected in the editor (selection.py): what "this figure" means in a request.  ``import`` makes a deck from a .pptx
 (pptx.py) or a v0 slides.py (importer.py).  ``build`` makes again, with no agent, what a deck folder derives from its
-sources: deck.yaml from a ``deck.py``, every figure from its folder, the PDF (build.py).
+sources: deck.yaml from a ``deck.py``, every figure from its folder, the PDF (build.py).  ``fill`` fills figure folders
+from the manifest of a handoff folder: the scripts and tables a deck generated elsewhere came with (handoff.py); such a
+figure waits, and ``allow`` gives the word that lets its code run (cache.allow).
 """
 from __future__ import annotations
 
@@ -992,8 +994,25 @@ def path_rel(path: Path) -> str:
 def cmd_build(a):
     """Make again what the deck folder derives from its sources (build.py): deck.yaml from deck.py when the deck has
     one, each figure from its folder, then check, lint and the PDF.  Exit 1 when the deck was not built (deck.py failed,
-    an edited deck.yaml was refused, a figure did not draw, check found errors, the export failed); never for lint."""
+    an edited deck.yaml was refused, a figure did not draw, check found errors, the export failed); never for lint.
+    ``--init`` builds nothing: it writes the source of a deck that has none (build.init)."""
     from . import build
+    if a.init:
+        if a.pull or a.discard_edits or a.python or a.out or a.no_export or a.no_measure:
+            raise SystemExit("livedeck build --init only writes the deck's source; run `livedeck build` with its options afterwards")
+        try:
+            made = build.init(Path(a.dir))
+        except (build.BuildError, DeckError) as error:
+            raise SystemExit(f"livedeck build --init: {error}") from None
+        if a.json:
+            print(json.dumps(made, ensure_ascii=False, indent=1))
+            return
+        kept = f"; what it replaced is kept in {os.path.relpath(made['kept'], made['dir'])}" if made["kept"] else ""
+        print(f"source    {made['source']} and {made['fixed']} written: {made['slides']} slides as they are, every id and key kept")
+        print(f"stamp     deck.yaml marked as built (meta.built){kept}")
+        print(f"next      `livedeck build` now goes through with nothing to write; change a slide for good in {made['fixed']} "
+              f"(or compute it in {made['source']})")
+        return
     lines: list[str] = []
 
     def say(step: str, text: str) -> None:
@@ -1014,6 +1033,62 @@ def cmd_build(a):
     else:
         print("NOT BUILT: " + "; ".join(report["failed"]))
     sys.exit(0 if report["ok"] else 1)
+
+
+def cmd_fill(a):
+    """Fill figure folders from a handoff folder's manifest.csv (handoff.py): for each row that names a script, the
+    script and the modules beside it that it imports into code/, its tables into data/, the script's named options as
+    settings, draw.py and the card.  Nothing that was handed over is run."""
+    from . import handoff
+    try:
+        rows = handoff.fill(Path(a.dir), Path(a.handoff), python=a.python)
+    except handoff.HandoffError as error:
+        raise SystemExit(f"livedeck fill: {error}") from None
+    count: dict[str, int] = {}
+    for r in rows:
+        count[r["status"]] = count.get(r["status"], 0) + 1
+        if r["status"] == "no script":
+            continue
+        what = ""
+        if r["status"] in ("filled", "copied"):
+            what = f"code/ {', '.join(r['code'])}; data/ {', '.join(r['data']) or 'nothing'}"
+            what += f"; {r['settings']} settings" if r["status"] == "filled" else ""
+        tail = "; ".join(x for x in (what, r["note"]) if x)
+        print(f"row {r['row']:<3} slide {r['slide_number']:<3} {r['slide_id'][:16]:<16} {r['status']:<10} {r['figure'] or '-':<14} {tail}")
+    order = ("filled", "copied", "has code", "no match", "ambiguous", "refused", "no script")
+    print(", ".join(f"{count[s]} {s}" for s in order if count.get(s)) + f" (of {len(rows)} rows); nothing that was handed over was run")
+    filled = [r["figure"] for r in rows if r["status"] == "filled"]
+    if filled:
+        python = "" if a.python else " (and name the python that has their packages: `python:` in each figure.yaml)"
+        print(f"the filled figures wait for your word, and nothing draws them until it is given: read figures/<id>/draw.py and "
+              f"figures/<id>/code/{python}, then: livedeck allow {shlex.quote(a.dir)} {' '.join(filled)}")
+
+
+def cmd_allow(a):
+    """Give the word for figures whose handed-over code waits (cache.allow): recorded in each card, after which `fig`,
+    `build` and the editor run that code like any other figure's.  With no figure named it lists the ones that wait."""
+    from . import cache
+    deck_dir = Path(a.dir)
+    try:
+        if not a.figures and not a.all:
+            waiting = [f.name for f in cache.folders(deck_dir.resolve()) if cache.waits(f)]
+            if not waiting:
+                print("no figure of this deck waits")
+                return
+            for name in waiting:
+                print(cache.wait_text(deck_dir.resolve() / "figures" / name))
+            raise SystemExit(f"livedeck allow: name the figures (or --all): {' '.join(waiting)}")
+        rows = cache.allow(deck_dir, a.figures, everything=a.all)
+    except cache.CacheError as error:
+        raise SystemExit(f"livedeck: {error}") from None
+    for r in rows:
+        if r["status"] == "allowed":
+            print(f"{r['figure']}: allowed by {r['by']} at {r['at']} (figures/{r['figure']}/figure.yaml, handoff.allowed); its code runs "
+                  f"at the next fig or build")
+        else:
+            print(f"{r['figure']}: was allowed already, by {r.get('by')} at {r.get('at')}")
+    if not rows:
+        print("no figure of this deck waits")
 
 
 def cmd_guide(a):
@@ -1134,6 +1209,8 @@ def main(argv=None) -> None:
                    help=".pptx only: map the slides onto livedeck's templates (title, figure, text, free) instead of keeping "
                         "each slide as it is (the default: boxes, typefaces, colours, shapes, backgrounds)")
     s = add("build", cmd_build, "make again what the deck derives from its sources: deck.yaml from deck.py, the figures, the PDF")
+    s.add_argument("--init", action="store_true",
+                   help="for a deck with a deck.yaml and no deck.py: write its source (slides.json and a deck.py that prints it), build nothing")
     s.add_argument("--pull", action="store_true", help="first copy again every table whose source file changed (figure.yaml `data`, rule copied)")
     s.add_argument("--discard-edits", action="store_true",
                    help="replace a deck.yaml edited since the last build (it is kept under .livedeck/build/<time>/)")
@@ -1142,6 +1219,16 @@ def main(argv=None) -> None:
     s.add_argument("--no-export", action="store_true", help="do not write the PDF")
     s.add_argument("--no-measure", action="store_true", help="lint without measuring text in headless Chrome")
     s.add_argument("--json", action="store_true", help="print the report as JSON")
+    s = add("fill", cmd_fill, "fill figure folders from a handoff folder's manifest.csv: scripts, tables, settings, the card; runs nothing",
+            dir_positional=False)
+    s.add_argument("dir", help="the deck folder")
+    s.add_argument("handoff", help="the handoff folder: manifest.csv and the scripts and tables it names")
+    s.add_argument("--python", help="the python that has the scripts' packages: written into the cards it fills (it does not give the word)")
+    s = add("allow", cmd_allow, "give the word for figures whose handed-over code waits: from then on fig, build and the editor run it",
+            dir_positional=False)
+    s.add_argument("dir", help="the deck folder")
+    s.add_argument("figures", nargs="*", metavar="FIGURE", help="the figures (cache id, page, slide/element); none: list the ones that wait")
+    s.add_argument("--all", action="store_true", help="every figure of the deck that waits")
     add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
                             "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")

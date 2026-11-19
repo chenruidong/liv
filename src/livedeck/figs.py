@@ -721,6 +721,12 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
     if prov is None:
         raise FigError("this figure is not in the figure cache (livedeck add) and the deck has no `figure_provider` in "
                        "deck.yaml, so livedeck cannot redraw it (docs/CONTRACT.md §8 in the livedeck repo)")
+    if prov.get("builtin"):                             # a handed-over figure that waits: refused before any setting
+        from . import cache                             # is written (cache.draw refuses too: it is where code is run)
+        try:
+            cache.require_word(cache.folder_of(deck.dir, el.get("src")))
+        except cache.CacheError as error:
+            raise FigError(str(error)) from None
     name = provider_name(el)
     in_code = prov["settings"] == "code"
     recipe_seen = el.get("recipe") or None              # as it is in deck.yaml: the op's expect, what undo restores

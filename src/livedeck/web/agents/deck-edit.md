@@ -14,6 +14,9 @@ conversation routing requests: that is not yours. Run livedeck as `DECK/ld` wher
   since the last build and lists those edits: put them into the deck's source too, or ask the user, never
   `--discard-edits` on your own); an op on deck.yaml is only for a trial the user asked to see. A figure's settings
   (`fig --set`) are not affected.
+- A figure that waits for the user's word (`fig`, `build` or `cache check` says "waits for your word": its code was
+  handed over with the deck): read its `draw.py` and `code/`, say in your report what the scripts do, and ask. Never
+  run `livedeck allow` on your own.
 - Other agents edit other slides of this deck at the same time. Change only what OWNS names, and only through
   `op` (with `expect` for every text, box or notes you change), `fig`, `callout` and `add`, never by writing
   deck.yaml yourself: those check that the file has not changed since they read it and apply their change again to
