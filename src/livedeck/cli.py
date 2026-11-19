@@ -998,7 +998,7 @@ def cmd_build(a):
     ``--init`` builds nothing: it writes the source of a deck that has none (build.init)."""
     from . import build
     if a.init:
-        if a.pull or a.discard_edits or a.python or a.out or a.no_export or a.no_measure:
+        if a.pull or a.discard_edits or a.keep_edits or a.python or a.out or a.no_export or a.no_measure:
             raise SystemExit("livedeck build --init only writes the deck's source; run `livedeck build` with its options afterwards")
         try:
             made = build.init(Path(a.dir))
@@ -1022,7 +1022,7 @@ def cmd_build(a):
             print(line, flush=True)
 
     try:
-        report = build.build(Path(a.dir), pull=a.pull, discard_edits=a.discard_edits, python=a.python,
+        report = build.build(Path(a.dir), pull=a.pull, discard_edits=a.discard_edits, keep_edits=a.keep_edits, python=a.python,
                              measure=not a.no_measure, export=not a.no_export, out=Path(a.out) if a.out else None, say=say)
     except (build.BuildError, DeckError) as error:
         raise SystemExit(f"livedeck build: {error}") from None
@@ -1212,6 +1212,9 @@ def main(argv=None) -> None:
     s.add_argument("--init", action="store_true",
                    help="for a deck with a deck.yaml and no deck.py: write its source (slides.json and a deck.py that prints it), build nothing")
     s.add_argument("--pull", action="store_true", help="first copy again every table whose source file changed (figure.yaml `data`, rule copied)")
+    s.add_argument("--keep-edits", action="store_true",
+                   help="write the edits made in deck.yaml since the last build into the file deck.py names as its fixed part "
+                        "(`# fixed: slides.json`), all of them or none, then build")
     s.add_argument("--discard-edits", action="store_true",
                    help="replace a deck.yaml edited since the last build (it is kept under .livedeck/build/<time>/)")
     s.add_argument("--python", help="the python that runs deck.py (default: its `# python: PATH` line, else livedeck's)")

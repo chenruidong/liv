@@ -183,7 +183,7 @@ def test_an_edited_deck_is_refused_and_the_message_names_the_edits(made):
     assert refusal["status"] == "refused" and refusal["why"] == "deck.yaml has been edited since the last build"
     assert refusal["against"] == "the last build"
     assert refusal["differs"] == [
-        "p3 mine: this slide is only in deck.yaml",
+        "p3 mine: slide added",
         "p1 cover/who: box [64, 252, 600, 30] -> [64, 300, 600, 30]",
         "p2 result/title: 'The last value is 0.70 after 3 steps' -> 'My own wording'",
         "p2 result/notes: 'n = 3' -> 'a reading guide'"]
@@ -227,8 +227,8 @@ def test_a_deck_no_build_made_is_refused_or_adopted(made):
     (deck_dir / "deck.yaml").write_text(other, encoding="utf-8")
     report = run(deck_dir)
     assert not report["ok"] and report["slides"]["why"] == "deck.yaml was not made by a build (it has no meta.built)"
-    assert "p1 only: this slide is only in deck.yaml" in report["slides"]["differs"]
-    assert "cover: this slide is no longer in deck.yaml" in report["slides"]["differs"]
+    assert "p1 only: slide added" in report["slides"]["differs"]
+    assert "cover: slide removed" in report["slides"]["differs"]
     assert (deck_dir / "deck.yaml").read_text(encoding="utf-8") == other
     # nor a deck.yaml that does not parse
     (deck_dir / "deck.yaml").write_text("slides: [\n", encoding="utf-8")
@@ -490,14 +490,15 @@ def test_the_stamp_covers_the_data_of_the_deck_and_nothing_else():
     assert build.differences(made, made) == [] and build.differences(doc, dict(doc, agenda=[{"id": "x", "text": "y"}])) == ['agenda: nothing -> [{"id": "x", "text": "y"}]']
     renamed = build.differences({"slides": [{"id": "cover", "title": "T"}, {"id": "gone", "title": "G"}, {"id": "same", "title": "S"}]},
                                 {"slides": [{"id": "making-slides", "title": "T"}, {"id": "same", "title": "S"}, {"id": "mine", "title": "M"}]})
-    assert renamed == ["p1 making-slides: only the id differs (there it is cover)", "p3 mine: this slide is only in deck.yaml",
-                       "gone: this slide is no longer in deck.yaml"]
+    assert renamed == ["p1 making-slides: slide added (it is cover under another id)", "p3 mine: slide added",
+                       "cover: slide removed (it is making-slides now)", "gone: slide removed"]
     many = build.differences({"slides": []}, {"slides": [{"id": f"s{k}"} for k in range(60)]})
-    assert len(many) == build.DIFFERENCES_SHOWN + 1 and many[-1] == "... and 20 more"
+    assert len(many) == 60 and many[-1] == "p60 s59: slide added"              # the list leaves nothing out
     body = build.differences({"slides": [{"id": "a", "body": ["one", {"text": "two", "step": 2}], "takeaway": "x", "styles": {"title": {"size": 40}}}]},
                              {"slides": [{"id": "a", "body": ["one", {"text": "two", "step": 3}, "three"], "takeaway": {"text": "y"}, "figures": [{"id": "f", "src": "a.png"}]}]})
-    assert body == ["p1 a/body: 2 line(s) -> 3", "p1 a/body.1: its step, level or other keys changed", "p1 a/body.2: added 'three'",
-                    "p1 a/takeaway: 'x' -> 'y'", "p1 a/f: added", "p1 a/styles.title: {\"size\": 40} -> nothing"]
+    assert body == ['p1 a/body: ["one", {"text": "two", "step": 2}] -> ["one", {"text": "two", "step": 3}, "three"]',
+                    "p1 a/takeaway: 'x' -> {\"text\": \"y\"}", 'p1 a/figures: nothing -> [{"id": "f", "src": "a.png"}]',
+                    'p1 a/styles: {"title": {"size": 40}} -> nothing']
 
 
 def test_build_on_the_command_line(made, capsys):

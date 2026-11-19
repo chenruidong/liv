@@ -272,6 +272,7 @@ agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck ne
 ```bash
 livedeck build mydeck                 # deck.yaml from deck.py, every figure from its folder, check, lint, the PDF
 livedeck build mydeck --pull          # first copy again every table whose source file changed
+livedeck build mydeck --keep-edits    # first write the edits made in the editor into the deck's source
 ```
 
 A deck folder holds its own sources, and `livedeck build` makes again everything they derive, with no agent: each
@@ -307,13 +308,23 @@ in the editor. It never does that silently: the build marks the `deck.yaml` it w
 deck) and replaces a `deck.yaml` only while it is still exactly what a build wrote. After an edit it stops, changes
 nothing, and lists what differs (`p2 learning/title: 'old' -> 'new'`), so you can put the edit into the deck's source
 (`deck.py` and the files it reads; or ask Claude to); once `deck.py` prints the deck as edited, the build goes through.
-`--discard-edits` replaces the file and keeps the edited one. So: which slides there are, their order, text, numbers,
-steps, notes and boxes belong in the deck's source; the editor is for presenting, lint, trying a wording or a layout,
-and figure settings, which live in the figure folder and survive every rebuild. A deck without a `deck.py` (a weekly
-deck, an imported one) is unaffected:
-its `deck.yaml` stays the source and a build only redraws its figures. Opening the editor, selecting, undoing an edit,
-`fig --set`, `lint`, `export` and `shot` are not edits. The exit code is 1 when the deck was not built (the script
-failed, an edited deck was refused, a figure did not draw, `check` found errors). Details: [docs/CONTRACT.md](docs/CONTRACT.md) §6.
+`--discard-edits` replaces the file and keeps the edited one. **`--keep-edits` carries the edits into the source for
+you**, when `deck.py` names the file that holds the slides it does not compute (a comment on one of its first five
+lines, `# fixed: slides.json`; `--init` below writes it): each edit is written to the same place in that file, `deck.py`
+is run on it and must print exactly the deck you edited (with whatever else the source changed since, a new table for
+instance), and then the build goes on. It carries a changed text, box, style, step or notes, an element or a slide
+added or removed, and the slides in another order, all of them or none (not yet: an agenda item added, removed or
+moved, and in a weekly deck a point or a section added, removed or moved). An edit of a text `deck.py` computes, of a
+slide it makes in a loop, or of a value the source itself changed since the last build is not carried: the build
+names it with the reason and writes nothing, so you undo that one edit or put it into `deck.py` yourself. The file
+changes only in the edited values (its layout stays), and the one it replaces is kept under `.livedeck/build/<time>/`
+beside the edited `deck.yaml`. A plain build never writes your source. So: what `deck.py` computes belongs in
+`deck.py`; anything else you can change in the editor and keep with `--keep-edits`, or type into the fixed file; and
+figure settings live in the figure folder and survive every rebuild. A deck without a `deck.py` (a weekly deck, an
+imported one) is unaffected: its `deck.yaml` stays the source and a build only redraws its figures. Opening the
+editor, selecting, undoing an edit, `fig --set`, `lint`, `export` and `shot` are not edits. The exit code is 1 when
+the deck was not built (the script failed, an edited deck was refused, a figure did not draw, `check` found errors).
+Details: [docs/CONTRACT.md](docs/CONTRACT.md) §6.
 
 **A source for a deck that has none.** `livedeck build mydeck --init` turns a deck that has only a `deck.yaml` (an
 imported one, one made by hand) into a generated one: it writes `slides.json`, the slides exactly as they are, with
@@ -427,6 +438,7 @@ src/livedeck/
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
+  writeback.py   `livedeck build --keep-edits`: the edits of deck.yaml written into the file deck.py names as its fixed part
   build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF;
                  `--init`: the source (slides.json, deck.py) of a deck that has none
   handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing

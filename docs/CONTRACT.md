@@ -264,8 +264,8 @@ FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--fig
 [--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
 `.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`,
-`build [DIR] [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]`, `build [DIR]
---init`, `fill DIR HANDOFF [--python PY]`, `allow DIR [FIGURE ...] [--all]` (all below).
+`build [DIR] [--pull] [--keep-edits | --discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure]
+[--json]`, `build [DIR] --init`, `fill DIR HANDOFF [--python PY]`, `allow DIR [FIGURE ...] [--all]` (all below).
 `DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
 options (`fig . 8 --set k=v`): `--set` takes every word after it.
 
@@ -397,16 +397,23 @@ source: the build never writes it there.
   was missing or stale (so a deck whose edits were carried into its source, `deck.py` and the files it reads, builds again). Anything else is **refused**
   and nothing in the folder is changed, not even by `--pull`: a deck.yaml edited since the last build, one no build
   made (it has no `meta.built`: written by `new`, by `import` or by hand), one that does not parse. The refusal names
-  what differs, one line per slide element (`p2 result/title: 'old' -> 'new'`, `p1 cover/who: box [..] -> [..]`, `p3
-  mine: this slide is only in deck.yaml`, `p1 old-id: only the id differs (there it is cover)` for a slide the script
-  renamed), against the last build when its copy is on this machine
-  (`.livedeck/build/last.yaml`), else against what `deck.py` prints now. `--discard-edits` replaces such a deck.yaml and
-  keeps the old file as `.livedeck/build/<time>/deck.yaml`. `import` (above) refuses every existing deck.yaml; the build
+  what differs, one line per edit and in the words `--keep-edits` uses for the same edit, so the two lists can be
+  compared (`p2 result/title: 'old' -> 'new'`, a long text shown from where it parts; `p1 cover/who: box [..] -> [..]`,
+  also for a box kept in `boxes`; `p3 mine: slide added`; `p1 new-id: slide added (it is cover under another id)` and
+  `cover: slide removed (it is new-id now)` for a slide the script renamed), against the last build when its copy is on
+  this machine (`.livedeck/build/last.yaml`), else against what `deck.py` prints now. Every edit of a deck a build made
+  is printed, however many: `--keep-edits` would write them, so none goes unseen. Only the list for a deck.yaml no
+  build made (it cannot be kept) is cut after 40 lines, and then says how many are not shown and that `--json` lists
+  every one (`slides.differs` is never cut). Where `deck.py` names its fixed file, the
+  refusal also names `--keep-edits` (below), which writes the edits into the deck's source. `--discard-edits` replaces
+  such a deck.yaml and keeps the old file as `.livedeck/build/<time>/deck.yaml`.
+  `import` (above) refuses every existing deck.yaml; the build
   replaces only its own unedited output. The write goes through `Deck.save()` (§2: the deck lock, refused when the file
   changed since it was read; the build then looks at the file again), so an edit that lands during a build is kept and
   the build is refused. A document with check errors (other than the pictures this build is about to draw) is not
   written.
-- **The steps, in this order.** (1) The refusal above. (2) `--pull` (§8). (3) `deck.py` runs and deck.yaml is written.
+- **The steps, in this order.** (1) The refusal above, or with `--keep-edits` the write-back below. (2) `--pull`
+  (§8). (3) `deck.py` runs and deck.yaml is written.
   (4) Every figure folder a slide shows is redrawn from its `draw.py` at its settings and for its box (`draw NAME OUT
   [--set recipe.set] [--box W H]`, §8; a picture two elements show is drawn once, for the first one's box); a
   picture that comes out the same (bytes, or pixels) is left alone and gets no
@@ -423,25 +430,97 @@ source: the build never writes it there.
   would come out byte for byte the same is left).
 - **Exit code.** 1 when the deck was not built: `deck.py` failed or printed no deck or one with errors, deck.yaml was
   refused, a table or an original could not be copied, a figure failed to draw, `check` found errors, the export
-  failed. Lint findings never set it. A failure in step 3 stops the build (deck.yaml as it was, no figure redrawn, and
+  failed, the edits were not kept (`--keep-edits`). Lint findings never set it. A failure in step 3 stops the build
+  (deck.yaml as it was, no figure redrawn, and
   the report says that what `--pull` copied stays copied); a figure that fails leaves its picture as it was while the
   others are redrawn, and then no PDF is written. `--json` prints the report: `{dir, source: bool, ok, failed: [what],
-  kept: folder | null, pulled: [§8 rows], slides: {status: created | regenerated | unchanged | adopted | refused |
-  failed, slides?, stamp?, changed?: {changed, new, gone}, kept?, why?, against?, differs?, note?} | null, figures:
+  kept: folder | null, keep: {status: kept | refused | failed | nothing, fixed?, why?, edits: [line], already: [line],
+  refused: [{edit, why}], also?: [line], written: bool, kept?: [file], note?} | null (`--keep-edits`), pulled: [§8 rows],
+  slides: {status: created | regenerated | unchanged | adopted | refused | failed, slides?, stamp?, changed?: {changed,
+  new, gone}, kept?, why?, against?, differs?, stamped?, fixed? (the file `--keep-edits` would write, in a refusal), note?} | null,
+  figures:
   [{figure, src, shown: ["pN slide/element"], status: drawn | redrawn | unchanged | picture only | waits | on no slide |
   failed, seconds?, note?}], check: {errors}, lint: {errors, warnings, info, measured (now), stored (the last
   measurement was used), note, findings}, export:
   {status: wrote | unchanged | failed, pdf, pages} | null, lines}`.
 
+- **`build [DIR] --keep-edits`** (`writeback.keep`) carries the edits of deck.yaml into the deck's source instead of
+  refusing them, then builds. It is an explicit act, the counterpart of `--discard-edits` (the two together are
+  refused): a plain build still refuses an edited deck. The server and the editor never write the source.
+  - **The fixed file.** `deck.py` names the file that holds the slides it does not compute in a comment on one of its
+    first five lines, `# fixed: slides.json` (`build --init` writes that line): one JSON file inside the deck folder,
+    in deck.yaml's own format, that `deck.py` reads and prints. Refused, with the way to name it: a `deck.py` without
+    the line; a file that is not there, not `.json`, not a JSON object, outside the deck folder or in a `protect`ed one.
+  - **The edits** are the differences between the last build (`.livedeck/build/last.yaml` when its hash is
+    deck.yaml's stamp, else what `deck.py` prints now when *that* is the stamp; otherwise refused: what was edited
+    cannot be told from what the source changed) and deck.yaml as it is, one per value (`writeback.edits`): a changed
+    value (`set`: a text, a box, a style value, a step, a body that changed its length as a whole), a key added or
+    removed (`add`, `remove`: notes where there were none, a box pinned or reset), an item with an id added to or
+    removed from a list (`insert`, `delete`: an element of a slide's `extras` or `figures`, a slide), the ids of a list
+    in another order (`order`: the slides). Each carries the value the last build had there as its `expect`. Applied
+    to the last build they must give deck.yaml back exactly, or nothing is done. Not carried (`kind not supported`):
+    the elements of a slide in another order (no op makes it), and an item added to, removed from or moved in any
+    other list of items with ids: an agenda item (`set_agenda`; a deck's first agenda is a key added, and carried),
+    and in a weekly deck a point or a section (`add_point`, `move_point`, `add_section`, `remove_section`,
+    `move_section`). A changed value inside such an item is carried.
+  - **The deck wanted** is what `deck.py` prints now, on the source as it is (a table may have changed since the last
+    build), with the edits applied to it. An edit whose result the source prints already needs nothing written
+    (`already`). An edit of a value the source itself changed since the last build is a conflict; another value of
+    the same element is not (a box moved in the editor and a text a new table changed are both in the deck wanted).
+    A slide or an element added or removed conflicts with any change of it by the source, and another order of the
+    slides with a slide the source added or removed.
+  - **Into the fixed file.** Each edit is applied at the same place of the fixed file, where the file must hold the
+    last-built value: a place it does not hold, or holds with another value, is one `deck.py` computes or makes.
+    Reasons, by slide and element: `computed by deck.py`, `made by deck.py (in a loop or a computation)`, `conflict
+    with a changed source`, `kind not supported`.
+  - **All the edits or none.** If one edit cannot be carried nothing is written, and the build lists the edits that
+    cannot be kept, each with its reason, and those that can. Otherwise the fixed file is rewritten in its own layout
+    (`writeback.update_text`): every value that stays keeps its characters, its indent, its place among the keys and
+    its line ending, and a new value is written the way the file writes such a value (as `--init` does, or as
+    `json.dumps(indent=n)` does), so its diff holds only the edited values. The write is atomic, under the deck lock,
+    and only over the bytes that were read.
+  - **Confirmed by a run.** `deck.py` is run on the changed file and must print exactly the deck wanted (the stamp's
+    hash). If it does not (a text it computes that the fixed file happened to hold as well; an edit that changes
+    something else it derives), or it fails, the fixed file is put back and the edits are reported as above. Then
+    deck.yaml is written from what `deck.py` printed, stamped, through `Deck.save()` against the text the edits were
+    read from. An op that landed meanwhile was in no list anyone saw: the fixed file is taken back, nothing is kept,
+    and the build says to build again (`deck.yaml changed while its edits were being kept ...`); the same when the
+    fixed file itself changed meanwhile. A deck that has check errors with the edits in it is not written either:
+    the fixed file is put back and the folder is as it was.
+  - **What a stop leaves.** Whatever stops it (a refusal, a failing `deck.py`, an interrupt, a run that does not
+    confirm), the folder is either as it was (the edited deck.yaml, the fixed file and the stamp untouched, nothing
+    kept) or the built deck with the changed fixed file. What was replaced is kept as
+    `.livedeck/build/<time>/<fixed file>` and `.livedeck/build/<time>/deck.yaml`. After a kill between the two writes
+    a second `--keep-edits` finds the edits in the source already and finishes.
+  - It prints `keep      N edits written into slides.json; deck.py prints the deck with them:` and the edits (`p3
+    intro/text1: text 'old' -> 'new'`, `p1 cover/who: box [..] -> [..]`, `p2 result/notes: nothing -> '...'`, `p4 new:
+    slide added`, `the slides are in another order: ...`), or `keep      refused, nothing was changed: ...` with
+    `cannot be kept:` and `can be kept:`; with nothing edited, `nothing to keep`. The build then goes on as any other
+    (`--pull`, the slides, the figures, check, lint, the PDF). A deck without a `deck.py` has nothing to keep: its
+    deck.yaml is the source.
+  - **With `--pull`.** The write-back comes first, so that a refused keep changes nothing, not even a table; then
+    the tables are pulled and deck.yaml is made again from the source with the edits in it. A table that `--pull`
+    brings in this build is therefore not yet part of the source when the edits are judged. For an edit of a value
+    the table does not touch, and for another value of an element it does (a box where it changes the text), that
+    makes no difference: kept either way, the same deck and the same fixed file. An edit of a text `deck.py` always
+    computes from the table, and another order of slides some of which it makes from the table, are refused either
+    way, with another reason (`computed by deck.py` or `made by deck.py` before the pull, `conflict with a changed
+    source` with the table already in the folder). One case differs in its outcome: a value `deck.py` computes only
+    once the new table is there. With the table in the folder the edit is a conflict; through `--pull` it is written
+    into the fixed file and the deck made after the pull shows the computed value, with no word that the edit is not
+    in it.
+
 - **`build [DIR] --init`** (`build.init`) gives a deck that has a deck.yaml and no `deck.py` its source, and builds
   nothing. It writes `slides.json`, the deck document as it is (every slide under the id it has, every key, the ones
   livedeck does not know included; without `meta.built`; a YAML date as its text; a box or a small mapping on one
   line, so a person can edit the file), and a `deck.py` that prints that file. The script's first line, `# fixed:
-  slides.json`, records which file holds the fixed part of the slides; nothing reads that line yet. It then runs the
+  slides.json`, records which file holds the fixed part of the slides: `--keep-edits` writes editor edits there. It
+  then runs the
   script it wrote, once, with livedeck's own python, to see that it prints this deck back, and writes `meta.built` into
   deck.yaml through `Deck.save()`: one line more, the comments and the way the file is written stay. So the next
   `build` goes through without `--discard-edits` and has nothing to write, and from then on a slide change that should
-  last goes into `slides.json` (or is computed in `deck.py`). Refused, with nothing left behind (exit 1): a folder that
+  last goes into `slides.json` (by hand, or from the editor with `--keep-edits`) or is computed in `deck.py`.
+  Refused, with nothing left behind (exit 1): a folder that
   has a `deck.py` already, one without a deck.yaml, a deck.yaml that does not load, a source that would not print the
   deck back, and any other `build` option beside `--init`. What it replaces is kept under `.livedeck/build/<time>/`:
   deck.yaml as it was before its stamp, and a `slides.json` that was already in the folder.
