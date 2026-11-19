@@ -10,12 +10,29 @@ In Claude Code the main conversation sends every request to a background subagen
 @.claude/orchestrator.md
 
 **If this folder has a `deck.py`, the slides are generated:** `livedeck build .` writes `deck.yaml` from what `deck.py`
-prints, and refuses to run over a `deck.yaml` that was edited since. So a change to a slide that should last (text, a
-number, a box, a step, notes, a new or removed slide, the order) goes into the deck's source (`deck.py` and the files
-it reads, a `slides.json` for instance), followed by `livedeck build .`; an edit of `deck.yaml` (an op, the editor) is
-a trial that the next build lists and stops at. A figure's settings (`livedeck fig . N --set`) live in its folder and
-are not affected. Without a `deck.py` the rest of this guide applies as it is; `livedeck build . --init` gives such a
-deck a source (`slides.json` and a `deck.py` that prints it), only when the user asks for a generated deck.
+prints, and refuses to run over a `deck.yaml` that was edited since: it changes nothing and lists the edits. A change
+to a slide that should last (text, a box, a style, a step, notes, a new or removed element or slide, the order) is
+made in one of two ways:
+
+- **With ops, then `livedeck build . --keep-edits`**, when `deck.py` names its fixed file (`# fixed: slides.json` in
+  its first five lines). Make the edit with ops as in any deck (it shows in the editor at once), run `livedeck build .`
+  (it refuses and lists every edit deck.yaml holds, yours and any other), and then `livedeck build . --keep-edits`,
+  which writes the edits into that file and builds. It keeps all the edits or none, and says of each it cannot keep
+  why: `computed by deck.py` (change `deck.py` or the table it reads instead, and undo the op), `made by deck.py` (a
+  slide from a loop: the same), `conflict with a changed source` (the source changed that same value since the last
+  build: undo the op, build, and make it again), `kind not supported` (an agenda item added, removed or moved; in
+  a weekly deck a point or a section added, removed or moved: make that change in the fixed file by hand).
+- **In the source by hand** (`deck.py` and the files it reads), followed by `livedeck build .`: for anything `deck.py`
+  computes, and when `deck.py` names no fixed file.
+
+**Run `--keep-edits` on your own only when every edit the plain build lists is one the user asked for in this
+request.** If the list holds anything else (an edit the user made in the editor, another agent's), report the list and
+ask: keeping makes an edit part of the deck's source. After a keep, read the keep's own list (`keep N edits written
+into ...`) and report any edit in it that the plain build's list did not show: an edit can still land between the two
+commands. Never use `--discard-edits` on your own. An op without a build is a trial: it lasts until the next build,
+which lists it and stops. A figure's settings (`livedeck fig . N --set`) live in its folder and are not affected.
+Without a `deck.py` the rest of this guide applies as it is; `livedeck build . --init` gives such a deck a source
+(`slides.json` and a `deck.py` that prints it), only when the user asks for a generated deck.
 
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within

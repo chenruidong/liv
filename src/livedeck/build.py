@@ -6,12 +6,14 @@
                      figure.yaml, data/
     theme.yaml                                              build/<name>.pdf
 
-    livedeck build DECK [--pull] [--discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]
+    livedeck build DECK [--pull] [--keep-edits | --discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure] [--json]
     livedeck build DECK --init          # give a deck that has only a deck.yaml its source: slides.json and deck.py
 
 The steps, in this order (docs/CONTRACT.md §6):
 
 1. With a ``deck.py``: a deck.yaml that is not the build's own unedited output is refused before anything is touched.
+   ``--keep-edits`` (writeback.py) instead writes its edits into the file ``deck.py`` names as the fixed part of its
+   slides (``# fixed: slides.json``), all of them or none, and deck.yaml from what ``deck.py`` then prints.
 2. ``--pull``: the tables of every figure folder whose source file changed are copied again (cache.pull).
 3. With a ``deck.py``: it is run, and deck.yaml is written from the document it prints, stamped with a hash of that
    document (``meta.built``).  A deck.yaml is replaced only when its contents still fit its stamp.
@@ -56,7 +58,7 @@ STATE = "build"                         # .livedeck/build/: last.yaml, and <time
 LAST = "last.yaml"
 PYTHON_LINE = re.compile(r"^#\s*python:\s*(\S.*?)\s*$")
 SOURCE_TIMEOUT = 600.0
-DIFFERENCES_SHOWN = 40
+DIFFERENCES_SHOWN = 40                  # lines printed of a refusal's list when deck.yaml was not made by a build
 
 
 class BuildError(Exception):
@@ -255,10 +257,19 @@ def _last(deck_dir: Path) -> dict | None:
 
 def _refusal(deck_dir: Path, state: dict, generated: dict) -> dict:
     """Why deck.yaml is not replaced, and which slides and elements differ, for the person who carries the edits into
-    deck.py by hand."""
+    deck.py by hand (``fixed``: the file --keep-edits would write them into, when deck.py names one)."""
+    from . import writeback
+    refusal = _refused(deck_dir, state, generated)
+    name = writeback.fixed_name(deck_dir)
+    refusal["fixed"] = name if name and refusal["differs"] and (Path(deck_dir) / name).is_file() else None
+    return refusal
+
+
+def _refused(deck_dir: Path, state: dict, generated: dict) -> dict:
     now = state["doc"]
     if now is None:
-        return {"status": "refused", "why": f"deck.yaml cannot be read ({state['error']})", "against": None, "differs": []}
+        return {"status": "refused", "why": f"deck.yaml cannot be read ({state['error']})", "against": None, "differs": [],
+                "stamped": False}
     stamp = stamp_of(now)
     last = _last(deck_dir) if stamp else None
     if stamp is None:
@@ -269,7 +280,7 @@ def _refusal(deck_dir: Path, state: dict, generated: dict) -> dict:
         why, base = "deck.yaml has been edited since the last build", generated
         against = (f"what {SOURCE} generates now (the last build's copy is not on this machine, so a change the source "
                    f"made since is listed too)")
-    return {"status": "refused", "why": why, "against": against, "differs": differences(base, now)}
+    return {"status": "refused", "why": why, "against": against, "differs": differences(base, now), "stamped": stamp is not None}
 
 
 def _write_slides(deck_dir: Path, generated: dict, discard: bool, keep: Path) -> dict:
@@ -351,106 +362,12 @@ def _show(value, n: int = 60) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def _line_text(line) -> str:
-    return str(line.get("text", "")) if isinstance(line, dict) else "" if line is None else str(line)
-
-
-def _by_id(items, word: str) -> dict:
-    return {str(item.get("id") or f"{word}{k + 1}") if isinstance(item, dict) else f"{word}{k + 1}": item
-            for k, item in enumerate(items if isinstance(items, list) else [])}
-
-
-def differences(base: dict, now: dict, limit: int = DIFFERENCES_SHOWN) -> list[str]:
-    """Where the deck document ``now`` (deck.yaml as it is) differs from ``base``, one line per slide element, as
-    ``pN slide/element: old -> new`` (``meta.built`` is not compared)."""
-    out: list[str] = []
-    for key in list(now) + [k for k in base if k not in now]:
-        if key == "slides":
-            continue
-        a, b = base.get(key), now.get(key)
-        if key == "meta":
-            a = {k: v for k, v in a.items() if k != "built"} if isinstance(a, dict) else a
-            b = {k: v for k, v in b.items() if k != "built"} if isinstance(b, dict) else b
-            a, b = a or None, b or None
-        if _canon(a) == _canon(b):
-            continue
-        if isinstance(a, dict) and isinstance(b, dict):
-            out += [f"{key}.{sub}: {_show(a.get(sub))} -> {_show(b.get(sub))}" for sub in list(b) + [k for k in a if k not in b]
-                    if _canon(a.get(sub)) != _canon(b.get(sub))]
-        else:
-            out.append(f"{key}: {_show(a)} -> {_show(b)}")
-    old = _by_id(base.get("slides"), "slide")
-    new = _by_id(now.get("slides"), "slide")
-    page = {sid: k + 1 for k, sid in enumerate(new)}
-    body = lambda slide: _canon({k: v for k, v in slide.items() if k != "id"}) if isinstance(slide, dict) else slide   # noqa: E731
-    twins: dict[str, str] = {}                          # a slide of deck.yaml -> the same slide under another id
-    for sid in new:
-        if sid not in old:
-            twin = next((other for other in old if other not in new and other not in twins.values()
-                         and body(old[other]) == body(new[sid])), None)
-            if twin is not None:
-                twins[sid] = twin
-    for sid in new:
-        if sid in twins:
-            out.append(f"p{page[sid]} {sid}: only the id differs (there it is {twins[sid]})")
-        elif sid not in old:
-            out.append(f"p{page[sid]} {sid}: this slide is only in deck.yaml")
-    for sid in old:
-        if sid not in new and sid not in twins.values():
-            out.append(f"{sid}: this slide is no longer in deck.yaml")
-    if [sid for sid in old if sid in new] != [sid for sid in new if sid in old]:
-        out.append("the slides are in another order: " + ", ".join(new))
-    for sid, slide in new.items():
-        if sid in old and isinstance(slide, dict) and isinstance(old[sid], dict):
-            out += _slide_differences(f"p{page[sid]} {sid}/", old[sid], slide)
-    if len(out) > limit:
-        out = out[:limit] + [f"... and {len(out) - limit} more"]
-    return out
-
-
-def _slide_differences(where: str, a: dict, b: dict) -> list[str]:
-    out: list[str] = []
-    for key in list(b) + [k for k in a if k not in b]:
-        x, y = a.get(key), b.get(key)
-        if key == "id" or _canon(x) == _canon(y):
-            continue
-        if key in ("figures", "extras"):
-            xs, ys = _by_id(x, key[:-1]), _by_id(y, key[:-1])
-            out += [f"{where}{eid}: added" for eid in ys if eid not in xs]
-            out += [f"{where}{eid}: removed" for eid in xs if eid not in ys]
-            for eid, item in ys.items():
-                if eid not in xs or _canon(xs[eid]) == _canon(item):
-                    continue
-                if not (isinstance(item, dict) and isinstance(xs[eid], dict)):
-                    out.append(f"{where}{eid}: {_show(xs[eid])} -> {_show(item)}")
-                    continue
-                for sub in list(item) + [k for k in xs[eid] if k not in item]:
-                    if _canon(xs[eid].get(sub)) != _canon(item.get(sub)):
-                        out.append(f"{where}{eid}: {sub} {_show(xs[eid].get(sub))} -> {_show(item.get(sub))}")
-        elif key in ("body", "asides"):
-            xs, ys = (x if isinstance(x, list) else []), (y if isinstance(y, list) else [])
-            if len(xs) != len(ys):
-                out.append(f"{where}{key}: {len(xs)} line(s) -> {len(ys)}")
-            for k, (p, q) in enumerate(zip(xs, ys)):
-                if _canon(p) == _canon(q):
-                    continue
-                if _line_text(p) != _line_text(q):
-                    out.append(f"{where}{key}.{k}: {_show(_line_text(p))} -> {_show(_line_text(q))}")
-                else:
-                    out.append(f"{where}{key}.{k}: its step, level or other keys changed")
-            out += [f"{where}{key}.{k}: added {_show(_line_text(q))}" for k, q in enumerate(ys[len(xs):], len(xs))]
-        elif key in ("boxes", "styles") and isinstance(x or {}, dict) and isinstance(y or {}, dict):
-            xs, ys = x or {}, y or {}
-            out += [f"{where}{key}.{el}: {_show(xs.get(el))} -> {_show(ys.get(el))}" for el in list(ys) + [k for k in xs if k not in ys]
-                    if _canon(xs.get(el)) != _canon(ys.get(el))]
-        elif key == "takeaway":
-            if _line_text(x) != _line_text(y):
-                out.append(f"{where}takeaway: {_show(_line_text(x) or None)} -> {_show(_line_text(y) or None)}")
-            else:
-                out.append(f"{where}takeaway: its step or kind changed")
-        else:
-            out.append(f"{where}{key}: {_show(x)} -> {_show(y)}")
-    return out
+def differences(base: dict, now: dict) -> list[str]:
+    """Where the deck document ``now`` (deck.yaml as it is) differs from ``base``, one line per edit and none left
+    out, as ``pN slide/element: old -> new`` (``meta.built`` is not compared).  The lines are the ones --keep-edits
+    prints for the same edits (writeback.listed), so the two lists can be compared."""
+    from . import writeback
+    return writeback.listed(base, now)
 
 
 # ---------------------------------------------------------------------------------- a source for an existing deck ---
@@ -458,8 +375,9 @@ SOURCE_TEMPLATE = '''# fixed: {fixed}
 """The slides of this deck.  `livedeck build .` runs this file and writes deck.yaml from the JSON it prints.
 
 {fixed} holds the slides as they were when `livedeck build --init` made this source: every slide, text, box
-and note, in deck.yaml's own format.  Change a slide for good in that file (or below), then build: an edit made in the
-editor lasts until the next build, which lists it and stops.
+and note, in deck.yaml's own format.  Change a slide for good in that file (or below), then build.  An edit made in the
+editor lasts until the next build, which lists it and stops; `livedeck build . --keep-edits` writes it into {fixed}
+(the first line of this file says that is where the slides it does not compute live).
 
 To compute a text from a table instead of typing it, set it between the two lines below, for example
 
@@ -675,13 +593,14 @@ def _same_picture(current: Path, drawn: Path) -> bool:
 
 
 # -------------------------------------------------------------------------------------------------- the build ---
-def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, python: str | None = None,
-          measure: bool = True, export: bool = True, out: Path | None = None, say=None) -> dict:
+def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, keep_edits: bool = False,
+          python: str | None = None, measure: bool = True, export: bool = True, out: Path | None = None, say=None) -> dict:
     """Build the deck in ``deck_dir`` (the module docstring has the steps); ``say(step, text)`` is called with each
-    line of progress.  Returns the report: {dir, source, ok, failed: [what], kept: folder | None, pulled: [rows of
-    cache.pull], slides: {status, ...} | None, figures: [rows of redraw_figures], check: {errors: [...]} | None,
-    lint: {errors, warnings, info, measured, findings} | None, export: {pdf, pages?, status} | None}.  ``ok`` is false
-    when something in ``failed`` kept the deck from being built; lint findings never do."""
+    line of progress.  Returns the report: {dir, source, ok, failed: [what], kept: folder | None, keep: the result of
+    writeback.keep | None, pulled: [rows of cache.pull], slides: {status, ...} | None, figures: [rows of
+    redraw_figures], check: {errors: [...]} | None, lint: {errors, warnings, info, measured, findings} | None, export:
+    {pdf, pages?, status} | None}.  ``ok`` is false when something in ``failed`` kept the deck from being built; lint
+    findings never do."""
     deck_dir = Path(deck_dir).resolve()
     say = say or (lambda step, text: None)
     source, path = deck_dir / SOURCE, deck_dir / "deck.yaml"
@@ -689,9 +608,11 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, py
         raise BuildError(f"no such folder: {deck_dir}")
     if not source.is_file() and not path.is_file():
         raise BuildError(f"{deck_dir} holds neither a deck.yaml nor a {SOURCE}")
+    if keep_edits and discard_edits:
+        raise BuildError("--keep-edits and --discard-edits answer the same question in opposite ways: give one of them")
     keep = keep_dir(deck_dir)
-    report: dict = {"dir": str(deck_dir), "source": source.is_file(), "ok": False, "failed": [], "kept": None, "pulled": [],
-                    "slides": None, "figures": [], "check": None, "lint": None, "export": None}
+    report: dict = {"dir": str(deck_dir), "source": source.is_file(), "ok": False, "failed": [], "kept": None, "keep": None,
+                    "pulled": [], "slides": None, "figures": [], "check": None, "lint": None, "export": None}
 
     def finish(not_done: str | None = None) -> dict:
         if not_done:
@@ -702,7 +623,9 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, py
 
     def stopped() -> str:
         pulled = any(row["status"] in ("copied", "refreshed") for row in report["pulled"])
-        return ("deck.yaml is as it was; the figures were not redrawn, and check, lint and the export did not run"
+        kept = (report["keep"] or {}).get("status") == "kept"
+        return (("deck.yaml is as --keep-edits built it, with the edits in the source" if kept else "deck.yaml is as it was")
+                + "; the figures were not redrawn, and check, lint and the export did not run"
                 + ("; what --pull copied stays copied" if pulled else ""))
 
     # 1. an edited deck.yaml is refused before anything in the folder changes
@@ -717,10 +640,27 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, py
                 say("slides", str(error))
                 return finish("nothing was changed")
             if state["doc"] is None or digest(generated) != digest(state["doc"]):
-                report["slides"] = _refusal(deck_dir, state, generated)
-                report["failed"].append("deck.yaml was not replaced")
-                _say_refusal(say, report["slides"])
-                return finish("nothing was changed")
+                if not keep_edits:
+                    report["slides"] = _refusal(deck_dir, state, generated)
+                    report["failed"].append("deck.yaml was not replaced")
+                    _say_refusal(say, report["slides"])
+                    return finish("nothing was changed")
+                from . import writeback
+                try:
+                    report["keep"] = writeback.keep(deck_dir, keep, python, generated)
+                except BuildError as error:
+                    report["keep"] = {"status": "failed", "note": str(error)}
+                    report["failed"].append("the edits were not kept")
+                    say("keep", str(error))
+                    return finish("nothing was changed")
+                _say_keep(say, report["keep"], deck_dir)
+                if report["keep"]["status"] != "kept":
+                    report["failed"].append("the edits were not kept")
+                    return finish("nothing was changed")
+    if keep_edits and report["keep"] is None:
+        report["keep"] = {"status": "nothing"}
+        say("keep", "deck.yaml is this deck's source (it has no deck.py): every edit is kept as it is made" if not source.is_file()
+            else "nothing to keep: deck.yaml holds no edit since the last build")
 
     # 2. new data
     if pull:
@@ -845,14 +785,62 @@ def _rel(deck_dir: Path, path) -> str:
 
 def _say_refusal(say, refusal: dict) -> None:
     say("slides", f"refused: {refusal['why']}; nothing was written")
-    if refusal.get("differs"):
+    differs = refusal.get("differs") or []
+    if differs:
+        # every edit of a deck a build made is printed (a --keep-edits would write these: none may go unseen); only the
+        # comparison of a deck no build made with what the source generates is cut short, and says so
+        shown = differs if refusal.get("stamped") else differs[:DIFFERENCES_SHOWN]
         say("", f"it differs from {refusal['against']} in:")
-        for line in refusal["differs"]:
+        for line in shown:
             say("", f"  {line}")
+        if len(shown) < len(differs):
+            say("", f"  ... and {len(differs) - len(shown)} more, not shown: `livedeck build --json` lists every one (slides.differs)")
     say("", f"Put these edits into the deck's source ({SOURCE} and the files it reads) and build again: a build goes "
             f"through once {SOURCE} generates this deck.")
+    if refusal.get("fixed"):
+        say("", f"Or run the build with --keep-edits: it writes these edits into {refusal['fixed']} (the file {SOURCE} names "
+                f"as the fixed part of its slides) when every one of them can be carried, and builds.")
     say("", "Or run the build with --discard-edits: it replaces deck.yaml and keeps the one that is there now under "
             f".livedeck/{STATE}/<time>/deck.yaml.")
+
+
+def _say_keep(say, result: dict, deck_dir: Path) -> None:
+    fixed = result.get("fixed") or "the deck's source"
+    if result["status"] == "kept":
+        n = len(result["edits"])
+        if n:
+            say("keep", f"{n} edit{'s' if n != 1 else ''} written into {fixed}; {SOURCE} prints the deck with {'them' if n != 1 else 'it'}:")
+            for line in result["edits"]:
+                say("", f"  {line}")
+        if result["already"]:
+            say("" if n else "keep", f"{len(result['already'])} {'more ' if n else ''}edit{'s were' if len(result['already']) != 1 else ' was'} "
+                                     f"in the source already:")
+            for line in result["already"]:
+                say("", f"  {line}")
+        if result.get("kept"):
+            say("", "what was there is kept: " + ", ".join(_rel(deck_dir, p) for p in result["kept"]))
+        return
+    say("keep", f"refused, nothing was changed: {result['why']}")
+    if result["refused"]:
+        say("", "cannot be kept:")
+        for row in result["refused"]:
+            say("", f"  {row['edit']}")
+            say("", f"      {row['why']}")
+    kept = result["edits"] + result["already"]
+    if result.get("also"):
+        say("", f"every edit is in the deck {SOURCE} then printed, but that deck also differs from the one wanted in:")
+        for line in result["also"]:
+            say("", f"  {line}")
+        say("", "the edits:")
+    elif kept:
+        say("", "can be kept:")
+    for line in kept:
+        say("", f"  {line}")
+    if result["refused"] or result.get("also"):
+        say("", f"All the edits are kept or none. Undo the ones that cannot be kept in the editor, or carry them into {SOURCE} "
+                f"(and the files it reads) by hand, and build with --keep-edits again.")
+        say("", "Or run the build with --discard-edits: it replaces deck.yaml and keeps the one that is there now under "
+                f".livedeck/{STATE}/<time>/deck.yaml.")
 
 
 def _say_pull(say, rows: list[dict], deck_dir: Path) -> None:

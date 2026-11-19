@@ -85,7 +85,12 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
   `livedeck build` (`build.py`, CONTRACT §6) is such a writer in a deck that has a `deck.py`: it writes through
   `Deck.save()`, replaces a deck.yaml only while that still fits the stamp the build put in it (`meta.built`, a hash of
   the deck's data), refuses an edited one and names the edits, and keeps what it replaces under `.livedeck/build/`;
-  `build --init` writes only that stamp, the same way, into a deck that has no `deck.py` yet.
+  `build --init` writes only that stamp, the same way, into a deck that has no `deck.py` yet. `build --keep-edits`
+  (`writeback.py`) is the one writer of a deck's source: it writes the edits of deck.yaml into the file `deck.py`
+  names (`# fixed: slides.json`), all or none, each with the last-built value as its `expect`, atomically under the
+  deck lock and in the file's own layout; `deck.py` must then print exactly the deck wanted or the file is put back;
+  deck.yaml follows through `Deck.save()` against the text the edits were read from. The server and the editor never
+  write a source.
 
 ## Where state lives
 

@@ -321,11 +321,55 @@ font too small, built for the author's own iteration rather than for an audience
       from a manifest is data, never a piece of the file). Any other script (the two composites of that deck, built
       around constants and a `main()`) is copied and its `draw.py` left to a person: generating a call into code of
       unknown shape would be a guess.
-    - Not built: the write-back of editor edits into the fixed file, ids from a manifest, slider hints for the
-      settings, the origin of an uploaded picture written into its card. Nor are three known limits of the wait
+    - Not built: ids from a manifest, slider hints for the settings, the origin of an uploaded picture written into
+      its card (the write-back of editor edits into the fixed file came next: decision 29). Nor are three known
+      limits of the wait
       closed: its refusal names `draw.py` and `code/` to read, but not the files in `data/` that a script could load
       as code; it prints file names as they are, so a crafted name could reword the instruction; and the word is not
       tied to file contents, so a pull between the reading and `allow` can still change a file of a waiting figure.
+29. **Editor edits go into the deck's source on a word** *(2026-11-19)*. A generated deck (decision 27) refuses a
+    build over an edited deck.yaml, so every edit made in the editor had to be typed again into the source. Asked
+    "Start the write-back of editor edits?", the user said: "Yes, start it". `livedeck build DECK --keep-edits`
+    (`writeback.py`, CONTRACT §6) writes the edits into the deck's source and builds:
+    - **Named edits with `expect`, not a merge.** The edits are the differences, value by value, between the last
+      build and deck.yaml as it is. Not the journal: it holds ops that were undone, lacks the ops of another machine,
+      and what counts is the deck that is there. Each edit names one place and the value the last build had there,
+      and is written to that place of the fixed file only where the file holds that value. A merge of two decks or of
+      their data (considered earlier and rejected) decides silently; here whatever is not one named place holding
+      what the build last saw is refused by slide and element.
+    - **`deck.py` says where.** A comment in its first five lines, `# fixed: slides.json` (`--init` has written it
+      since decision 28): livedeck never guesses which file a script reads. One file per deck, JSON in deck.yaml's
+      own format; a `deck.py` without the line is refused with the way to name it.
+    - **The deck wanted is the source as it is now, plus the edits.** The first wording was "`deck.py` must print
+      exactly the edited deck". That fails in the common case: a table changed since the last build (a computed "29
+      minutes" is now "16 minutes") and the deck was edited as well. So the target is what `deck.py` prints now with
+      the edits applied to it, and an edit of a value the source itself changed is a conflict, refused by name.
+      An edit the source already prints (carried by hand, or by a run that was killed between its two writes) is no
+      conflict and needs nothing written. Conflicts are judged per value: the first build judged them per element
+      (its text, box and style together) and so refused the case this was built for, a box moved on the very element
+      whose text the new table changed. Each op's `expect` is per value, and so is a conflict.
+    - **Confirmed by a run, never by reading `deck.py`.** livedeck does not parse the script to learn what it
+      computes. It writes the fixed file, runs `deck.py`, compares what it prints with the deck wanted, and puts the
+      file back when they differ. A computed text the fixed file happens to hold as well is caught only this way.
+    - **All or none, and one of two states.** A deck with half its edits carried would be a third deck nobody made.
+      Whatever stops the write-back, the folder is as it was or the built deck with the changed source; what was
+      replaced is kept like everything else a build replaces.
+    - **The file keeps its layout.** The fixed file is a person's source, read in diffs: only the edited values
+      change in it, a new value is written as the file writes such a value, and the result must read back as the data
+      wanted or nothing is written.
+    - **An explicit act.** `--keep-edits` is the counterpart of `--discard-edits`, and a plain build keeps refusing an
+      edited deck (its refusal names both). The alternative, a plain build that writes back whenever every edit can be
+      carried, would make every trial in the editor permanent at the next build, also one an agent starts for another
+      reason; it was left to the user. An agent keeps edits on its own only when every edit the build lists was asked
+      for in that request (the guides say so, as for `--discard-edits`). A keep therefore follows a list someone has
+      seen: the plain refusal and the keep print each edit in the same words and the plain list is never cut for a
+      deck a build made; an op that lands while the keep runs is refused, not carried unseen; and since one can still
+      land between the two commands, the agent reads the keep's own list afterwards. The server and the editor never
+      write a source: no write on every op.
+    - Not built: a sign in the editor of edits that are not in the source yet; the replay of editor edits onto a
+      regenerated deck; several fixed files, or one that is not JSON in deck.yaml's format; the elements of a slide in
+      another order, and items added to, removed from or moved in other lists (an agenda's items, a weekly deck's
+      points and sections), which are refused as a kind not supported.
 
 ## Spec: `deck.yaml`
 

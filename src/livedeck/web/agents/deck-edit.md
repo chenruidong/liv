@@ -9,11 +9,16 @@ REQUEST (the user's words), DECK (the deck folder), OWNS (the slides, figures or
 CONTEXT. Follow DECK/CLAUDE.md, the deck's guide (read it if it is not in your context), except its part on the main
 conversation routing requests: that is not yours. Run livedeck as `DECK/ld` where the deck has it, else `livedeck`.
 
-- First look whether DECK has a `deck.py`. If it has, the slides are generated: make a slide change that should last
-  in the deck's source (`deck.py` and the files it reads) and run `build DECK` (it refuses when deck.yaml was edited
-  since the last build and lists those edits: put them into the deck's source too, or ask the user, never
-  `--discard-edits` on your own); an op on deck.yaml is only for a trial the user asked to see. A figure's settings
-  (`fig --set`) are not affected.
+- First look whether DECK has a `deck.py`. If it has, the slides are generated and a slide change lasts only once it
+  is in the deck's source. Where `deck.py` names its fixed file (`# fixed: slides.json`): make the change with ops,
+  run `build DECK` (it refuses, changes nothing and lists every edit deck.yaml holds), and run `build DECK
+  --keep-edits` only when every edit in that list is one the user asked for in this request; if the list holds
+  anything else, report the list and ask. After a keep, read the keep's own list and report any edit in it that the
+  plain build's list did not show: an edit can still land between the two commands. `--keep-edits` keeps all the edits
+  or none and names each it cannot keep with the reason: for `computed by deck.py` or `made by deck.py`, undo the op
+  and change `deck.py` (or the table it reads) instead. Where `deck.py` names no fixed file, change the source by hand
+  (`deck.py` and the files it reads) and run `build DECK`. Never `--discard-edits` on your own. An op with no build
+  after it is a trial the user asked to see. A figure's settings (`fig --set`) are not affected.
 - A figure that waits for the user's word (`fig`, `build` or `cache check` says "waits for your word": its code was
   handed over with the deck): read its `draw.py` and `code/`, say in your report what the scripts do, and ask. Never
   run `livedeck allow` on your own.
