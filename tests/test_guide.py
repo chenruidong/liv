@@ -166,3 +166,87 @@ def test_the_hook_script_prints_the_selection_or_nothing_and_never_fails(tmp_pat
     stray.write_text(script.read_text())
     stray.chmod(0o755)
     assert run(stray) == (0, "", "")
+
+
+def test_guide_print_needs_no_deck(tmp_path: Path, capsys, monkeypatch):
+    """`guide --print NAME` is how a session reads a guide before any deck folder exists: it prints and writes
+    nothing.  `cache-brief` is the brief of the weekly guide, its one source, for a deck of any kind."""
+    monkeypatch.chdir(tmp_path)
+    cli.main(["guide", "--print", "making"])
+    out = capsys.readouterr().out
+    assert out == (guide.WEB / "CLAUDE_MAKING.md").read_text() and out.startswith("# Making a livedeck deck")
+    cli.main(["guide", "--print", "cache-brief"])
+    brief = capsys.readouterr().out
+    weekly_text = (guide.WEB / "CLAUDE_WEEKLY.md").read_text()
+    assert brief.startswith(guide.BRIEF_HEADING) and brief in weekly_text and brief.count("\n## ") == 0
+    assert "> Build the livedeck figure cache for one figure." in brief and "> 8. Reply in at most 12 lines" in brief
+    assert weekly_text.count(guide.BRIEF_HEADING) == 1                       # the heading the extraction rests on
+    cli.main(["guide", "--print", "deck"])
+    assert capsys.readouterr().out == (guide.WEB / "CLAUDE_DECK.md").read_text()
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(SystemExit):
+        cli.main(["guide", "--print", "no-such-guide"])
+    assert guide.names() == ["making", "deck", "weekly", "orchestrator", "cache-brief", "ops", "figures"]
+    # the op shapes and the figure folder's contract, from printed text alone (docs/CONTRACT.md, sections 2 and 8)
+    cli.main(["guide", "--print", "ops"])
+    printed = capsys.readouterr().out
+    assert printed.startswith("## 2. Ops") and "\n| set_text | at, text, expect? |" in printed and "\n## 3." not in printed
+    assert "`at` is `\"<slide id>/<element id>\"`" in printed and "\n| add_slide | after?, slide? |" in printed
+    cli.main(["guide", "--print", "figures"])
+    printed = capsys.readouterr().out
+    assert printed.startswith("## 8. Figures") and "figure.yaml" in printed and "\n## 7." not in printed
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_plain_deck_gets_ld_and_a_launch_entry(tmp_path: Path, capsys):
+    """`livedeck new` gives a plain deck what a weekly one has: ./ld (this livedeck, from inside the deck) and a
+    .claude/launch.json for the browser pane; `guide DIR` gives an `ld` to a deck that has none and leaves one alone."""
+    plain = tmp_path / "plain"
+    cli.main(["new", str(plain), "--title", "A plain deck"])
+    assert os.access(plain / "ld", os.X_OK) and "(written by `livedeck new`)" in (plain / "ld").read_text()
+    run = subprocess.run([str(plain / "ld"), "check", str(plain)], capture_output=True, text=True, cwd=tmp_path)
+    assert run.returncode == 0 and "2 slides" in run.stdout
+    launch = json.loads((plain / ".claude" / "launch.json").read_text())["configurations"][0]
+    assert launch["name"] == "deck-plain" and launch["runtimeArgs"][:4] == ["-m", "livedeck", "serve", str(plain)]
+    week = Path(weekly.new_deck(tmp_path / "2026-10-15")["dir"])          # a weekly deck's are as they were
+    assert "(written by `livedeck new --weekly`)" in (week / "ld").read_text()
+    assert json.loads((week / ".claude" / "launch.json").read_text())["configurations"][0]["name"] == "weekly-2026-10-15"
+    assert (week / "ld").read_text().splitlines()[2:] == (plain / "ld").read_text().splitlines()[2:]
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: only, template: text, title: One slide}\n")
+    capsys.readouterr()
+    cli.main(["guide", str(bare)])
+    assert "ld: written" in capsys.readouterr().out and "(written by `livedeck guide`)" in (bare / "ld").read_text()
+    (bare / "ld").write_text("#!/bin/sh\n# mine\n")
+    cli.main(["guide", str(bare)])
+    assert "ld:" not in capsys.readouterr().out and (bare / "ld").read_text() == "#!/bin/sh\n# mine\n"
+    assert not (bare / ".claude" / "launch.json").exists()                  # `guide` writes no launch entry
+
+
+def test_the_guides_name_no_path_of_one_machine_and_keep_the_rules():
+    """The making guide goes to other machines with the kit skill: no home folder, no clone path.  It states the
+    rules the deck guide has, in the same sense, and adds none about direct edits of deck.yaml."""
+    making = (guide.WEB / "CLAUDE_MAKING.md").read_text()
+    for name in ("CLAUDE_MAKING.md", "CLAUDE_DECK.md", "CLAUDE_ORCHESTRATOR.md", "agents/deck-edit.md", "agents/figure-cache.md"):
+        text = (guide.WEB / name).read_text()
+        assert "/Users/" not in text, name
+        # the standard clone is named once, where the making guide says what a deck's ld falls back to
+        assert text.count("code/presentation") == (1 if name == "CLAUDE_MAKING.md" else 0), name
+    flat = " ".join(making.split())
+    for rule in ("`livedeck allow` is the user's; you never run it", "--keep-edits` when every edit in that list is one the user asked for",
+                 "Never `--discard-edits` on your own", "Read anything, write only inside DECK", "nothing shrinks to fit",
+                 "Lint is a badge and never stops a build", "Ids are never renamed"):
+        assert rule in flat, rule
+    assert "by writing deck.yaml" not in making and "direct edit" not in making
+    for step in ("LD new DECK", "DECK/ld add DECK", "guide --print cache-brief", "DECK/ld build DECK --init", "DECK/ld build DECK --pull",
+                 "LD import FILE.pptx -o DECK", "DECK/ld fill DECK HANDOFF --python PY", "DECK/ld allow DECK ID"):
+        assert step in making, step
+    assert "`ld guide --print making`" in (guide.WEB / "agents" / "deck-edit.md").read_text()
+    for step in ("`--weekly`", "DECK/ld guide --print ops", "SCRATCH", "begins with the word `copied`", "filled` and `copied` alike",
+                 "Never run `allow` yourself, in any form", "Without the word the deck is whole", "reported, not fixed"):
+        assert step in flat, step
+    deck_guide = (guide.WEB / "CLAUDE_DECK.md").read_text()
+    assert "`livedeck guide --print ops`" in deck_guide and "A figure reported as `copied` waits as well" in deck_guide
+    assert "`DECK/ld guide --print cache-brief`" in " ".join((guide.WEB / "agents" / "figure-cache.md").read_text().split())
+    assert "`./ld guide --print making`" in (guide.WEB / "CLAUDE_DECK.md").read_text()

@@ -20,7 +20,8 @@ only these:
 | The request | Agent (`subagent_type`) | Its brief names |
 | --- | --- | --- |
 | text, bullets, steps, layout, slides, sections and points, a figure's settings (`fig --set`), a callout, a question about the deck or a figure's data | `deck-edit` | DECK, the pages or slide ids |
-| figure paths for a weekly deck | one `deck-edit` for the batch: it adds them, starts one `figure-cache` agent per figure and places them | DECK, the paths, what the user said about where they go |
+| figure paths (plots to put on slides with their code), in a deck of any kind | one `deck-edit` for the batch: it adds them, starts one `figure-cache` agent per figure and places them | DECK, the paths, what the user said about where they go |
+| a whole deck to make from an analysis repository, or a .pptx to bring in with the files that came with it | one `deck-edit`: it follows the making guide (`livedeck guide --print making`) | DECK (or where the user wants it), the repository and the results, or the .pptx and its handoff folder |
 | one figure cache to build again | `figure-cache` | DECK, ID |
 | linking a picture of an imported deck to the code that draws it: only when the user asks | `deck-edit` | DECK, the page or figure, what the user said about the code |
 | livedeck itself: the editor, the CLI, the renderer, lint, export | `livedeck-dev` | NAME (its branch is `task/NAME`), OWNER |

@@ -755,8 +755,10 @@ def cmd_new(a):
     doc = {"livedeck": 1, "meta": {"title": a.title or out.name}, "slides": slides}
     text = yamlio.dumps(doc)
     (out / "deck.yaml").write_text(text, encoding="utf-8")
-    from . import guide
+    from . import guide, weekly
     guide.install(out, weekly=False)
+    weekly.write_wrapper(out, made_by="livedeck new")        # ./ld: this livedeck from inside the deck, as a weekly deck has
+    weekly.write_launch(out, a.port, name=f"deck-{out.name}")
     print(f"created {out / 'deck.yaml'} with {len(slides)} slides; edit it, or run: livedeck serve {out}")
 
 
@@ -838,7 +840,8 @@ def _print_added(r: dict, deck_dir: str) -> None:
         print(f"  thread     {th['id']} ({th['mentions']} x {th.get('term')!r}): {str(th.get('latest') or '')[:90]}")
     if r["status"] in ("added", "refreshed"):
         here = "" if deck_dir in (".", "") else f"{deck_dir} "
-        print(f"  next       build the cache (CLAUDE.md, 'Figure cache'), then: livedeck cache check {here}{r['id']}")
+        program = _program(_deck(deck_dir or "."), deck_dir or ".")
+        print(f"  next       build the cache (its brief: {program} guide --print cache-brief), then: {program} cache check {here}{r['id']}")
 
 
 def _deck_and_key(first: str | None, second: str | None) -> tuple[str, str | None]:
@@ -1059,9 +1062,14 @@ def cmd_fill(a):
     print(", ".join(f"{count[s]} {s}" for s in order if count.get(s)) + f" (of {len(rows)} rows); nothing that was handed over was run")
     filled = [r["figure"] for r in rows if r["status"] == "filled"]
     if filled:
+        from . import cache
         python = "" if a.python else " (and name the python that has their packages: `python:` in each figure.yaml)"
-        print(f"the filled figures wait for your word, and nothing draws them until it is given: read figures/<id>/draw.py and "
-              f"figures/<id>/code/{python}, then: livedeck allow {shlex.quote(a.dir)} {' '.join(filled)}")
+        print(f"the filled figures wait for the user's word, and nothing draws them until it is given: the user reads "
+              f"figures/<id>/draw.py and figures/<id>/code/{python}, then runs: {cache.allow_command(Path(a.dir), filled)} "
+              f"(an agent never runs it)")
+    copied = [r["figure"] for r in rows if r["status"] == "copied"]
+    if copied:
+        print(f"the copied figures have no draw() yet; once one is written they wait for the user's word as well: {' '.join(copied)}")
 
 
 def cmd_allow(a):
@@ -1093,11 +1101,21 @@ def cmd_allow(a):
 
 def cmd_guide(a):
     """Bring a deck's agent guides (CLAUDE.md, .claude/orchestrator.md, .claude/agents/) and its selection hook
-    (.claude/hooks/, .claude/settings.json) up to this livedeck's (guide.py)."""
-    from . import guide
+    (.claude/hooks/, .claude/settings.json) up to this livedeck's (guide.py), and give it an ``ld`` when it has none.
+    ``--print NAME`` writes nothing and needs no deck: it prints a guide (the making guide, before a deck exists)."""
+    from . import guide, weekly
+    if a.print:
+        try:
+            sys.stdout.write(guide.text(a.print))
+        except ValueError as error:
+            raise SystemExit(f"livedeck guide: {error}") from None
+        return
     deck = _deck(a.dir)
     for rel, what in guide.install(deck.dir, weekly=deck.doc.get("kind") == "weekly"):
         print(f"{rel}: {what}")
+    if not (deck.dir / "ld").exists():
+        weekly.write_wrapper(deck.dir, made_by="livedeck guide")
+        print("ld: written")
 
 
 def cmd_save(a):
@@ -1232,8 +1250,14 @@ def main(argv=None) -> None:
     s.add_argument("dir", help="the deck folder")
     s.add_argument("figures", nargs="*", metavar="FIGURE", help="the figures (cache id, page, slide/element); none: list the ones that wait")
     s.add_argument("--all", action="store_true", help="every figure of the deck that waits")
-    add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
-                            "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json)")
+    s = add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "
+                                "and the hook that tells Claude Code the editor's selection (.claude/hooks/, .claude/settings.json); "
+                                "--print NAME: print a guide instead (no deck needed)")
+    from .guide import names as _guide_names
+    s.add_argument("--print", choices=_guide_names(), metavar="NAME",
+                   help="print a guide and write nothing: making (a deck folder from an analysis repository, or from an existing "
+                        ".pptx), cache-brief (building one figure's cache), ops (every op with its fields), figures (the figure "
+                        "cache and its card), deck, weekly, orchestrator")
     s = add("save", cmd_save, "git commit the deck"); s.add_argument("-m", "--message")
     add("verify", cmd_verify, "export twice and compare bytes")
     s = add("sel", cmd_sel, "what is selected in the editor: slide, element and, for a figure, its code, data and redraw command")

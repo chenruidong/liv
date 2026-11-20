@@ -40,6 +40,54 @@ exit 0
 """
 
 
+PRINTED = {"making": "CLAUDE_MAKING.md", "deck": "CLAUDE_DECK.md", "weekly": "CLAUDE_WEEKLY.md",
+           "orchestrator": "CLAUDE_ORCHESTRATOR.md"}
+"""The guides ``livedeck guide --print NAME`` prints, besides ``cache-brief`` (a section of the weekly guide)."""
+BRIEF_HEADING = "## The brief for a cache subagent"
+
+
+CONTRACT = Path(__file__).resolve().parents[2] / "docs" / "CONTRACT.md"
+SECTIONS = {"ops": "## 2. ", "figures": "## 8. "}
+"""Sections of docs/CONTRACT.md that ``guide --print`` prints too: every op with its fields, and the figure cache with
+its card (what ``--help`` texts and the card's own comment point to)."""
+
+
+def names() -> list[str]:
+    return [*PRINTED, "cache-brief", *SECTIONS]
+
+
+def _section(name: str) -> str:
+    try:
+        contract = CONTRACT.read_text(encoding="utf-8")
+    except OSError:
+        raise ValueError(f"docs/CONTRACT.md is not beside this livedeck ({CONTRACT}): `{name}` is its section "
+                         f"{SECTIONS[name].strip('# ')} in the livedeck repository") from None
+    start = contract.find("\n" + SECTIONS[name])
+    if start < 0:
+        raise ValueError(f"docs/CONTRACT.md has no section {SECTIONS[name].strip()}")
+    end = contract.find("\n## ", start + 1)
+    return contract[start + 1:end + 1 if end > 0 else len(contract)]
+
+
+def text(name: str) -> str:
+    """A guide's text, for a session that has no deck folder to read it from: ``making`` (how a deck folder is made
+    from an analysis repository, or from an existing .pptx), ``cache-brief`` (how one figure's cache is built: the
+    section of the weekly guide, which holds for a deck of any kind), ``deck``, ``weekly``, ``orchestrator``, and two
+    sections of docs/CONTRACT.md: ``ops`` (every op with its fields) and ``figures`` (the figure cache and its card)."""
+    if name == "cache-brief":
+        weekly = (WEB / PRINTED["weekly"]).read_text(encoding="utf-8")
+        start = weekly.find(BRIEF_HEADING)
+        if start < 0:
+            raise ValueError(f"{PRINTED['weekly']} has no section `{BRIEF_HEADING}`")
+        end = weekly.find("\n## ", start + 1)
+        return weekly[start:end + 1 if end > 0 else len(weekly)]
+    if name in SECTIONS:
+        return _section(name)
+    if name not in PRINTED:
+        raise ValueError(f"no guide named {name!r}: {', '.join(names())}")
+    return (WEB / PRINTED[name]).read_text(encoding="utf-8")
+
+
 def shipped(weekly: bool) -> dict[str, Path]:
     """{path in the deck folder: the file this livedeck ships}."""
     out = {"CLAUDE.md": WEB / ("CLAUDE_WEEKLY.md" if weekly else "CLAUDE_DECK.md"),

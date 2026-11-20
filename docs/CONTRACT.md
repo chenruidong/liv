@@ -257,13 +257,21 @@ from pixels over dpi, off by more than 8%), figure_checklist (`false` entries; `
 `lint [DIR] [--json] [--measure] [--slide SLIDE]` (exit 1 on errors), `check [DIR] [--json]`, `fmt [DIR] [--check]`,
 `op [DIR] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the YAML diff),
 `fig [DIR] SLIDE [--figure NAME] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
-`new DIR --from FIGURES_DIR [--title T]`, `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
+`new DIR --from FIGURES_DIR [--title T] [--port P]` (it also writes `ld` and, unless one is there, `.claude/launch.json`
+with the configuration `deck-<folder>`, as `new --weekly` writes them for a weekly deck), `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
 `add [DIR] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [DIR] [FIGURE] [--figure NAME] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [DIR] FIGURE (-c CODE [--save NAME] | --script
 FILE) [--arg A ...]` (exits with the code's status), `callout [DIR] SLIDE [--figure NAME] (--frac | --px) X0 Y0 X1 Y1
-[--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR]` (writes this livedeck's
+[--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR [--figures DIR]` (below), `guide [DIR] [--print NAME]` (writes this livedeck's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
-`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones), `save [DIR] [-m MSG]`, `verify [DIR]`,
+`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones; it also writes `ld`, the wrapper
+that runs this livedeck from inside the deck, into a deck that has none, and leaves one that is there; `--print NAME`
+writes nothing and needs no deck: it prints a guide, so that a session can read one before any deck folder exists:
+`making` (`web/CLAUDE_MAKING.md`: a deck folder made from an analysis repository, or from a .pptx and the files that
+came with it), `cache-brief` (how one figure's cache is built: the section "The brief for a cache subagent" of the
+weekly guide, its one source, which holds for a deck of any kind), `ops` and `figures` (§2 and §8 of this file,
+read from `docs/` beside the source: every op with its fields, the figure folder and its card), `deck`, `weekly`,
+`orchestrator`), `save [DIR] [-m MSG]`, `verify [DIR]`,
 `build [DIR] [--pull] [--keep-edits | --discard-edits] [--python PY] [-o OUT.pdf] [--no-export] [--no-measure]
 [--json]`, `build [DIR] --init`, `fill DIR HANDOFF [--python PY]`, `allow DIR [FIGURE ...] [--all]` (all below).
 `DIR` defaults to the current folder; every command works without a running server. Give `DIR` and `SLIDE` before the
@@ -557,12 +565,15 @@ cell with several paths separates them with `;`. Only a row that names a script 
   *waits* until that record has `allowed` (`cache.waits`). While it waits, nothing starts its code: `cache.draw`, the
   one place a figure's `draw.py` is run (so `fig` with or without `--set` and `--dry`, the editor's figure settings
   through `POST /api/figure/set`, `build`, `cache check`), and `cache.run_python` (`py`) refuse before any process is
-  made, so not a line of the script runs, with any python. The refusal is one text everywhere: `<id> waits for your
-  word: its code was handed over with the deck (livedeck fill) and nothing of it has been run. Read
-  figures/<id>/draw.py and figures/<id>/code/ (<files>), then give the word: livedeck allow <deck> <id>`. `fig` and
+  made, so not a line of the script runs, with any python. The refusal is one text everywhere, and names the word as the user's, since the one who ran the refused
+  command is often an agent: `<id> waits for the user's word: its code was handed over with the deck (livedeck
+  fill) and nothing of it has been run. The word is the user's to give, after reading figures/<id>/draw.py and
+  figures/<id>/code/ (<files>): <deck>/ld allow <deck> <id> (an agent never runs it)` (`livedeck allow` where the deck
+  has no `ld`). A folder `fill` only copied into (no `draw()` yet) waits in the same way once a `draw()` is
+  written. `fig` and
   `cache check` exit 1 with it and write nothing (no setting, no `check` record); the server answers 409 with it,
   which the editor shows as its red failure message. `build` does not fail: it leaves the picture the figure came
-  with, reports `N wait for your word: <ids>` with the same instruction, and exits 0 (figure status `waits`).
+  with, reports `N wait for the user's word: <ids>` with the same instruction, and exits 0 (figure status `waits`).
   `fill` never gives the word, with `--python` or run again, and neither does `--pull`.
 - **`allow DIR [FIGURE ...] [--all]`** (`cache.allow`) gives it: `handoff.allowed: {at, by}` in the card of each named
   figure (any reference of "References" above), or of every figure that waits with `--all`. With neither it lists

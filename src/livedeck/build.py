@@ -886,9 +886,10 @@ def _say_figures(say, rows: list[dict], deck_dir: Path) -> None:
             say("figure", f"{row['figure']}: FAILED, the picture is as it was{where}: {lines[0]}" + "".join(f"\n          {line}" for line in lines[1:][-8:]))
     waiting = [row["figure"] for row in rows if row["status"] == "waits"]
     if waiting:
-        say("figure", f"{len(waiting)} wait{'s' if len(waiting) == 1 else ''} for your word: {', '.join(waiting)}. Their code was "
-                      f"handed over with the deck and has not been run; the pictures they came with are shown.")
-        say("", f"Read figures/<id>/draw.py and figures/<id>/code/, then: livedeck allow {shlex.quote(str(deck_dir))} {' '.join(waiting)}")
+        say("figure", f"{len(waiting)} wait{'s' if len(waiting) == 1 else ''} for the user's word: {', '.join(waiting)}. Their code "
+                      f"was handed over with the deck and has not been run; the pictures they came with are shown.")
+        say("", f"The word is the user's to give, after reading figures/<id>/draw.py and figures/<id>/code/: "
+                f"{cache.allow_command(deck_dir, waiting)} (an agent never runs it)")
     for status, what in (("picture only", "no drawing code in the folder"), ("on no slide", "shown on no slide")):
         names = [row["figure"] for row in rows if row["status"] == status]
         if names:

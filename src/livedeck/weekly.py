@@ -119,14 +119,15 @@ def new_deck(folder: Path, date: str | None = None, previous=None, title: str | 
             "launch": str(launch) if launch else None}
 
 
-def write_launch(folder: Path, port: int = DEFAULT_PORT) -> Path | None:
-    """.claude/launch.json for the desktop app's browser pane: this deck served by this livedeck (unless one exists)."""
+def write_launch(folder: Path, port: int = DEFAULT_PORT, name: str | None = None) -> Path | None:
+    """.claude/launch.json for the desktop app's browser pane: this deck served by this livedeck (unless one exists).
+    ``name``: the configuration's name (``weekly-<folder>`` for a weekly deck; ``livedeck new`` gives ``deck-<folder>``)."""
     path = folder / ".claude" / "launch.json"
     if path.exists():
         return None
     src = Path(__file__).resolve().parents[1]
     config = {"version": "0.0.1", "configurations": [{
-        "name": f"weekly-{folder.name}", "runtimeExecutable": sys.executable,
+        "name": name or f"weekly-{folder.name}", "runtimeExecutable": sys.executable,
         "runtimeArgs": ["-m", "livedeck", "serve", str(folder), "--port", str(port), "--no-open"],
         "env": {"PYTHONPATH": str(src)}, "port": port}]}
     path.parent.mkdir(exist_ok=True)
@@ -134,18 +135,19 @@ def write_launch(folder: Path, port: int = DEFAULT_PORT) -> Path | None:
     return path
 
 
-def write_wrapper(folder: Path) -> Path:
+def write_wrapper(folder: Path, made_by: str = "livedeck new --weekly") -> Path:
     """``ld``: this livedeck for this deck (the CLAUDE.md runs everything as ./ld), falling back to the standard clone
-    ~/code/presentation on a machine where the one that made the deck is not."""
+    ~/code/presentation on a machine where the one that made the deck is not.  ``made_by``: the command named in its
+    first comment (``livedeck new`` and ``livedeck guide`` write one into a deck of any kind)."""
     path = folder / "ld"
     src = Path(__file__).resolve().parents[1]
-    path.write_text(WRAPPER.format(python=sys.executable, src=src), encoding="utf-8")
+    path.write_text(WRAPPER.format(python=sys.executable, src=src, made_by=made_by), encoding="utf-8")
     path.chmod(0o755)
     return path
 
 
 WRAPPER = """#!/bin/sh
-# livedeck for this deck (written by `livedeck new --weekly`): ./ld add . PATH, ./ld serve ., ./ld lint . ...
+# livedeck for this deck (written by `{made_by}`): ./ld add . PATH, ./ld serve ., ./ld lint . ...
 PY="{python}"; SRC="{src}"
 if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
 PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" exec "$PY" -m livedeck "$@"

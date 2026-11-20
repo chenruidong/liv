@@ -284,8 +284,9 @@ def test_the_printed_commands_run_as_they_stand_in_a_path_with_spaces(tmp_path: 
 
 
 def test_a_talk_deck_without_cache_or_provider(tmp_path: Path, capsys, monkeypatch):
-    """A talk deck has no `ld` wrapper and its figures no cache: `sel` still names the figure, says why no redraw is
-    possible, and the commands it prints run as they stand."""
+    """A talk deck's figures have no cache: `sel` still names the figure, says why no redraw is possible, and the
+    commands it prints run as they stand: through the deck's `ld` (`livedeck new` writes one), and in a deck without
+    one through `livedeck` where it is installed, else this python and source."""
     (tmp_path / "figs").mkdir()
     Image.new("RGB", (400, 300), "white").save(tmp_path / "figs" / "spikes.png")
     talk = tmp_path / "talk"
@@ -294,6 +295,8 @@ def test_a_talk_deck_without_cache_or_provider(tmp_path: Path, capsys, monkeypat
     code, out = sel(capsys, talk)
     assert code == 0 and "selected   p2 spikes / figure" in out and "element    figure  figures/spikes.png  op address spikes/figure" in out
     assert "redraw     not possible yet: the figure is not in the figure cache and deck.yaml has no figure_provider" in out
+    assert cli._program(Deck.load(talk), "DIR") == "DIR/ld"
+    (talk / "ld").unlink()                                                     # a deck made before `new` wrote one
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert cli._program(Deck.load(talk), "DIR") == f"PYTHONPATH={Path(cli.__file__).resolve().parents[1]} {sys.executable} -m livedeck"
     monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/livedeck")
