@@ -686,14 +686,24 @@ def waits(folder: Path) -> bool:
     return isinstance(record, dict) and not record.get("allowed")
 
 
+def allow_command(deck_dir: Path, ids: list) -> str:
+    """The command that gives the word, as the user types it: through the deck's own ``ld`` where it has one
+    (``livedeck`` need not be on the PATH), else ``livedeck``."""
+    deck_dir = Path(deck_dir).resolve()                 # absolute: `ld allow . ID` would be the system's linker
+    program = shlex.quote(str(deck_dir / "ld")) if (deck_dir / "ld").is_file() else "livedeck"
+    return f"{program} allow {shlex.quote(str(deck_dir))} {' '.join(ids)}"
+
+
 def wait_text(folder: Path) -> str:
-    """What every refusal says: which figure waits, where its code is to read, how the word is given."""
+    """What every refusal says: which figure waits, where its code is to read, and that the word is the user's (the
+    one who ran the command that was refused is often an agent, and the word is never an agent's)."""
     folder = Path(folder)
     code = sorted(p.name for p in (folder / "code").iterdir() if p.is_file()) if (folder / "code").is_dir() else []
     deck_dir = folder.parent.parent
-    return (f"{folder.name} waits for your word: its code was handed over with the deck (livedeck fill) and nothing of it "
-            f"has been run. Read figures/{folder.name}/draw.py and figures/{folder.name}/code/ ({', '.join(code) or 'empty'}), "
-            f"then give the word: livedeck allow {shlex.quote(str(deck_dir))} {folder.name}")
+    return (f"{folder.name} waits for the user's word: its code was handed over with the deck (livedeck fill) and nothing of "
+            f"it has been run. The word is the user's to give, after reading figures/{folder.name}/draw.py and "
+            f"figures/{folder.name}/code/ ({', '.join(code) or 'empty'}): {allow_command(deck_dir, [folder.name])} "
+            f"(an agent never runs it)")
 
 
 def require_word(folder: Path) -> None:
@@ -748,7 +758,7 @@ def draw(folder: Path, out: Path, settings: dict | None = None, box=None, env: d
     folder = Path(folder)
     require_word(folder)
     if not (folder / DRAW).is_file():
-        raise CacheError(f"{folder.name} has no {DRAW} yet: build the cache (the deck's CLAUDE.md, 'Figure cache')")
+        raise CacheError(f"{folder.name} has no {DRAW} yet: build the cache (its brief: `livedeck guide --print cache-brief`)")
     py = python_of(folder)
     cmd = [py, str(folder / DRAW), str(Path(out).resolve())]
     if settings:

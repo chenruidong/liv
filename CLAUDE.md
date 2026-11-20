@@ -5,7 +5,10 @@ server edits it through ops, the browser renders it, headless Chrome prints the 
 neuroscientist) edits decks with Claude Code. This file is about changing livedeck itself. The guide for Claude Code
 editing a *deck* is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck as `CLAUDE.md`. Weekly
 decks (`kind: weekly`, the lab's template; `livedeck new --weekly`) get `src/livedeck/web/CLAUDE_WEEKLY.md` instead,
-the procedure for building one in a conversation from figure paths through the figure cache (`cache.py`). Do not
+the procedure for building one in a conversation from figure paths through the figure cache (`cache.py`). How a
+session that is not in a deck yet makes one (from an analysis repository, or from a .pptx) is
+`src/livedeck/web/CLAUDE_MAKING.md`, printed by `livedeck guide --print making`; no guide names a path of one
+machine, and the cache brief has one source, the weekly guide (`guide --print cache-brief`). Do not
 duplicate them here. User-facing overview: `README.md`; decisions: `docs/DESIGN.md` (17 and 18 for weekly decks).
 
 ## The main conversation routes, subagents work

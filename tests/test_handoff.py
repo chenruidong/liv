@@ -3,6 +3,7 @@ by slide number and alt text exactly; code and tables are copied, the script's n
 says where the tables came from; nothing that was handed over is run, and no path may leave the handoff folder."""
 import csv
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -237,7 +238,10 @@ def test_fill_then_init_then_build_on_the_command_line(handed, capsys):
     assert "row 3   slide 2   plots            filled     image-2-1      code/ _helper.py, bars.py; data/ table.csv; 6 settings" in out
     assert "2 filled, 1 copied, 4 no match, 2 ambiguous, 2 no script (of 11 rows); nothing that was handed over was run" in out
     assert "name the python that has their packages" in out and "row 2 " not in out     # rows without a script are only counted
-    assert f"then: livedeck allow {deck_dir} image-2-1 image-2-2\n" in out             # the filled ones; the copied one has no draw() yet
+    # the word is named as the user's, with the deck's own ld; the copied figure has no draw() yet, and will wait too
+    assert f"then runs: {deck_dir}/ld allow {deck_dir} image-2-1 image-2-2 (an agent never runs it)\n" in out
+    assert "the filled figures wait for the user's word" in out and "wait for your word" not in out
+    assert "the copied figures have no draw() yet; once one is written they wait for the user's word as well: image-3-1\n" in out
     cli.main(["build", str(deck_dir), "--init"])
     assert "deck.py and slides.json written: 4 slides as they are, every id and key kept" in capsys.readouterr().out
     # a build while the figures wait goes through (exit 0), keeps their pictures and says which wait
@@ -245,7 +249,8 @@ def test_fill_then_init_then_build_on_the_command_line(handed, capsys):
         cli.main(["build", str(deck_dir), "--no-export", "--no-measure"])
     out = capsys.readouterr().out
     assert done.value.code == 0 and out.rstrip().endswith("built")
-    assert "figure    2 wait for your word: image-2-1, image-2-2." in out and f"livedeck allow {deck_dir} image-2-1 image-2-2" in out
+    assert "figure    2 wait for the user's word: image-2-1, image-2-2." in out
+    assert f"The word is the user's to give, after reading figures/<id>/draw.py and figures/<id>/code/: {deck_dir}/ld allow {deck_dir} image-2-1 image-2-2 (an agent never runs it)" in out
     assert not list(deck_dir.rglob("*.ran"))
     cli.main(["allow", str(deck_dir), "--all"])
     capsys.readouterr()
@@ -290,9 +295,18 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     assert all(cache.waits(f) for f in (folder, other, mock)) and "allowed" not in cache.read_card(folder)["handoff"]
     assert not cache.waits(deck_dir / "figures" / "image-3-2")                         # a picture nobody filled does not wait
     text = cache.wait_text(folder)
-    assert text == (f"image-2-1 waits for your word: its code was handed over with the deck (livedeck fill) and nothing of it has "
-                    f"been run. Read figures/image-2-1/draw.py and figures/image-2-1/code/ (_helper.py, bars.py), then give the "
-                    f"word: livedeck allow {deck_dir} image-2-1")
+    assert text == (f"image-2-1 waits for the user's word: its code was handed over with the deck (livedeck fill) and nothing of it "
+                    f"has been run. The word is the user's to give, after reading figures/image-2-1/draw.py and "
+                    f"figures/image-2-1/code/ (_helper.py, bars.py): {deck_dir}/ld allow {deck_dir} image-2-1 (an agent never runs it)")
+    here = Path.cwd()
+    os.chdir(deck_dir)                                                                 # named as `.`: still the deck's own ld, in full
+    try:
+        assert cache.allow_command(Path("."), ["image-2-1"]) == f"{deck_dir.resolve()}/ld allow {deck_dir.resolve()} image-2-1"
+    finally:
+        os.chdir(here)
+    (deck_dir / "ld").rename(deck_dir / "ld.away")                                     # a deck without its ld: plain `livedeck`
+    assert cache.wait_text(folder).endswith(f": livedeck allow {deck_dir} image-2-1 (an agent never runs it)")
+    (deck_dir / "ld.away").rename(deck_dir / "ld")
     pictures = {f.name: (f / "figure.png").read_bytes() for f in (folder, other)}
     settings = (folder / "settings.json").read_bytes()
     card = (folder / "figure.yaml").read_bytes()
@@ -305,11 +319,11 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     with pytest.raises(cache.CacheError) as refused:
         cache.check(deck_dir, "image-2-1")                                             # `livedeck cache check`
     assert str(refused.value) == text
-    with pytest.raises(cache.CacheError, match="image-2-1 waits for your word"):
+    with pytest.raises(cache.CacheError, match="image-2-1 waits for the user's word"):
         cache.draw(folder, tmp_path / "out.png")                                       # where draw.py is run
-    with pytest.raises(cache.CacheError, match="image-2-1 waits for your word"):
+    with pytest.raises(cache.CacheError, match="image-2-1 waits for the user's word"):
         cache.run_python(deck_dir, "image-2-1", code="import bars")                    # `livedeck py`
-    with pytest.raises(SystemExit, match="image-2-1 waits for your word"):
+    with pytest.raises(SystemExit, match="image-2-1 waits for the user's word"):
         cli.main(["fig", str(deck_dir), "image-2-1", "--set", "width=4"])
     with server.Background(deck_dir) as bg:                                            # the editor's figure-settings control
         status, body = post(bg.base, "/api/figure/set", {"slide": "plots", "figure": "image-2-1", "set": {"width": 4}})
@@ -330,7 +344,7 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     assert cache.waits(folder)
     with pytest.raises(SystemExit, match="livedeck allow: name the figures \\(or --all\\): image-2-1 image-2-2 image-3-1"):
         cli.main(["allow", str(deck_dir)])
-    assert "image-2-1 waits for your word" in capsys.readouterr().out and cache.waits(folder)
+    assert "image-2-1 waits for the user's word" in capsys.readouterr().out and cache.waits(folder)
     with pytest.raises(cache.CacheError, match="image-3-2 was not filled from a handoff folder: it never waited"):
         cache.allow(deck_dir, ["image-2-1", "image-3-2"])
     assert cache.waits(folder)                                                         # refused whole: nothing written

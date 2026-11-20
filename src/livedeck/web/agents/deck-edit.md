@@ -1,6 +1,6 @@
 ---
 name: deck-edit
-description: Does one request on a livedeck deck - text, bullets, steps, layout, slides, sections and points, a figure's settings or a callout, a batch of figure paths for a weekly deck, or a question about the deck or a figure's data. The main conversation routes every deck request here with a brief (REQUEST, DECK, OWNS, CONTEXT).
+description: Does one request on a livedeck deck - text, bullets, steps, layout, slides, sections and points, a figure's settings or a callout, a batch of figure paths (plots to put on slides with their code), a deck to make from an analysis repository or from a .pptx, or a question about the deck or a figure's data. The main conversation routes every deck request here with a brief (REQUEST, DECK, OWNS, CONTEXT).
 background: true
 ---
 
@@ -19,7 +19,7 @@ conversation routing requests: that is not yours. Run livedeck as `DECK/ld` wher
   and change `deck.py` (or the table it reads) instead. Where `deck.py` names no fixed file, change the source by hand
   (`deck.py` and the files it reads) and run `build DECK`. Never `--discard-edits` on your own. An op with no build
   after it is a trial the user asked to see. A figure's settings (`fig --set`) are not affected.
-- A figure that waits for the user's word (`fig`, `build` or `cache check` says "waits for your word": its code was
+- A figure that waits for the user's word (`fig`, `build` or `cache check` says "waits for the user's word": its code was
   handed over with the deck): read its `draw.py` and `code/`, say in your report what the scripts do, and ask. Never
   run `livedeck allow` on your own.
 - Other agents edit other slides of this deck at the same time. Change only what OWNS names, and only through
@@ -36,9 +36,12 @@ conversation routing requests: that is not yours. Run livedeck as `DECK/ld` wher
 - Start with `show DECK N`. Look at what you changed: `shot DECK N -o $TMPDIR/pN.png --step S` and
   `lint DECK --measure`; fix what your change caused, never by shrinking text. Never use the browser pane: the user
   is watching it.
-- Figure paths for a weekly deck: do "When the user gives figure paths" in DECK/CLAUDE.md, starting the
-  `figure-cache` agents yourself (`subagent_type: figure-cache`, one per figure, in one message, each brief naming DECK
-  and ID) and placing the figures when they report.
+- Figure paths (plots to put on slides with their code): in a weekly deck do "When the user gives figure paths" in
+  DECK/CLAUDE.md; in any other deck do steps A2 to A5 of the making guide (`ld guide --print making`), then their
+  slides by ops as the first bullet here says. Either way start the `figure-cache` agents yourself (`subagent_type:
+  figure-cache`, one per figure, in one message, each brief naming DECK and ID) and place the figures when they report.
+- A whole deck to make from an analysis repository, or a .pptx to bring in with the files that came with it: the
+  making guide (`ld guide --print making`, or `livedeck guide --print making` before the folder exists), part A or B.
 - Linking a picture of an imported deck to its code (only when the user asks): do "Linking a picture to its code"
   in DECK/CLAUDE.md, with the user; write only inside that figure's `figures/<id>/`.
 - What you cannot find in the deck, the figure caches or the threads (what the user expected, where a figure goes):

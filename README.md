@@ -267,6 +267,18 @@ agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck ne
 `.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json` and Codex’s
 `.codex/hooks.json` alongside any existing hooks.
 
+## Making a deck from your analysis repository
+
+Ask Claude Code, in the repository that holds your analysis, for a deck. With the `livedeck` skill of your agent
+kit it reads livedeck's making guide ([src/livedeck/web/CLAUDE_MAKING.md](src/livedeck/web/CLAUDE_MAKING.md);
+`livedeck guide --print making` prints it anywhere, before any deck exists) and makes one folder that is the whole
+artifact: the plots your code saved, each as `figures/<id>/` with its copied plotting function, its tables and its
+settings; the slides, with every number that quotes the data computed in `deck.py`; and the PDF. It writes only into
+that folder, never into your repository. From then on the deck is yours: `livedeck build` makes it again with no
+agent, `--pull` brings in new data, and what you change in the editor goes into its source with `--keep-edits` (all
+below). The same guide's part B brings in a deck that was made elsewhere, with the request to give the chat that
+makes it.
+
 ## Building a deck without Claude
 
 ```bash
@@ -341,9 +353,9 @@ exactly, with the script's named options as the figure's settings:
 
 ```bash
 livedeck import talk.pptx -o mydeck
-livedeck fill mydeck handoff/ --python ~/miniconda/envs/x/bin/python   # 3 filled, 2 copied, 41 no script (of 46 rows)
 livedeck build mydeck --init
-livedeck build mydeck                 # goes through: "3 wait for your word", their handed-over pictures are shown
+livedeck fill mydeck handoff/ --python ~/miniconda/envs/x/bin/python   # 3 filled, 2 copied, 41 no script (of 46 rows)
+livedeck build mydeck                 # goes through: "3 wait for the user's word", their handed-over pictures are shown
 # read mydeck/figures/<id>/draw.py and code/ for each figure that waits, then:
 livedeck allow mydeck image-13-1 image-13-4 image-23-1
 livedeck build mydeck                 # now their scripts run and the three figures are redrawn
@@ -442,8 +454,8 @@ src/livedeck/
   build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF;
                  `--init`: the source (slides.json, deck.py) of a deck that has none
   handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
-  weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json
-  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`),
+  weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json (both also for a plain deck)
+  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`; `--print making`: the making guide),
                  and the editor selection hook for Claude Code and Codex (.claude/settings.json, .codex/hooks.json)
   selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
   cli.py         the `livedeck` command

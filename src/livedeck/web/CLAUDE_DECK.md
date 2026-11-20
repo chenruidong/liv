@@ -7,6 +7,11 @@ In Claude Code the main conversation sends every request to a background subagen
 `figure-cache`, `livedeck-dev`) and stays free for the next one; the subagent follows the rest of this guide.
 `livedeck guide .` brings these files up to date in a deck made before them.
 
+Run livedeck as `./ld ...` where this folder has an `ld` (`livedeck new` and `livedeck guide` write one); `livedeck`
+below stands for it. **Making this deck from analysis code and data** (a plot with its code and data in
+`figures/<id>/`, the slides' source, a .pptx brought in with the files that came with it) is the making guide:
+`./ld guide --print making`.
+
 @.claude/orchestrator.md
 
 **If this folder has a `deck.py`, the slides are generated:** `livedeck build .` writes `deck.yaml` from what `deck.py`
@@ -32,7 +37,8 @@ into ...`) and report any edit in it that the plain build's list did not show: a
 commands. Never use `--discard-edits` on your own. An op without a build is a trial: it lasts until the next build,
 which lists it and stops. A figure's settings (`livedeck fig . N --set`) live in its folder and are not affected.
 Without a `deck.py` the rest of this guide applies as it is; `livedeck build . --init` gives such a deck a source
-(`slides.json` and a `deck.py` that prints it), only when the user asks for a generated deck.
+(`slides.json` and a `deck.py` that prints it), when the user asks for a generated deck or the deck is being made by
+the making guide (its steps A6 and B3).
 
 `deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
 Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
@@ -89,8 +95,9 @@ row that names a script and reports the rows it could not place (`--python PY` n
 figure it filled **waits for the user's word**: `fig`, `build`, `cache check` and the editor refuse to run its code
 until `livedeck allow . ID` has been given. Read `figures/<id>/draw.py` and `code/`, tell the user what the scripts do
 (what they read, what they write, anything that is not drawing), and let the user give the word; never run `livedeck
-allow` on your own, as you never use `--discard-edits` on your own. After it, go on with steps 3 and 4 (a figure
-reported as `copied` still needs its `draw()` written). Without such a folder:
+allow` on your own, as you never use `--discard-edits` on your own. A figure reported as `copied` waits as well:
+write its `draw()` first (step 2), for the user to read with the scripts, and name that figure too in the command
+you give them. After the word, go on with steps 3 and 4. Without such a folder:
 
 1. **Find the script with the user.** Show them the picture (`livedeck show . N`, `figures/<id>/original.png`) and
    ask which script or notebook made it, with which python (conda env) and data. Do not guess from file names. If
@@ -179,7 +186,7 @@ livedeck shot . 8 -o out.png [--step 2]   # page 8 (or a slide id) as a PNG
 livedeck save . -m "message"        # git commit of the deck files
 ```
 
-Ops (docs/CONTRACT.md §2 in the livedeck repo): set_text, set_box, reset_box, set_style, set_step, set_notes,
+Ops (each with its fields: `livedeck guide --print ops`): set_text, set_box, reset_box, set_style, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,

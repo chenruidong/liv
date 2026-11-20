@@ -370,6 +370,30 @@ font too small, built for the author's own iteration rather than for an audience
       regenerated deck; several fixed files, or one that is not JSON in deck.yaml's format; the elements of a slide in
       another order, and items added to, removed from or moved in other lists (an agenda's items, a weekly deck's
       points and sections), which are refused as a kind not supported.
+30. **A session in the analysis repository makes the deck folder** *(2026-11-19)*. The request all of 27 to 29
+    answers was: "it would be much better if claude generates the whole artifact that includes code/data/slide, which
+    I can then edit with livedeck". The build (27), the source and the filler (28) and the write-back (29) made the
+    folder rebuildable and editable; what was missing was a way for a Claude Code session that starts in the
+    analysis repository to make one. Asked whether to finish with the guide and the skill, the user said: "bring it
+    to the finish".
+    - **One making guide, shipped with livedeck** (`web/CLAUDE_MAKING.md`): part A makes a deck from an analysis
+      repository with the commands that exist (`new`, `add`, the cache brief, the slides by ops, `build --init`, the
+      computed texts in `deck.py`, `build`); part B brings in a .pptx and its handoff folder (`import`, `build --init`,
+      `fill`, the user's `allow`, `build`) and holds the request to paste into the chat that makes such a deck;
+      "Afterwards" is `--keep-edits` and `--pull`. It adds no rule: the rules of the deck guide are restated, and the
+      open question of direct edits of deck.yaml is left alone by speaking of ops only. No new command makes a deck
+      in one step: the session knows the repository, livedeck does not.
+    - **The guide is printed, not found.** `livedeck guide --print making` works before any deck exists and in any
+      folder, so no guide names a clone's path. The cache brief has one source, the weekly guide; `--print
+      cache-brief` prints that section for a deck of any kind (the figure-cache agent used to point at a file in the
+      clone). A plain deck gets `ld` and a launch entry from `new`, and an `ld` from `guide`, as a weekly deck always
+      had: inside a deck `./ld` is the livedeck that made it.
+    - **The way in is a thin skill in the user's kit**, outside this repository: a launcher that finds livedeck
+      without a path of one machine (`LIVEDECK_HOME`, `livedeck` on the PATH, the standard clone) and the two lines
+      that print the guide. The procedure stays here, where it is tested against the commands
+      (`tests/test_making.py` runs part A with the guide's own op lines and computed-text snippet).
+    - Not built: a deck made in one command; a plot that does not exist yet as an image (`add --new`); a deck's look
+      from a theme of the user's (`new --theme`); ids from a manifest at import; the replay of editor edits.
 
 ## Spec: `deck.yaml`
 
