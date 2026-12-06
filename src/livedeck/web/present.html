@@ -6,88 +6,60 @@
 <link rel="stylesheet" href="/web/css/stage.css">
 <style>/*LIVEDECK_FONTS*/</style>
 <style>
-html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-#wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
-#frame { position: relative; overflow: hidden; background: #fff; }
-#frame .stage { position: absolute; left: 0; top: 0; }
-#black { position: fixed; inset: 0; background: #000; display: none; }
-#black.on { display: block; }
-#hud { position: fixed; right: 10px; bottom: 8px; color: #999; font: 12px -apple-system, Helvetica, sans-serif; opacity: 0; transition: opacity .3s; }
-body:hover #hud { opacity: .8; }
-#off { position: fixed; left: 10px; bottom: 8px; color: #e66; font: 12px -apple-system, Helvetica, sans-serif; display: none; }
-#off.on { display: block; }
+* { box-sizing: border-box; }
+html,body { margin:0; height:100%; background:#080a0e; color:#edf0f5; overflow:hidden; font:14px system-ui,sans-serif; }
+#wrap { position:absolute; inset:0; display:grid; place-items:center; }
+#frame,.preview { overflow:hidden; position:relative; background:white; }
+#frame .stage,.preview .stage { position:absolute; inset:0 auto auto 0; transform-origin:top left; }
+body.presenter #wrap { right:32%; }
+#presenter-panel { position:absolute; inset:0 0 0 68%; overflow:auto; padding:22px; background:#18202a; }
+#presenter-panel h2 { font-size:13px; color:#b9c3cd; }
+.preview { aspect-ratio:16/9; }
+#pres-notes { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; min-height:3em; }
+#pres-timer { font-size:24px; font-variant-numeric:tabular-nums; }
+#controls { position:fixed; bottom:0; left:50%; transform:translateX(-50%); padding:20px 0 10px; opacity:0; transition:opacity .15s; z-index:4; }
+#controls:hover,#controls:focus-within,body.controls-awake #controls { opacity:1; }
+#controls nav { display:flex; align-items:center; gap:3px; padding:5px; background:#222a35f0; border-radius:12px; }
+button,input { font:inherit; }
+button { cursor:pointer; border:0; border-radius:6px; background:#303a47; color:white; padding:6px 9px; white-space:nowrap; }
+button:hover,button:focus-visible,button[aria-pressed=true] { background:#49647a; }
+#hud { font-variant-numeric:tabular-nums; }
+#black,#white { position:fixed; inset:0; z-index:5; display:none; background:black; }
+#white { background:white; }
+#black.on,#white.on { display:block; }
+#laser,.laser-trail { position:fixed; width:10px; height:10px; border-radius:50%; background:#ff453a; box-shadow:0 0 8px 2px #ff342d; transform:translate(-50%,-50%); pointer-events:none; z-index:3; }
+.laser-trail { animation:trail .32s ease-out forwards; }
+@keyframes trail { to { opacity:0; scale:.4; } }
+#off { display:none; position:fixed; top:6px; left:8px; color:#f49393; } #off.on { display:block; }
+dialog { padding:20px; color:white; background:#1c2632; border:1px solid #546071; border-radius:10px; }
+dialog::backdrop { background:#080a0ec2; }
+#slide-overview { width:min(1000px,92vw); max-height:90vh; }
+#overview-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(175px,1fr)); gap:12px; }
+.ov-card { text-align:left; min-width:0; text-overflow:ellipsis; overflow:hidden; }
+.ov-card .preview { margin-bottom:5px; }
+@keyframes enter { from { opacity:.68; } to { opacity:1; } }
+.slide-enter { animation:enter .18s ease-out; }
+.step-enter { animation:enter .16s ease-out; }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } .laser-trail { display:none; } }
 </style>
-</head>
-<body>
+</head><body>
 <div id="wrap"><div id="frame"><div class="stage" id="stage"></div></div></div>
-<div id="black"></div>
-<div id="hud"></div>
-<div id="off">server not reachable: showing the last deck received</div>
+<aside id="presenter-panel" hidden>
+  <h2>Next</h2><div id="pres-next" class="preview"></div>
+  <h2>Speaker notes</h2><div id="pres-notes"></div>
+  <h2>Elapsed</h2><output id="pres-timer"></output>
+  <button id="pause-timer">Pause</button> <button id="reset-timer">Reset</button>
+  <p>Local time <time id="pres-clock"></time></p>
+</aside>
+<div id="controls"><nav aria-label="Presentation controls">
+  <button id="btn-prev" aria-label="Previous">◀</button><button id="hud" title="Slide overview (O)"></button><button id="btn-next" aria-label="Next">▶</button>
+  <button id="btn-laser" title="Laser pointer (P)">Laser</button><button id="btn-presenter" title="Presenter display (N)">Presenter</button>
+  <button id="btn-black">Black</button><button id="btn-white">White</button><button id="btn-full">Fullscreen</button>
+</nav></div>
+<div id="laser" hidden></div><div id="black"></div><div id="white"></div>
+<dialog id="goto-dialog"><form method="dialog"><label>Go to slide <input type="number" min="1" step="1" required id="goto-input"></label> <button>Go</button></form></dialog>
+<dialog id="slide-overview" aria-label="Slide overview"><div id="overview-cards"></div></dialog>
+<div id="off">Server unavailable · showing the last deck received</div>
 <script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
-<script type="module">
-import { renderSlide, applyStep, settle } from "/web/js/render.js";
-const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
-let deck = initial.deck || { slides: [], theme: {} };
-let slides = [];
-let at = { slide: 0, step: 1 };
-let followEditor = (initial.query || {}).follow !== "0";
-const stage = document.getElementById("stage");
-function visible() { return deck.slides.filter(s => !s.hidden); }
-function fit() {
-  const k = Math.min(innerWidth / 1280, innerHeight / 720);
-  stage.style.transform = `scale(${k})`;
-  const frame = document.getElementById("frame");
-  frame.style.width = `${Math.floor(1280 * k)}px`; frame.style.height = `${Math.floor(720 * k)}px`;
-}
-function show() {
-  slides = visible();
-  if (!slides.length) { stage.innerHTML = ""; return; }
-  at.slide = Math.max(0, Math.min(at.slide, slides.length - 1));
-  const slide = slides[at.slide];
-  at.step = Math.max(1, Math.min(at.step, slide.steps || 1));
-  stage.innerHTML = "";
-  const section = renderSlide(slide, deck.theme, at.step, { present: true });
-  stage.appendChild(section);
-  settle(section, slide);
-  document.fonts.ready.then(() => settle(section, slide));
-  document.getElementById("hud").textContent = `${at.slide + 1} / ${slides.length}${(slide.steps || 1) > 1 ? ` · step ${at.step}/${slide.steps}` : ""} · ${slide.id}`;
-  try { localStorage.setItem("livedeck.present.at", JSON.stringify({ id: slide.id, step: at.step })); } catch {}
-}
-function next() { const s = slides[at.slide]; if (s && at.step < (s.steps || 1)) at.step++; else if (at.slide < slides.length - 1) { at.slide++; at.step = 1; } show(); }
-function prev() { const s = slides[at.slide]; if (s && at.step > 1) at.step--; else if (at.slide > 0) { at.slide--; at.step = slides[at.slide].steps || 1; } show(); }
-function goto(id, step) { const k = slides.findIndex(s => s.id === id); if (k >= 0) { at.slide = k; at.step = step || 1; show(); } }
-addEventListener("resize", fit);
-addEventListener("keydown", (e) => {
-  if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown" || e.key === "ArrowDown") { e.preventDefault(); next(); }
-  else if (e.key === "ArrowLeft" || e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Backspace") { e.preventDefault(); prev(); }
-  else if (e.key === "Home") { at.slide = 0; at.step = 1; show(); }
-  else if (e.key === "End") { at.slide = slides.length - 1; at.step = 1; show(); }
-  else if (e.key.toLowerCase() === "b") document.getElementById("black").classList.toggle("on");
-  else if (e.key.toLowerCase() === "f") { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
-  else if (e.key.toLowerCase() === "l") { followEditor = !followEditor; document.getElementById("hud").textContent += followEditor ? " · following editor" : " · free"; }
-  else if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen();
-});
-addEventListener("click", (e) => { if (e.clientX > innerWidth / 2) next(); else prev(); });
-// follow the editor's current slide/step through BroadcastChannel (same browser) and the server's state over SSE
-const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("livedeck") : null;
-if (chan) chan.onmessage = (m) => { if (!followEditor) return; const d = m.data || {}; if (d.type === "goto") goto(d.slide, d.step); };
-function connect() {
-  const es = new EventSource("/events");
-  es.addEventListener("deck", (ev) => {
-    const payload = JSON.parse(ev.data);
-    const current = slides[at.slide];
-    deck = payload.deck;
-    document.getElementById("off").classList.remove("on");
-    show();
-    if (current) goto(current.id, at.step);
-    if (followEditor && payload.state && payload.state.slide && !chan) goto(payload.state.slide, payload.state.step || 1);
-  });
-  es.onerror = () => { document.getElementById("off").classList.add("on"); es.close(); setTimeout(connect, 2000); };
-}
-fit();
-try { const saved = JSON.parse(localStorage.getItem("livedeck.present.at") || "null"); slides = visible(); if (saved) goto(saved.id, saved.step); else show(); } catch { show(); }
-if (initial.state && initial.state.slide && followEditor) goto(initial.state.slide, initial.state.step || 1);
-connect();
-</script>
-</body>
-</html>
+<script type="module" src="/web/js/present.js"></script>
+</body></html>

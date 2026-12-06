@@ -21,7 +21,8 @@ export function textStyle(st) {
   const fallback = st.family === "serif" ? "'Liberation Serif', 'Times New Roman', serif"
     : st.family === "mono" ? "'Liberation Mono', 'Courier New', monospace" : "'Liberation Sans', Helvetica, Arial, sans-serif";
   const tracking = (st.tracking ? `;letter-spacing:${st.tracking}em` : "") + (st.nowrap ? ";white-space:pre" : "");
-  return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}${tracking}`;
+  const decoration = [st.underline && "underline", st.strike && "line-through"].filter(Boolean).join(" ");
+  return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}${tracking};text-decoration:${decoration || "none"}${st.opacity != null ? ";opacity:" + Number(st.opacity) : ""}`;
 }
 
 export function isOn(el, step) {
@@ -39,7 +40,7 @@ function boxStyle(box) {
 function decoStyle(el, border = true) {
   const css = [];
   if (el.fill) css.push(`background:${el.fill}`);
-  if (border && el.stroke) css.push(`border:${pt(el.width || 1)} ${el.dash || "solid"} ${el.stroke}`);
+  if (border && el.stroke) css.push(`border:${pt(el.width ?? 1)} ${el.dash || "solid"} ${el.stroke}`);
   if (el.radius) css.push(`border-radius:${[].concat(el.radius).map(pt).join(" ")}`);
   if (el.shadow) css.push(`box-shadow:${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2])} ${el.shadow[3]}`);
   if (el.rotate) css.push(`transform:rotate(${el.rotate}deg)`);
@@ -99,7 +100,7 @@ function lineHTML(el) {
   const [x1, y1] = el.start, [x2, y2] = el.end;
   const pad = 12, minx = Math.min(x1, x2) - pad, miny = Math.min(y1, y2) - pad;
   const w = Math.abs(x2 - x1) + 2 * pad, h = Math.abs(y2 - y1) + 2 * pad;
-  const stroke = el.stroke || "var(--ink)", sw = el.width || 3;
+  const stroke = el.stroke || "var(--ink)", sw = el.width ?? 3;
   const id = `ah-${Math.random().toString(36).slice(2, 8)}`;
   const marker = el.kind === "arrow" ? `<defs><marker id="${id}" markerWidth="4" markerHeight="4" refX="3.2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${stroke}"/></marker></defs>` : "";
   return { style: `left:${pt(minx)};top:${pt(miny)};width:${pt(w)};height:${pt(h)}`,
@@ -109,50 +110,51 @@ function lineHTML(el) {
 
 export function elementHTML(el, slide, theme, step, opts = {}) {
   const on = isOn(el, step) ? "" : " off";
-  const common = `data-el="${esc(el.id)}" data-step="${el.step || 1}"${el.until ? ` data-until="${el.until}"` : ""} data-kind="${el.kind}" data-role="${esc(el.role)}"`;
+  const common = `${el.opacity != null ? `data-opacity="${Number(el.opacity)}"` : ""} data-el="${esc(el.id)}" data-step="${el.step || 1}"${el.until ? ` data-until="${el.until}"` : ""} data-kind="${el.kind}" data-role="${esc(el.role)}"`;
+  const opacity = el.opacity != null ? `;opacity:${Number(el.opacity)}` : "";
   const pinned = el.pinned ? " pinned" : "";
   if (el.kind === "image") {
     const deco = [el.radius ? `border-radius:${[].concat(el.radius).map(pt).join(" ")};overflow:hidden` : "", el.rotate ? `transform:rotate(${el.rotate}deg)` : "",
       el.shadow ? `filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : ""].filter(Boolean).join(";");
-    return `<div class="el el-image role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${deco ? ";" + deco : ""}">${imageHTML(el, opts)}</div>`;
+    return `<div class="el el-image role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}${deco ? ";" + deco : ""}">${imageHTML(el, opts)}</div>`;
   }
   if (el.kind === "rect") {
-    return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)};${decoStyle(el)}${el.stroke ? "" : ";border:0"}"></div>`;
+    return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity};${decoStyle(el)}${el.stroke ? "" : ";border:0"}"></div>`;
   }
   if (el.kind === "path") {
     const [vw, vh] = el.view || [el.box[2], el.box[3]];
     const extra = [el.rotate ? `transform:rotate(${el.rotate}deg)` : "", el.shadow ? `filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : ""].filter(Boolean).join(";");
-    return `<svg class="el el-path${on}${pinned}" ${common} style="${boxStyle(el.box)}${extra ? ";" + extra : ""}" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">`
-      + `<path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width || 1 : 0}" vector-effect="non-scaling-stroke"/></svg>`;
+    return `<svg class="el el-path${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}${extra ? ";" + extra : ""}" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">`
+      + `<path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width ?? 1 : 0}" vector-effect="non-scaling-stroke"/></svg>`;
   }
   if (el.kind === "line" || el.kind === "arrow") {
     const L = lineHTML(el);
     const sh = el.shadow ? `;filter:drop-shadow(${pt(el.shadow[0])} ${pt(el.shadow[1])} ${pt(el.shadow[2] / 2)} ${el.shadow[3]})` : "";
-    return `<svg class="el el-${el.kind}${on}" ${common} style="${L.style}${sh}" viewBox="${L.viewBox}" xmlns="http://www.w3.org/2000/svg">${L.inner}</svg>`;
+    return `<svg class="el el-${el.kind}${on}" ${common} style="${L.style}${sh}${opacity}" viewBox="${L.viewBox}" xmlns="http://www.w3.org/2000/svg">${L.inner}</svg>`;
   }
   if (el.kind === "group") {
     const children = (slide.elements || []).filter(c => c.parent === el.id).map(c => elementHTML(c, slide, theme, step, opts)).join("");
     const anchored = el.anchor ? " anchored" : "";
     const gap = el.gap != null ? `;gap:${pt(el.gap)}` : "";
-    return `<div class="el el-group role-${esc(el.role)}${anchored}${on}${pinned}" ${common} style="${boxStyle(el.box)}${gap}">${children}</div>`;
+    return `<div class="el el-group role-${esc(el.role)}${anchored}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}${gap}">${children}</div>`;
   }
   // the template's guidance on an empty weekly slide: in the editor only, never printed or presented
-  if (el.hint) return opts.editor ? `<div class="el el-text hint role-hint" ${common} style="${boxStyle(el.box)}"><div class="txt" style="${textStyle(el.style)}">${esc(el.text)}</div></div>` : "";
+  if (el.hint) return opts.editor ? `<div class="el el-text hint role-hint" ${common} style="${boxStyle(el.box)}${opacity}"><div class="txt" style="${textStyle(el.style)}">${esc(el.text)}</div></div>` : "";
   // text
   const valign = (el.style && el.style.valign) ? ` v-${el.style.valign}` : VALIGN[el.role] ? ` v-${VALIGN[el.role]}` : "";
   const dim = el.dim ? " dim" : "";
   const tag = el.tag ? ` tag-${esc(el.tag)}` : "";
   const shaped = !!(el.fill || el.stroke || el.d || el.shadow || el.rotate || el.radius);
-  const bw = el.stroke && !el.d ? (el.width || 1) : 0;
+  const bw = el.stroke && !el.d ? (el.width ?? 1) : 0;
   const inset = el.inset ? `;margin:${[1, 2, 3, 0].map(k => pt(el.inset[k] - bw)).join(" ")};width:auto;align-self:stretch` : "";
   const txt = `<div class="txt" style="${textStyle(el.style)}${inset}">${el.lines ? paragraphsHTML(el) : keepNumbers(esc(el.text))}</div>`;
-  const shapeSvg = el.d ? `<svg class="shape-bg" viewBox="0 0 ${(el.view || [el.box[2], el.box[3]]).join(" ")}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width || 1 : 0}" vector-effect="non-scaling-stroke"/></svg>` : "";
+  const shapeSvg = el.d ? `<svg class="shape-bg" viewBox="0 0 ${(el.view || [el.box[2], el.box[3]]).join(" ")}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width ?? 1 : 0}" vector-effect="non-scaling-stroke"/></svg>` : "";
   if (el.role === "takeaway") {
     const mode = (theme && theme.takeaway_bar) === "full" ? " bar-full" : "";
-    return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}">`
+    return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}">`
       + `<div class="bar" style="${esc(el.style && el.style.color && el.style.color !== (theme.colors || {}).ink ? `color:${el.style.color}` : "")}">${txt}</div></div>`;
   }
-  let style = el.parent ? "" : boxStyle(el.box);
+  let style = el.parent ? "" : boxStyle(el.box) + opacity;
   if (shaped) style += `${style ? ";" : ""}${decoStyle(el, !el.d)}`;
   let bullet = "";
   if (el.bullet) {

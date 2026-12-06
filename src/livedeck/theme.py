@@ -138,7 +138,7 @@ def role_style(theme: dict, role: str, *overrides: dict | None) -> dict:
             continue
         style.update({k: v for k, v in override.items() if v is not None})
     family = style.get("family", "sans")
-    style["font"] = theme["fonts"].get(family, family)
+    style.setdefault("font", theme["fonts"].get(family, family))
     color = style.get("color", ROLE_COLOR.get(role, "ink"))
     style["color"] = theme["colors"].get(color, color)
     style.setdefault("weight", "normal")

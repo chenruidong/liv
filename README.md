@@ -170,9 +170,15 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free (weekly decks: last week, this week, overview, point, summary, free); add a slide (weekly: a point of this section) |
 | Shift-S | split the body lines into one step each |
 | Cmd-Z (or Ctrl-Z), Shift-Cmd-Z | undo, redo |
-| Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate slide |
-| Drag an arrow | moves it (arrow keys nudge it) |
-| `P`, Tab, `Z` | projector window; talk view; back-row preview (a small corner copy, to judge it from the back of the room) |
+| Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate selected element(s), or duplicate slide when nothing is selected |
+| Cmd-C, Cmd-X, Cmd-V, Cmd-A | copy / cut / paste selected element(s) across slides; select all unlocked elements on the slide |
+| Cmd-B, Cmd-I, Cmd-U, Alt-Cmd-C/V | bold, italic, underline; copy style / paste style |
+| Cmd-G, Shift-Cmd-G, Cmd-L | group / ungroup elements; lock / unlock selected element(s) |
+| Cmd-], Cmd-[, Shift-Cmd-], Shift-Cmd-[ | bring forward, send backward, bring to front, send to back |
+| Cmd-F, Cmd-K, Cmd-= / -, Cmd-0 | deck-wide find & replace; command palette; zoom in / out / fit (Cmd+wheel zooms, Space+drag pans) |
+| Alt-drag, Shift-drag, Right-click | duplicate on drag; constrain move to horizontal/vertical axis (Shift snaps rotate 15°, line endpoints 45°); context menu on elements and filmstrip slides |
+| Drag an arrow / endpoints | moves it, or drags its start/end handles (arrow keys nudge it) |
+| `P`, Tab, `Z` | projector window (`G` go to slide, `O` slide overview grid, `N` presenter notes + timer + next preview, `P` laser pointer, `B` blackout, `W` whiteout); talk view; back-row preview |
 | Tab, Shift-Tab | weekly decks, with a bullet selected or being edited: one level in or out (on This week a point becomes a section and back; + bullet there adds a point below the selected line) |
 | Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |

@@ -1,6 +1,11 @@
 // The editor: one slide on a scaled stage, a filmstrip, speaker notes, lint, and every edit as one op to the server.
 import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PAGE_W, PAGE_H, esc, fileUrl, textStyle, bulletStyle } from "/web/js/render.js";
 
+import { objectHandles, editableObject, equalSpacing, hud, hideHud, isLine } from "./canvas.js";
+import { navigation } from "./navigation.js";
+import { formatPanel } from "./format.js";
+import { objectCommands, layerMoves } from "./object-commands.js";
+
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
 const TALK_TEMPLATES = ["title", "figure", "agenda", "text", "appendix", "free"];
@@ -31,7 +36,10 @@ async function post(url, body) {
 // top bar takes it back), and neither does a key that did nothing. Only a failure is a toast, red, with the server's
 // reason (a stale `expect`, a 409, a broken deck.yaml). Callers' `{ toastText: false }` is left from when a notice could be asked for.
 async function op(o) {
-  const res = await post("/api/op", o);
+  const run = (S.commit || Promise.resolve()).then(() => post("/api/op", o))
+    .then(r => { if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0); return r; });
+  S.commit = run.catch(() => {});
+  const res = await run;
   if (!res.ok) { toast(res.error || "that did not work", "error"); return res; }
   return res;
 }
@@ -44,8 +52,28 @@ function commit(o) {
   return run;
 }
 // with nothing to undo (the button is disabled) ⌘Z / ⌃Z does nothing; a refusal (deck.yaml changed since) is a toast
-async function undo() { await S.commit; if (!S.payload.can_undo && !((S.committed || 0) > S.rev)) return; const r = await post("/api/undo"); if (!r.ok) toast(r.error, "error"); }
-async function redo() { if (!S.payload.can_redo) return; const r = await post("/api/redo"); if (!r.ok) toast(r.error, "error"); }
+async function undo() {
+  const run = (S.commit || Promise.resolve()).then(async () => {
+    if (!S.payload.can_undo && !((S.committed || 0) > S.rev)) return null;
+    const r = await post("/api/undo");
+    if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0);
+    return r;
+  });
+  S.commit = run.catch(() => {});
+  const r = await run;
+  if (r && !r.ok) toast(r.error, "error");
+}
+async function redo() {
+  const run = (S.commit || Promise.resolve()).then(async () => {
+    if (!S.payload.can_redo) return null;
+    const r = await post("/api/redo");
+    if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0);
+    return r;
+  });
+  S.commit = run.catch(() => {});
+  const r = await run;
+  if (r && !r.ok) toast(r.error, "error");
+}
 
 function connect() {
   const es = new EventSource(`/events?tab=${TAB}`);
@@ -63,6 +91,11 @@ function receive(payload) {
   if (!current()) { const vis = S.deck.slides; S.slideId = vis.length ? vis[Math.min(prevSlide ? prevSlide.index : 0, vis.length - 1)].id : null; S.step = 1; S.sel = null; }
   seeState(payload.state, payload.state_open, true);
   renderAll();
+  if (S.pendingSelection) {
+    const {sid, ids} = S.pendingSelection;
+    S.pendingSelection = null;
+    selectAfter(sid, ids);
+  }
 }
 
 // ------------------------------------------------------------------------------------------------- helpers ---
@@ -84,10 +117,30 @@ const selected = () => { const s = current(); if (!s || !S.sel) return null; ret
 // slide's top-level elements in slide order, while S.sel is null (so the inspector and the one-element keys rest).
 // What can join: an element without a parent (a body line stands for its box), with a box or two end points; not the
 // page number and not the template's guidance.
-const groupable = (el) => !!el && !el.parent && el.id !== "number" && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
+const groupable = (el) => !!el && !el.locked && !el.parent && el.id !== "number" && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
 function multi() {                                        // the multi-selection's elements as the slide has them now
   const s = current(); if (!s || !S.multi || S.multi.slide !== s.id) return [];
   const map = elementMap(s); return S.multi.ids.map(id => map[id]).filter(Boolean);
+}
+
+const picks = () => multi().length ? multi() : selected() ? [selected()] : [];
+function selectAfter(sid, ids) {
+  if (current()?.id !== sid) return;
+  if (ids.every(id => elementMap(current())[id])) selectMany(ids);
+  else S.pendingSelection = {sid, ids};
+}
+const commands = objectCommands({current, picks, selectMany, selectAfter, groupable, op,
+  duplicateSlides:() => action("duplicate"), remove:() => multi().length ? removeMany() : removeSelected()});
+const isCropping = () => { const s = current(), e = selected(); return !!(s && e && e.kind === "image" && S.cropKey === `${s.id}/${e.id}`); };
+function toggleCrop() {
+  const s = current(), e = selected();
+  if (!s || !e || e.kind !== "image" || e.locked) { S.cropKey = null; return; }
+  const key = `${s.id}/${e.id}`;
+  S.cropKey = S.cropKey === key ? null : key;
+  renderOverlay(s); renderInspector();
+}
+function extraHandles(slide, elements) {
+  objectHandles({overlay:$("overlay"), slide, theme:theme(), step:S.step, scale:S.scale, elements, op, redraw:renderSlideView, snap, cropping: elements.length === 1 && isCropping()});
 }
 
 function toast(text, kind = "info", action = null) {
@@ -103,7 +156,7 @@ function toast(text, kind = "info", action = null) {
 
 // -------------------------------------------------------------------------------------------------- render ---
 function renderAll() {
-  renderBar(); renderFilm(); renderSlideView(); renderSide();
+  renderBar(); renderFilm(); renderSlideView(); renderSide(); nav.layers(); nav.refreshFind();
 }
 
 function renderBar() {
@@ -141,6 +194,7 @@ function renderFilm() {
       box.appendChild(el);
     }
     el.dataset.id = slide.id; el.dataset.index = k;
+    el.classList.toggle("selected", nav.chosen.has(slide.id) && nav.chosen.has(S.slideId));
     el.classList.toggle("active", slide.id === S.slideId);
     el.classList.toggle("hidden-slide", !!slide.hidden);
     const key = thumbKey(slide);
@@ -163,7 +217,7 @@ function fitThumb(el) {
 function fitStage() {
   const wrap = $("stage-wrap"), box = $("stage-box");
   const availW = wrap.clientWidth - 8, availH = wrap.clientHeight - 8;
-  const k = Math.max(0.1, Math.min(availW / 1280, availH / 720));
+  const k = S.zoom || Math.max(0.1, Math.min(availW / 1280, availH / 720));
   S.scale = k;
   box.style.width = `${1280 * k}px`; box.style.height = `${720 * k}px`;
   $("stage").style.transform = `scale(${k})`;
@@ -360,7 +414,9 @@ function renderOverlay(slide) {
     const sel = document.createElement("div"); sel.className = "sel" + (el.kind === "image" ? " image" : "");
     Object.assign(sel.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
     ov.appendChild(sel);
-    if (el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number" && !el.hint) {
+    if (el.locked) return;
+    if (editableObject(el)) extraHandles(slide,[el]);
+    if (!isCropping() && el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number" && !el.hint) {
       for (const h of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
         const hd = document.createElement("div"); hd.className = "handle"; hd.dataset.h = h;
         const cx = h.includes("w") ? 0 : h.includes("e") ? 1 : 0.5, cy = h.includes("n") ? 0 : h.includes("s") ? 1 : 0.5;
@@ -477,6 +533,12 @@ function renderSide() {
 }
 
 function renderInspector() {
+  renderBasicInspector();
+  const panel = $("inspector");
+  if (selected()?.locked) panel.replaceChildren();
+  formatPanel({panel,slide:current(),els:picks(),theme:theme(),deck:S.deck,cropping:isCropping(),toggleCrop,commands,op});
+}
+function renderBasicInspector() {
   if (multi().length > 1) return renderManyInspector();
   const slide = current(), el = selected(), box = $("inspector");
   $("sel-id").textContent = el ? el.id : "";
@@ -649,7 +711,7 @@ function toggleBefore() {
 // ------------------------------------------------------------------------------------------------- editing ---
 function startEdit(eid) {
   const slide = current(); if (!slide) return;
-  const el = elementMap(slide)[eid]; if (!el || el.kind !== "text" || el.id === "number" || el.hint) return;
+  const el = elementMap(slide)[eid]; if (!el || el.locked || el.kind !== "text" || el.id === "number" || el.hint) return;
   const node = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (!node) return;
   if (node.classList.contains("off") || node.closest(".off")) return;        // hidden at this step: nothing to edit
   const txt = node.querySelector(".txt"); if (!txt) return;
@@ -854,7 +916,7 @@ async function finishBodyEdit(keep) {
 async function setBox(el, box) {
   const slide = current(); if (!slide || !el) return;
   const r = [Math.round(box[0] * 2) / 2, Math.round(box[1] * 2) / 2, Math.max(8, Math.round(box[2] * 2) / 2), Math.max(8, Math.round(box[3] * 2) / 2)];
-  const expect = el.pinned ? el.box : null;
+  const expect = el.pinned || el.extra ? el.box : null;
   el.box = r; el.pinned = true;                           // optimistic: the next key press builds on this value
   await op({ op: "set_box", at: `${slide.id}/${el.id}`, box: r, expect }, { toastText: false });
 }
@@ -884,7 +946,7 @@ async function spill() {
   await op(el && el.kind === "text" ? { op: "spill_to_appendix", slide: slide.id, at: `${slide.id}/${el.id}` } : { op: "spill_to_appendix", slide: slide.id });
 }
 async function removeSelected() {
-  const slide = current(), el = selected(); if (!slide || !el || el.id === "number") return;
+  const slide = current(), el = selected(); if (!slide || !el || el.locked || el.id === "number") return;
   await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" && !el.hint ? el.text : undefined }); S.sel = null;
 }
 
@@ -900,10 +962,13 @@ function startDrag(e, el, handle, onClick = null) {
   S.drag = { el, handle, startX: e.clientX, startY: e.clientY, box: box.slice(), node, others, moved: false, aspect: box[2] / box[3] };
   const move = (ev) => {
     const d = S.drag; if (!d) return;
-    const dx = (ev.clientX - d.startX) * k, dy = (ev.clientY - d.startY) * k;
+    let dx = (ev.clientX - d.startX) * k, dy = (ev.clientY - d.startY) * k;
     if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < 3) return;   // a click, not a move
     d.moved = true;
     let [x, y, w, h] = d.box;
+    const constrain = !handle && ev.shiftKey;
+    const axis = Math.abs(dx) >= Math.abs(dy) ? 0 : 1;
+    if (constrain) { if (axis === 0) dy = 0; else dx = 0; }
     if (!handle) { x += dx; y += dy; }
     else {
       if (handle.includes("e")) w += dx; if (handle.includes("s")) h += dy;
@@ -914,24 +979,36 @@ function startDrag(e, el, handle, onClick = null) {
       }
       w = Math.max(8, w); h = Math.max(8, h);
     }
-    const snapped = snap([x, y, w, h], d.others, !handle);
+    const snapped = snap([x, y, w, h], d.others, !handle, handle);
+    const bars = !handle && !constrain ? equalSpacing(snapped.box, d.others, 4 / Math.max(S.scale, 0.3)) : [];
+    if (constrain) snapped.box[1 - axis] = d.box[1 - axis];
+    hud(ev, (handle ? snapped.box.slice(2) : snapped.box.slice(0,2)).map(Math.round).join(handle ? " × " : ", "));
     d.current = snapped.box;
     const p = pxBox(snapped.box);
     Object.assign(d.node.style, { left: `${snapped.box[0]}pt`, top: `${snapped.box[1]}pt`, width: `${snapped.box[2]}pt`, height: `${snapped.box[3]}pt` });
     const sel = $("overlay").querySelector(".sel"); if (sel) Object.assign(sel.style, { left: `${p.left}px`, top: `${p.top}px`, width: `${p.width}px`, height: `${p.height}px` });
-    $("overlay").querySelectorAll(".handle, .guide").forEach(n => n.remove());
+    $("overlay").querySelectorAll(".handle, .guide, .spacing-guide").forEach(n => n.remove());
     for (const g of snapped.guides) { const gl = document.createElement("div"); gl.className = `guide ${g.axis}`; gl.style[g.axis === "v" ? "left" : "top"] = `${g.pos * S.scale / PT}px`; $("overlay").appendChild(gl); }
+    for (const bar of bars) {
+      const sg = document.createElement("div"); sg.className = "spacing-guide";
+      Object.assign(sg.style, bar.axis === 0
+        ? { left: `${bar.a * S.scale / PT}px`, top: `${bar.c * S.scale / PT}px`, width: `${Math.max(1, (bar.b - bar.a) * S.scale / PT)}px`, height: "2px" }
+        : { top: `${bar.a * S.scale / PT}px`, left: `${bar.c * S.scale / PT}px`, height: `${Math.max(1, (bar.b - bar.a) * S.scale / PT)}px`, width: "2px" });
+      $("overlay").appendChild(sg);
+    }
   };
   const up = async (ev) => {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
     const d = S.drag; S.drag = null;
     if (!d) return;
-    if (d.moved && d.current) await setBox(d.el, d.current);
+    hideHud();
+    if (d.moved && d.current && !handle && e.altKey) { renderSlideView(); await commands.paste([el],d.current[0]-box[0],d.current[1]-box[1]); }
+    else if (d.moved && d.current) await setBox(d.el, d.current);
     else { renderOverlay(slide); if (onClick) onClick(ev); }
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
-function snap(box, others, moving) {
+function snap(box, others, moving, handle = "se") {
   const th = theme(), m = th.margin || 48, tol = 5 / Math.max(S.scale, 0.3);
   let [x, y, w, h] = box;
   const xs = [m, PAGE_W - m, PAGE_W / 2], ys = [m, PAGE_H - m, PAGE_H / 2, (th.bands || {}).content_top || 116, (th.bands || {}).bar_top || 440];
@@ -942,8 +1019,14 @@ function snap(box, others, moving) {
     const sx = cand([[x, 0], [x + w, w], [x + w / 2, w / 2]], xs); if (sx) { x += sx.d; guides.push({ axis: "v", pos: sx.t }); }
     const sy = cand([[y, 0], [y + h, h], [y + h / 2, h / 2]], ys); if (sy) { y += sy.d; guides.push({ axis: "h", pos: sy.t }); }
   } else {
-    const sx = cand([[x + w, w]], xs); if (sx) { w += sx.d; guides.push({ axis: "v", pos: sx.t }); }
-    const sy = cand([[y + h, h]], ys); if (sy) { h += sy.d; guides.push({ axis: "h", pos: sy.t }); }
+    if (/[we]/.test(handle)) {
+      const west = handle.includes("w"), sx = cand([[west ? x : x+w,0]],xs);
+      if (sx && w + (west ? -sx.d : sx.d) > 0) { if (west) x += sx.d; w += west ? -sx.d : sx.d; guides.push({axis:"v",pos:sx.t}); }
+    }
+    if (/[ns]/.test(handle)) {
+      const north = handle.includes("n"), sy = cand([[north ? y : y+h,0]],ys);
+      if (sy && h + (north ? -sy.d : sy.d) > 0) { if (north) y += sy.d; h += north ? -sy.d : sy.d; guides.push({axis:"h",pos:sy.t}); }
+    }
   }
   return { box: [x, y, w, h], guides };
 }
@@ -1000,6 +1083,7 @@ function renderManyOverlay(ov, slide) {
   }
   if (!boxes.length) return;
   const g = document.createElement("div"); g.className = "sel-group"; placePx(g, pxBox(unionBox(boxes))); ov.appendChild(g);
+  extraHandles(slide,multi());
 }
 function renderManyInspector() {
   const many = multi();
@@ -1019,9 +1103,19 @@ function pickMany(e, node, slide) {
     e.preventDefault();
     if (!groupable(top)) return true;                     // the page number, the guidance: they do not join
     const ids = selectionIds(slide), k = ids.indexOf(top.id);
-    if (k >= 0) ids.splice(k, 1); else ids.push(top.id);
-    selectMany(ids);
+    if (k >= 0) {
+      ids.splice(k, 1);
+      startGroupDrag(e, slide, multi().length > 1 ? multi() : [top], () => selectMany(ids));
+    } else {
+      ids.push(top.id);
+      selectMany(ids);
+    }
     return true;
+  }
+  if (top?.group && !top.locked) {
+    const members = slide.elements.filter(el => el.group === top.group && groupable(el));
+    selectMany(members.map(el => el.id));
+    startGroupDrag(e,slide,members); return true;
   }
   const many = multi();
   if (many.length > 1 && top && many.some(m => m.id === top.id)) { startGroupDrag(e, slide, many, () => select(top.id)); return true; }
@@ -1069,7 +1163,7 @@ async function moveMany(slide, els, dx, dy) {
       before.push([el, { start: el.start, end: el.end }]); el.start = from; el.end = to;
     } else if (el.box) {
       const b = el.box, box = [b[0] + mx, b[1] + my, b[2], b[3]];
-      ops.push({ op: "set_box", at, box, expect: el.pinned ? b : null });
+      ops.push({ op: "set_box", at, box, expect: el.pinned || el.extra ? b : null });
       before.push([el, { box: b, pinned: el.pinned }]); el.box = box; el.pinned = true;
     }
   }
@@ -1095,6 +1189,12 @@ function startGroupDrag(e, slide, many, onClick) {
     moved = true;
     const snapped = snap([u[0] + (ev.clientX - x0) * k, u[1] + (ev.clientY - y0) * k, u[2], u[3]], others, true);
     dx = snapped.box[0] - u[0]; dy = snapped.box[1] - u[1];
+    if (ev.shiftKey) {
+      if (Math.abs(ev.clientX-x0) >= Math.abs(ev.clientY-y0)) dy = 0;
+      else dx = 0;
+      snapped.box[0] = u[0]+dx; snapped.box[1] = u[1]+dy;
+    }
+    hud(ev,snapped.box.slice(0,2).map(Math.round).join(", "));
     const ov = $("overlay");
     for (const it of items) {
       if (it.node) { if (it.line) it.node.style.transform = `translate(${dx}pt, ${dy}pt)`; else Object.assign(it.node.style, { left: `${it.box[0] + dx}pt`, top: `${it.box[1] + dy}pt` }); }
@@ -1109,7 +1209,9 @@ function startGroupDrag(e, slide, many, onClick) {
     removeEventListener("pointermove", move); removeEventListener("pointerup", up);
     S.drag = null;
     $("overlay").querySelectorAll(".guide").forEach(n => n.remove());
+    hideHud();
     if (!moved) return onClick && onClick();
+    if (e.altKey) { renderSlideView(); return commands.paste(many,dx,dy); }
     if (!(await moveMany(slide, items.map(it => it.el), dx, dy))) renderSlideView();   // snapped back where it was
   };
   addEventListener("pointermove", move); addEventListener("pointerup", up);
@@ -1137,9 +1239,10 @@ async function removeMany() {
 
 // --------------------------------------------------------------------------------------------------- stage ---
 $("stage").addEventListener("pointerdown", (e) => {
-  if (S.editing) return;
+  if (S.editing || e.button !== 0) return;
   const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
   if (!node) { if (!e.shiftKey) select(null); return startMarquee(e, slide); }
+  if (elementMap(slide)[node.dataset.el]?.locked) { select(node.dataset.el); return; }
   if (pickMany(e, node, slide)) return;                   // Shift-click, or a drag of one of several selected
   const was = S.sel;
   let eid = node.dataset.el;
@@ -1147,11 +1250,12 @@ $("stage").addEventListener("pointerdown", (e) => {
   if (group && was === "body" && group.dataset.el === "body" && ownBody(slide)) eid = "body";   // the box is selected: keep it
   const el = elementMap(slide)[eid];
   select(eid);
+  if (el?.locked) return;
   const again = was === eid && e.detail < 2 && el && !el.hint && el.id !== "number";
   const edit = !again ? null : eid === "body" && ownBody(slide) ? (ev) => startBodyEdit(slide, ev.clientX, ev.clientY)
-    : el.kind === "text" ? () => startEdit(eid) : null;
+    : el.kind === "text" && !(el.extra && slide.template === "free") ? () => startEdit(eid) : null;
   if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null, edit);
-  else if (el && (el.kind === "line" || el.kind === "arrow")) startLineDrag(e, el);
+  else if (el && (el.kind === "line" || el.kind === "arrow")) startGroupDrag(e,slide,[el]);
   else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide, edit);
   else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
 });
@@ -1161,25 +1265,6 @@ $("stage-wrap").addEventListener("pointerdown", (e) => {     // the grey around 
   if (!e.shiftKey) select(null);
   startMarquee(e, slide);
 });
-function startLineDrag(e, el) {
-  if (e.button !== 0) return;
-  e.preventDefault(); e.stopPropagation();
-  const k = PT / S.scale, node = $("stage").querySelector(`.el[data-el="${CSS.escape(el.id)}"]`);
-  const start0 = el.start.slice(), end0 = el.end.slice(), x0 = e.clientX, y0 = e.clientY;
-  let moved = false, cur = null;
-  const move = (ev) => {
-    const dx = (ev.clientX - x0) * k, dy = (ev.clientY - y0) * k;
-    if (Math.abs(dx) + Math.abs(dy) > 0.5) moved = true;
-    cur = [[start0[0] + dx, start0[1] + dy], [end0[0] + dx, end0[1] + dy]];
-    if (node) node.style.transform = `translate(${dx}pt, ${dy}pt)`;
-  };
-  const up = async () => {
-    removeEventListener("pointermove", move); removeEventListener("pointerup", up);
-    if (node) node.style.transform = "";
-    if (moved && cur) await setPoints(el, cur[0].map(v => Math.round(v)), cur[1].map(v => Math.round(v)));
-  };
-  addEventListener("pointermove", move); addEventListener("pointerup", up);
-}
 $("stage").addEventListener("dblclick", (e) => { if (S.editing) return; const node = e.target.closest(".el-text"); if (node) startEdit(node.dataset.el); });
 $("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) { S.step = +d.dataset.step; renderSlideView(); } });
 $("template").onchange = async (e) => { const slide = current(); if (slide) await op({ op: "set_template", slide: slide.id, template: e.target.value }); };
@@ -1187,6 +1272,10 @@ document.querySelectorAll("#slide-head [data-act], #steps [data-act]").forEach(b
 
 async function action(act) {
   const slide = current();
+  if (act.startsWith("zoom-")) {
+    S.zoom = act === "zoom-fit" ? null : act === "zoom-100" ? 1 : Math.min(4,Math.max(0.1,S.scale * (act === "zoom-in" ? 1.25 : 0.8)));
+    fitStage(); renderOverlay(slide); return;
+  }
   if (act === "prev-step") { if (S.step > 1) { S.step--; renderSlideView(); } else gotoSlide(-1, true); }
   else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
   else if (!slide) return;
@@ -1201,11 +1290,18 @@ async function action(act) {
     const r = await op({ op: "set_takeaway", slide: slide.id, text: "So what…", expect: "" }, { toastText: false });
     if (r.ok) { S.sel = "takeaway"; S.pendingEdit = "takeaway"; }
   }
-  else if (act === "insert-arrow") await op({ op: "add_element", slide: slide.id, element: { type: "arrow", from: [300, 300], to: [500, 220] } });
+  else if (["insert-arrow","insert-line","insert-rect","insert-rounded","insert-pill","insert-ellipse"].includes(act)) {
+    const kind = act.slice(7);
+    const element = kind === "arrow" || kind === "line"
+      ? { type: kind, from: [300, 300], to: [500, 220] }
+      : { type: "rect", fill: "accent",
+          box: kind === "ellipse" ? [408, 198, 144, 144] : kind === "pill" ? [400, 246, 160, 48] : [370, 215, 220, 110],
+          ...(kind === "rounded" ? { radius: 12 } : kind === "pill" || kind === "ellipse" ? { radius: 999 } : {}) };
+    const r = await op({op:"add_element",slide:slide.id,element});
+    if (r.ok) selectAfter(slide.id,[r.summary.match(/ (\S+) added$/)[1]]);
+  }
   else if (act === "insert-figure") pickFigure(slide);
-  else if (act === "duplicate") await op({ op: "duplicate_slide", slide: slide.id });
-  else if (act === "hide") await op({ op: "set_hidden", slide: slide.id, hidden: !slide.hidden });
-  else if (act === "delete-slide") { if (confirm(`Delete slide ${slide.number ?? ""} (${slide.id})? Undo brings it back.`)) await op({ op: "remove_slide", slide: slide.id }); }
+  else if (["duplicate","hide","delete-slide"].includes(act)) return nav.slideAction(act);
 }
 // This week and Overview without bullets of their own are drawn from the deck's sections: + bullet adds a point there
 function drawnFromSections(slide) {
@@ -1360,7 +1456,7 @@ for (const target of [$("stage-wrap"), $("film")]) {
 
 // --------------------------------------------------------------------------------------------- filmstrip ---
 let dragFrom = null;
-$("thumbs").addEventListener("click", (e) => { const t = e.target.closest(".thumb"); if (!t) return; S.slideId = t.dataset.id; S.step = 1; S.sel = null; renderAll(); });
+$("thumbs").addEventListener("click", (e) => { const t = e.target.closest(".thumb"); if (!t) return; nav.chooseSlide(t.dataset.id,e.shiftKey); });
 $("thumbs").addEventListener("dragstart", (e) => { const t = e.target.closest(".thumb"); if (!t) return; dragFrom = +t.dataset.index; t.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", t.dataset.id); });
 function dropIndex(y) { const th = [...$("thumbs").children]; const k = th.findIndex(t => { const r = t.getBoundingClientRect(); return y < r.top + r.height / 2; }); return k === -1 ? th.length : k; }
 $("thumbs").addEventListener("dragover", (e) => {
@@ -1438,17 +1534,28 @@ function renderBackRow() { const slide = current(); const st = $("back-stage"); 
 document.addEventListener("keydown", async (e) => {
   const mod = e.metaKey || e.ctrlKey;
   const inField = e.target.closest("input, textarea, select, [contenteditable]");
+  if (document.querySelector("dialog[open]")) return;
+  if (mod && !inField && !S.editing && ["KeyF","KeyK"].includes(e.code)) {
+    e.preventDefault(); return e.code === "KeyF" ? nav.findOpen() : nav.palette();
+  }
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); return save(); }
   if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); return exportPdf(); }
   if (inField || S.editing) { if (e.key === "Escape" && inField) e.target.blur(); return; }
   if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
-  if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); return action("duplicate"); }
+  if (mod) {
+    const key = e.code, shortcuts = {KeyD:"duplicate-selection",KeyA:"select-all",KeyX:"cut",
+      KeyC:e.altKey?"copy-style":"copy",KeyV:e.altKey?"paste-style":"paste",KeyB:"bold",KeyI:"italic",KeyU:"underline",
+      KeyG:e.shiftKey?"ungroup":"group",KeyL:"toggle-lock",BracketRight:e.shiftKey?"bring-front":"bring-forward",
+      BracketLeft:e.shiftKey?"send-back":"send-backward",Equal:"zoom-in",Minus:"zoom-out",Digit0:"zoom-fit"};
+    if (shortcuts[key]) { e.preventDefault(); const act=shortcuts[key]; return act.startsWith("zoom-") ? action(act) : commands.run(act); }
+  }
   if (e.altKey && e.code === "KeyN" && !mod) { e.preventDefault(); return $("add-slide").onclick(); }
   const slide = current(), el = selected();
   if (e.altKey && !mod && /^Digit[1-6]$/.test(e.code) && slide) { e.preventDefault(); return op({ op: "set_template", slide: slide.id, template: templates()[+e.code.slice(5) - 1] }); }
+  if (el?.locked && !["Escape","PageUp","PageDown"].includes(e.key)) return;
   switch (e.key) {
     case "Tab": e.preventDefault(); if (el && el.bullet && weekly()) return shiftLevel(el.id, e.shiftKey); return toggleView();
-    case "Escape": if (S.lintPop) return closeLintPop(); $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
+    case "Escape": if (S.lintPop) return closeLintPop(); if (isCropping()) { S.cropKey = null; renderOverlay(slide); renderInspector(); return; } $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
     case "Enter": if (el && el.kind === "text") { e.preventDefault(); startEdit(el.id); } return;
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");
     case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");
@@ -1496,7 +1603,33 @@ $("stage").addEventListener("click", async (e) => {
 const observer = new MutationObserver(() => { if (S.pendingEdit && !S.editing) { const id = S.pendingEdit; S.pendingEdit = null; const slide = current(); if (slide && elementMap(slide)[id]) startEdit(id); } });
 observer.observe($("stage"), { childList: true });
 
+// ⌘/Ctrl + wheel zooms; Space + drag pans when zoomed in
+$("stage-wrap").addEventListener("wheel", (e) => {
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); action(e.deltaY < 0 ? "zoom-in" : "zoom-out"); }
+}, { passive: false });
+let panHeld = false;
+addEventListener("keydown", (e) => {
+  if (e.code === "Space" && S.zoom && S.zoom > 0 && !S.editing && !e.target.closest("input,textarea,select,[contenteditable]") && !document.querySelector("dialog[open]")) {
+    e.preventDefault(); panHeld = true; $("stage-wrap").classList.add("pannable");
+  }
+}, true);
+const stopPan = () => { panHeld = false; $("stage-wrap").classList.remove("pannable"); };
+addEventListener("keyup", (e) => { if (e.code === "Space") stopPan(); });
+addEventListener("blur", stopPan);
+$("stage-wrap").addEventListener("pointerdown", (e) => {
+  if (!panHeld || e.button !== 0) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  const wrap = $("stage-wrap"), sx = wrap.scrollLeft, sy = wrap.scrollTop, x0 = e.clientX, y0 = e.clientY;
+  const move = (ev) => { wrap.scrollLeft = sx - (ev.clientX - x0); wrap.scrollTop = sy - (ev.clientY - y0); };
+  const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
+  addEventListener("pointermove", move); addEventListener("pointerup", up);
+}, true);
+
 // ---------------------------------------------------------------------------------------------------- go ---
+const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,
+  jump:(id,step=1)=>{S.slideId=id;S.step=step;S.sel=null;S.multi=null;renderAll();},
+  remove:()=>multi().length ? removeMany() : removeSelected()});
+document.querySelector('[data-act="grid"]').onclick = nav.grid;
 if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
 { // a reload keeps the selection when its element is still on the slide
   const st = initial.state || {}, slide = current();
