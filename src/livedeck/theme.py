@@ -12,10 +12,10 @@ PAGE = (960, 540)
 
 DEFAULTS: dict = {
     "margin": 48,
-    "fonts": {"serif": "Liberation Serif", "sans": "Liberation Sans"},
+    "fonts": {"serif": "Liberation Serif", "sans": "Liberation Sans", "mono": "Liberation Mono"},
     "colors": {"ink": "#111111", "paper": "#ffffff", "muted": "#8a8a8a", "accent": "#b42318",
                "bar": "#5a5a5a", "bar_ink": "#ffffff"},
-    # size: pt; leading: line height / size; family: serif | sans
+    # size: pt; leading: line height / size; family: serif | sans | mono
     "roles": {
         "display":   {"size": 48, "leading": 1.15, "family": "serif", "weight": "bold", "align": "center"},
         "subtitle":  {"size": 28, "leading": 1.25, "family": "serif", "weight": "bold", "align": "center"},

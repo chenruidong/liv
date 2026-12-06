@@ -299,12 +299,14 @@ starts with a reference naming only it: `slide/element` for a figure, `pN` for a
 `figures/<id>` for a cache folder. `figs.find_slide` and `figs.pick_figure` are for a caller that holds a slide id
 and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): there the slide id is the slide.
 
-**`import FILE -o DIR [--map]`** (`importer.import_file`) goes by the file's suffix. `.pptx` (also `.pptm`, `.ppsx`) is read
+**`import FILE -o DIR [--map] [--stage SELECTOR] [--key KEY]`** (`importer.import_file`) goes by the file's suffix. `.pptx` (also `.pptm`, `.ppsx`) is read
 by `pptx.py` and, by default, written by `pptx_faithful.py` (DESIGN 25: every slide as it is); `--map` maps slides onto the
 templates instead (DESIGN 24, the bullets under "Templates" below), and a `.py` that assigns `SLIDES` at its top level is a v0 slides.py (parsed first, then run;
-`--figures` is its figures folder). Anything else is refused (exit 1) with what to do instead: a `.pdf`, a `.key` or a
+`--figures` is its figures folder), and `.html` or `.htm` is an HTML deck (the bullet "HTML import" below; `--stage` and
+`--key` are for it alone). Anything else is refused (exit 1) with what to do instead: a `.pdf`, a `.key` or a
 `.ppt` names the export to make first, and a file that is neither a zip with `ppt/presentation.xml` nor such a `.py` is
-refused before anything in it runs. Nothing in a .pptx is ever executed, no relationship with `TargetMode="External"`
+refused before anything in it runs. Nothing in a .pptx is ever executed (an HTML deck is a program and is run, but only in
+the sandbox described below), no relationship with `TargetMode="External"`
 and no `r:link` picture is followed, and a part that declares a DTD or entities is refused (expat sees the
 declaration, in any encoding, before anything is expanded). A damaged or encrypted member is refused too. An import
 makes a new deck and never replaces one: a `DIR` that holds a deck.yaml already is refused (exit 1, `<DIR> holds a deck
@@ -372,9 +374,54 @@ find) fails too but leaves that deck.yaml for inspection; importing again then n
 - **Pictures:** one cache folder per media part (§8), whatever the number of slides that show it. The cache id is the
   part's file stem (`image3`), and the figure's id on each slide is that id. `srcRect` becomes `crop`. TIFF and BMP
   become PNG; EMF, WMF and damaged images are not imported, and the report names them.
-- **Report:** `import_file` returns `{path, kind: "pptx" | "slides.py", slides, hidden, sections, page, scale, counts:
+- **Report:** `import_file` returns `{path, kind: "pptx" | "html" | "slides.py", slides, hidden, sections, page, scale, counts:
   {<template>: n, figures, tables, decorations, statements, levels, notes, mixed_sizes}, dropped: {what: n}, figures: [cache
   records], messages: [[slide id, text]], generator}`, which the CLI prints.
+- **HTML import (DESIGN 31):** an HTML deck draws its slides by script, so it is run to be read, and only in
+  `htmlrender.Sandbox`: headless Chrome on a fresh profile, driven over a pipe (`--remote-debugging-pipe`, no port), the
+  page served from the made-up origin `https://deck.livedeck.invalid/` by the browser's own request interception (the
+  file's bytes never go through a socket), with a Content-Security-Policy that allows `data:` and `blob:` only (a fetch, a
+  WebSocket, an EventSource, a beacon, a picture, a script, a stylesheet, a font or a frame to any address is refused
+  before it is sent), every request that still reaches the network layer failed, a proxy that is not there for all the
+  rest (loopback included), no name resolution, no new window, no download, no permission, no WebRTC, `alert` and
+  `confirm` answered no. The page's clock is the importer's: `performance.now`, `Date`, timers, intervals, idle callbacks
+  and animation frames run on one clock that only the importer moves, `Math.random` is seeded, CSS animations and
+  transitions are off, so the same file gives the same deck every time (the run's time apart, which `figure.yaml`
+  `added:` records). An address the page reached for is kept as scheme and host only; the report counts them
+  (`html.refused`). The file is read as bytes (at most 256 MB) and no path to it is given to the page.
+  `html_read.read` finds the **stage** (`--stage SELECTOR`, else the largest visible box with a slide's proportions
+  16:9, 16:10, 4:3, 3:2 or 1:1, not the window-sized shell of the page when a smaller box is shaped like a slide), reads it
+  (`web/import/extract.js`), then presses `--key` (default `ArrowRight`; also `ArrowLeft`, `PageDown`, `PageUp`, `Space`,
+  `Enter`, `Home`) until three presses in a row show no new slide or step (a live change counts as none; at most 3000 presses). After every press it says what the press
+  was: **slide** (the address, `location.pathname + search + hash`, changed and the stage shows something else, or fewer
+  than half of its texts, pictures and elements are still where and what they were), **step** (the same things and more, or
+  the same things and fewer), **live** (a text that is still there says something else: a demo that started, a counter),
+  or **none**. A slide keeps at most 60 steps.
+  What is written: every slide `free`, as the faithful .pptx import writes it (DESIGN 25) with the same extras: one `text`
+  extra per run of inline content with its box and `style` (the browser wraps it again: a text whose lines were all its own
+  and fill its box gets `nowrap`, and a balanced multi-line one a box as wide as its widest line), a box with a fill,
+  an outline, corners or a shadow as `rect` or as that text's own `fill`/`stroke`/`radius`/`shadow` (gradients, several
+  layers, pseudo-elements and CSS triangle arrow heads included), inline SVG as an image extra (`figures/<name>.svg`, with
+  the computed look written into it), a picture as a figure in the figure cache (code part empty) unless it is thin, small
+  or repeated on the slide (then an image extra); a canvas, a video and form controls as a picture of the element alone on
+  a transparent page at 2 pixels per CSS pixel. The first heading is `title`; the slide number the theme's page number; a
+  box that covers the page and sits under everything the slide's `background`. Each step is an element's `step` and
+  `until`; a press that changed an element is two entries. `theme.yaml` holds `colors.ink` (the colour that sets most
+  characters), `paper`, `roles.title`, `boxes.title`, `roles.number`, `boxes.number`, `margin`, `page_numbers` and `floor`
+  (the smallest text size when under 18). Typefaces are the vendored ones: a sans stack as Liberation Sans, a serif as
+  Liberation Serif, a monospace stack as Liberation Mono (a style's `family` is `sans`, `serif` or `mono`, which `theme.fonts` maps
+  to the vendored faces; `substituted` names each stand-in).
+  **What a live part becomes:** the slide as it opens (a press that changed text in place is not a step), with a speaker
+  note naming the press and what the slide said after it, and a message; a canvas or control as its picture, counted in
+  `dropped` and named in the note. Not kept (counted in `dropped` or `counts.mixed`): a run's own weight, colour or size
+  inside a line (set in the largest part's), rounded corners or a shadow on a picture drawn as a figure, a translucent
+  picture (drawn opaque), generated text (`content: counter()`), a background image, an SVG that uses other parts of the
+  page, behaviour of any kind. Report: the .pptx report's shape with `kind: "html"`, `generator: "an HTML deck (stage
+  div#frame)"`, `faithful: true`, `substituted`, `counts: {free, steps, texts, shapes, art, images, mixed, notes}` and
+  `html: {presses, dead_presses, refused: [origins], page_messages: [errors the page logged], stage}`, which the CLI
+  prints. Refused (exit 1, nothing written, a folder it made removed): no stage (`name the box ... with --stage SELECTOR`),
+  a page that navigates away from itself, no Chrome, a deck that is still advancing after 3000 presses, a folder that holds
+  a deck already. Needs macOS or Linux (Chrome over a pipe).
 
 **`build [DIR]`** (`build.py`) makes again, with no agent, what a deck folder derives from its sources. The sources
 are `deck.py` (when the deck has one), `theme.yaml` and each figure folder's `draw.py`, `code/`, `settings.json`,

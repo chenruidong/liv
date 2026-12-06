@@ -395,6 +395,49 @@ font too small, built for the author's own iteration rather than for an audience
     - Not built: a deck made in one command; a plot that does not exist yet as an image (`add --new`); a deck's look
       from a theme of the user's (`new --theme`); ids from a manifest at import; the replay of editor edits.
 
+31. **An HTML deck comes in by being run, in a sandbox that reaches nothing** *(2026-12-05)*. The user, handing over a
+    30-slide talk made as one HTML file: "open ... using livedeck". livedeck read .pptx and slides.py
+    only; asked whether to build an importer, the user said yes. Its intentions on record (24, 25) are the brief: the
+    import looks like the original as closely as it can and stays editable, a selected plot leads to its code, lint is
+    an aid and a rebuild is deterministic. Everything below is implementation.
+    - **The page has to be run.** The text an audience sees is not in the file: script draws it, on a key press, into a
+      stage. So the reader is `htmlrender.Sandbox` (headless Chrome driven over `--remote-debugging-pipe` with the
+      standard library: no port, no WebSocket, no dependency), `html_read.read` and the page-side `web/import/extract.js`,
+      and the builder `html_build.py` needs no browser. It knows no deck's names: a stage found by proportions (or
+      `--stage`), a key (`--key`), and what is visible after each press. A press is a new slide, a step (more or less of
+      the same things in the same places), a live change (text still in place says something else) or nothing; steps are
+      numbered by the distinct states a slide shows. On the talk that prompted it the reader found its 30 slides and the
+      49 reveals its own engine counts (82 presses), and the page reached for two addresses (a relay), both refused.
+    - **Changed rule: "nothing in a foreign file is executed" now holds for .pptx only.** An HTML deck is a program. It
+      is run with every way out closed: a made-up origin served by request interception (the file never goes through a
+      socket), a CSP that allows `data:` and `blob:` only, every other request failed, a proxy that is not there and no
+      name resolution for what is left, no window, download, permission or WebRTC, a fresh profile removed afterwards.
+      `tests/test_html_import.py` proves it with a listener on 127.0.0.1 that a page aims fetch, XHR, WebSocket,
+      EventSource, a beacon, a picture, a script, a stylesheet, a frame, a window, a download, a form and a navigation
+      at: zero connections. Addresses the page reached for are kept as scheme and host only (a token in a path is never
+      written anywhere). What this does not defend: a bug in Chrome. The file is data until the user asks to import it.
+    - **Time is the importer's.** `performance.now`, `Date`, timers, intervals, idle callbacks and animation frames run on
+      one clock only the importer moves, `Math.random` is seeded, animations and transitions are off. Without it two
+      imports of one file differed (a slide whose check marks a timer draws had them in one read and not in the other); with it the
+      deck.yaml, theme.yaml and picture bytes are identical (the one difference is `added:` in each `figure.yaml`).
+    - **Faithful, as 25.** Every slide is `free` with the page's boxes, colours, gradients, corners, shadows, rotations
+      and typefaces' stand-ins; steps are `step` and `until`; SVG is an image extra with its computed look written into
+      it; pictures are figures in the cache with no code linked. On that talk, 79 states against headless shots of the
+      HTML: mean absolute luminance difference 0.45 % (1/8 downscale), a blank page 7.82 %; `check` clean, and `lint
+      --measure` raises only word-count, title and figure-count findings, never an overflow.
+    - **A live part becomes its opening state and a note.** A press that changes text in place is not a step: the slide
+      shows how it opens, its notes name the press and what the slide said after it, and the report has a message. A
+      canvas or form control becomes a picture of it as first drawn (2 pixels per CSS pixel, transparent page). Nothing
+      of the behaviour is imported; the importer says so rather than guess.
+    - **Rules relaxed, as 25 did.** The 18 pt floor becomes the deck's own (`theme.yaml` `floor`: the smallest text the
+      page set); text is not shrunk or moved. A monospace stack is set in Liberation Mono (`family: mono`), vendored for
+      this on the user's word (2026-12-06: first the importer set it in Liberation Sans, and the user said to add the
+      face); the report names every stand-in.
+    - Not built: clicks or other input to advance a deck (a key only), a stage that changes its own proportions, CSS
+      filters, blend modes, `backdrop-filter`, masks and `clip-path` shapes (the element is drawn without them), a run's
+      own weight or colour inside a line (the largest part's is used, and counted), `content: counter()`, background
+      images, several stages on one page, and a platform without Chrome and a pipe (Windows).
+
 ## Spec: `deck.yaml`
 
 ```yaml
@@ -502,7 +545,7 @@ Margins 48, content width 864. Bands: title 20-108; content 116-428 (116-500 wit
 bar `#5a5a5a`, bar_ink `#fff`. The takeaway's text is `bar_ink` (white on the bar) unless its role (`roles.takeaway.color`),
 the slide's `styles` or the element's `style` sets a `color`; every other role defaults to `ink`, and an element
 that only borrows the takeaway's look by token name (`style: takeaway`) keeps `ink`. Fonts: serif Liberation Serif,
-sans Liberation Sans. Keys that decks made by `import` use (any deck may): `fonts: {serif, sans}` (a family name), `font_faces`
+sans Liberation Sans, mono Liberation Mono. Keys that decks made by `import` use (any deck may): `fonts: {serif, sans, mono}` (a family name), `font_faces`
 (`{family, src, weight, style}`: typefaces the deck carries under its folder), `colors` (any name an element's `fill`,
 `stroke` or `color` may use), `margin`, `floor` (smallest audience text, pt: 18 unless set), `roles.<name>` (size, leading, family, weight, italic, align, color),
 `boxes: {title: [x, y, w, h], number: [...]}` (replaces the title band and the number box), `page_numbers`.

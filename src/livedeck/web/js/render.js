@@ -18,7 +18,8 @@ export function themeVars(theme) {
 export function textStyle(st) {
   if (!st) return "";
   const family = st.font ? `'${st.font}', ` : "";
-  const fallback = st.family === "serif" ? "'Liberation Serif', 'Times New Roman', serif" : "'Liberation Sans', Helvetica, Arial, sans-serif";
+  const fallback = st.family === "serif" ? "'Liberation Serif', 'Times New Roman', serif"
+    : st.family === "mono" ? "'Liberation Mono', 'Courier New', monospace" : "'Liberation Sans', Helvetica, Arial, sans-serif";
   const tracking = (st.tracking ? `;letter-spacing:${st.tracking}em` : "") + (st.nowrap ? ";white-space:pre" : "");
   return `font-family:${family}${fallback};font-size:${pt(st.size)};font-weight:${st.weight || "normal"};font-style:${st.italic ? "italic" : "normal"};line-height:${st.leading || 1.3};color:${st.color || "inherit"};text-align:${st.align || "left"}${tracking}`;
 }

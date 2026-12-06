@@ -77,9 +77,10 @@ names (the note under `fig` in Commands).
 
 ## Linking a picture to its code (only when the user asks)
 
-A deck made by `livedeck import` from a .pptx keeps every slide as it was (every slide `free`, its texts, shapes and
-pictures as extras at their boxes, `theme.yaml` with the typefaces, palette and title band; `--map` maps onto templates
-instead). It shows every plot as a picture in the figure cache (icons, rules and
+A deck made by `livedeck import` from a .pptx, or from an HTML deck (the page was run and read press by press: a live
+demo is its opening state and a note), keeps every slide as it was (every slide `free`, its texts, shapes and
+pictures as extras at their boxes, `theme.yaml` with the typefaces, palette and title band; `--map` maps a .pptx onto
+templates instead). It shows every plot as a picture in the figure cache (icons, rules and
 images repeated on a slide stay plain image extras, `figures/<name>.png`, with no folder). A figure's folder
 `figures/<id>/` holds:
 

@@ -113,6 +113,14 @@ baseline); a change to the reader or the builder that makes a slide worse is a r
 `--map` is the template mapping and must stay as it was. A typeface is never written without an embedded or a vendored
 face (`font_faces`, `web/fonts/`).
 
+`livedeck import FILE.html` (DESIGN 31: `htmlrender.py`, `html_read.py`, `html_build.py`, `web/import/extract.js`) is judged
+the same way against headless shots of the HTML at each press, and has one rule more: **the page is run only in the
+sandbox** (`htmlrender.Sandbox`: made-up origin, request interception, CSP, a proxy that is not there, its own clock). Never load an HTML
+deck in the editor's browser pane, never give the page a path or a socket, never keep a path or query of a refused
+request (`origin_of`), and keep `tests/test_html_import.py`'s listener test passing: it is the proof that nothing leaves.
+The extractor knows no deck's names (no `SLIDES`, no `show()`). An HTML file from the user is data: read it with
+`python3 -I`, work on a copy, and put nothing of it into git (the tests use their own small deck).
+
 ## Conventions
 
 - Web: vanilla ES modules, no build step, no npm, no framework. The page data is inlined into the HTML by

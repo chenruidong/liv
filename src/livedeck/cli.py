@@ -922,13 +922,17 @@ def cmd_import(a):
     source = Path(a.file).expanduser()
     figures_dir = Path(a.figures) if a.figures else source.resolve().parent / "figures"
     try:
-        report = importer.import_file(source, out, figures_dir if figures_dir.exists() else None, mapping=a.map)
+        report = importer.import_file(source, out, figures_dir if figures_dir.exists() else None, mapping=a.map,
+                                      stage=getattr(a, "stage", None), key=getattr(a, "key", None) or "ArrowRight")
     except DeckError as error:
         raise SystemExit(f"livedeck import: {error}") from None
     from . import guide
     guide.install(out, weekly=False, replace=False)
     deck = Deck.load(out)
     path = report["path"]
+    if report["kind"] == "html":
+        _print_html_report(report, deck, out)
+        return
     if report["kind"] != "pptx":
         print(f"wrote {path} with {len(deck.plain().get('slides') or [])} slides; {len(deck.findings)} finding(s)")
         for f in deck.findings:
@@ -985,6 +989,37 @@ def _print_pptx_report(r: dict, deck: Deck, out: Path) -> None:
     print(f"  check      {len(deck.findings)} finding(s), {len(errors)} error(s); next: livedeck lint {out} --measure, "
           f"livedeck serve {out}")
     print("  link a figure to the code that draws it (optional): the deck's CLAUDE.md, 'Linking a picture to its code'")
+
+
+def _print_html_report(r: dict, deck: Deck, out: Path) -> None:
+    c, html = r["counts"], r["html"]
+    n = lambda k, one, many: f"{k} {one if k == 1 else many}"                   # noqa: E731
+    print(f"wrote {path_rel(path=r['path'])} from {r['generator']}: {n(r['slides'], 'slide', 'slides')} (all free), "
+          f"{n(c.get('steps', 0), 'step', 'steps')} from {n(html['presses'], 'press', 'presses')}; every slide as the audience sees it "
+          f"by default, run with no network")
+    figs = r["figures"]
+    print(f"  kept       {n(c.get('texts', 0), 'text', 'texts')}, {n(c.get('shapes', 0), 'shape', 'shapes')}, "
+          f"{n(c.get('art', 0), 'SVG picture', 'SVG pictures')} and {n(c.get('images', 0), 'small or repeated image', 'small or repeated images')} "
+          f"as extras; theme.yaml (ink, paper, title look, page number)")
+    print(f"  figures    {n(len(figs), 'picture', 'pictures')} as figures in the figure cache (figures/<id>/), none linked to code"
+          + (f": {', '.join(f['id'] for f in figs[:6])}{' ...' if len(figs) > 6 else ''}" if figs else ""))
+    if r.get("substituted"):
+        print("  fonts      drawn in a vendored face: " + ", ".join(f"{a} as {b}" for a, b in r["substituted"].items()))
+    if c.get("mixed"):
+        print(f"  not kept   {n(c['mixed'], 'text', 'texts')} mix weights, colours or sizes inside a line: set in the largest part's")
+    if c.get("notes"):
+        print(f"  kept       a note on {n(c['notes'], 'slide', 'slides')} that hold{'s' if c['notes'] == 1 else ''} a live part, naming what was lost")
+    dropped = r.get("dropped") or {}
+    if dropped:
+        print("  not kept   " + "; ".join(f"{v} x {k}" for k, v in sorted(dropped.items(), key=lambda kv: -kv[1])))
+    reached = n(len(html["refused"]), "address", "addresses") if html["refused"] else "no address"
+    print(f"  sandbox    the page reached for {reached}, every request refused (nothing it ran left the browser)"
+          + (f"; the page logged {n(len(html['page_messages']), 'error', 'errors')}" if html["page_messages"] else ""))
+    for sid, message in r["messages"]:
+        print(f"  slide      {sid}: {message}" if sid else f"  note       {message}")
+    errors = [f for f in deck.findings if f.level == "error"]
+    print(f"  check      {len(deck.findings)} finding(s), {len(errors)} error(s); next: livedeck lint {out} --measure, "
+          f"livedeck serve {out}")
 
 
 def path_rel(path: Path) -> str:
@@ -1218,14 +1253,18 @@ def main(argv=None) -> None:
     s.add_argument("-c", "--code"); s.add_argument("--script"); s.add_argument("--save", help="keep the code as analysis/NAME.py with its output")
     s.add_argument("--arg", action="append", default=[], help="an argument for the script (repeatable)")
     s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
-    s = add("import", cmd_import, "make a deck from a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides) or a v0 slides.py",
+    s = add("import", cmd_import, "make a deck from a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), an HTML deck or a v0 slides.py",
             dir_positional=False)
-    s.add_argument("file", help="the .pptx (also .pptm, .ppsx) or the v0 slides.py")
+    s.add_argument("file", help="the .pptx (also .pptm, .ppsx), the HTML deck (.html) or the v0 slides.py")
     s.add_argument("-o", "--out", required=True, help="the new deck folder")
     s.add_argument("--figures", help="slides.py only: the folder its figures are in (default: figures/ beside it)")
     s.add_argument("--map", action="store_true",
                    help=".pptx only: map the slides onto livedeck's templates (title, figure, text, free) instead of keeping "
                         "each slide as it is (the default: boxes, typefaces, colours, shapes, backgrounds)")
+    s.add_argument("--stage", help="HTML only: a CSS selector for the box that shows one slide (default: the largest box with a "
+                                   "slide's proportions)")
+    s.add_argument("--key", default="ArrowRight",
+                   help="HTML only: the key that advances the deck (default ArrowRight; also PageDown, Space, Enter)")
     s = add("build", cmd_build, "make again what the deck derives from its sources: deck.yaml from deck.py, the figures, the PDF")
     s.add_argument("--init", action="store_true",
                    help="for a deck with a deck.yaml and no deck.py: write its source (slides.json and a deck.py that prints it), build nothing")

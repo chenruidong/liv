@@ -67,6 +67,8 @@ class ImportFailed(DeckError):
 # ------------------------------------------------------------------------------------------- which file is it ---
 PPTX_SUFFIXES = (".pptx", ".pptm", ".ppsx")
 """PowerPoint packages (the same parts; a macro is never run): read by pptx.py."""
+HTML_SUFFIXES = (".html", ".htm")
+"""A deck that is a web page: run in a sandbox and read as an audience sees it (html_read.py, html_build.py)."""
 REFUSED = {
     ".pdf": "a PDF holds pictures of the slides, not their text and figures: import the .pptx it was made from "
             "(PowerPoint, Google Slides: File > Download > .pptx; Keynote: File > Export To > PowerPoint)",
@@ -77,25 +79,29 @@ REFUSED = {
 }
 
 
-def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapping: bool = False) -> dict:
+def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapping: bool = False, stage: str | None = None,
+                key: str = "ArrowRight") -> dict:
     """Import a presentation into ``out_dir`` by the file's type: a .pptx (also .pptm, .ppsx) through pptx.py, a v0
-    ``slides.py`` through :func:`import_slides_py`; anything else is refused with what to do instead.  Nothing in a
-    foreign file is ever executed.  A .pptx keeps every slide as it is (pptx_faithful.py) unless ``mapping`` is set, which
-    maps slides onto livedeck's templates.  Either kind makes a new deck: an ``out_dir`` that holds a deck.yaml already
-    is refused (:func:`_refuse_existing_deck`).  Returns the report: {path, kind, ...} (pptx: the counts and messages
-    of pptx.build)."""
+    ``slides.py`` through :func:`import_slides_py`, an HTML deck (.html, .htm) through :func:`import_html`; anything else is
+    refused with what to do instead.  Nothing in a .pptx or a slides.py is executed except the slides.py itself; an HTML
+    deck is a program and is run, but only in a sandbox that reaches nothing (htmlrender.py).  A .pptx keeps every slide as it
+    is (pptx_faithful.py) unless ``mapping`` is set, which maps slides onto livedeck's templates.  Every kind makes a new
+    deck: an ``out_dir`` that holds a deck.yaml already is refused (:func:`_refuse_existing_deck`).  Returns the report:
+    {path, kind, ...} (pptx and html: the counts and messages of the build)."""
     path = Path(path).expanduser()
     if not path.exists():
         raise ImportFailed(f"no such file: {path}")
     if path.is_dir():
-        raise ImportFailed(f"{path} is a folder; livedeck import reads a .pptx or a v0 slides.py file")
+        raise ImportFailed(f"{path} is a folder; livedeck import reads a .pptx, an HTML deck (.html) or a v0 slides.py file")
     suffix = path.suffix.lower()
     if suffix in PPTX_SUFFIXES:
         return import_pptx(path, out_dir, mapping=mapping)
+    if suffix in HTML_SUFFIXES:
+        return import_html(path, out_dir, stage=stage, key=key)
     if suffix == ".py":
         return {"path": import_slides_py(path, out_dir, figures_dir), "kind": "slides.py"}
     why = REFUSED.get(suffix, f"livedeck import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
-                              f"export one) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
+                              f"export one), an HTML deck (.html) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
     raise ImportFailed(f"{path.name}: {why}")
 
 
@@ -145,6 +151,53 @@ def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
             raise
         raise ImportFailed(f"{path.name}: the import failed: {error.__class__.__name__}: {error}") from error
     return dict(report, path=deck_path, kind="pptx")
+
+
+def import_html(path: Path, out_dir: Path, stage: str | None = None, key: str = "ArrowRight", log=None) -> dict:
+    """Convert an HTML deck into ``<out_dir>/deck.yaml`` and its figures.  The page is run in a sandbox that reaches nothing
+    (htmlrender.py: its own made-up origin, every request refused and counted, no window, no download), advanced with ``key``
+    until presses change nothing, and read as the audience sees it (html_read.py); html_build.py writes the deck.  Refuses
+    a folder that holds a deck already; a failed import takes back what it wrote; the written file is round-trip checked and
+    loaded with ``Deck.load`` (an error finding raises ImportFailed)."""
+    from . import html_build, html_read
+    path, out_dir = Path(path).resolve(), Path(out_dir)
+    _refuse_existing_deck(out_dir)
+    try:
+        read = html_read.read(path, stage=stage, key=key, log=log)
+    except html_read.ReadFailed as error:
+        raise ImportFailed(f"{path.name}: {error}") from None
+    except OSError as error:
+        raise ImportFailed(f"{path.name} could not be read: {error}") from None
+    if not read.slides:
+        raise ImportFailed(f"{path.name} has no slides")
+    made_dir = not out_dir.exists()
+    figures = out_dir / "figures"
+    before = set(os.listdir(figures)) if figures.is_dir() else None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    deck_path = out_dir / "deck.yaml"
+    theme_path = out_dir / "theme.yaml"
+    old_theme = theme_path.read_bytes() if theme_path.is_file() else None
+    try:
+        doc, report = html_build.build(read, out_dir)
+        text = yamlio.dumps(doc)
+        if yamlio.plain(yamlio.loads(text)) != yamlio.plain(doc):
+            raise ImportFailed("the generated deck.yaml would not reload to the same deck")
+        yamlio.write_atomic(deck_path, text)
+        deck = Deck.load(out_dir)
+        errors = [f for f in deck.findings if f.level == "error"]
+        if errors:
+            lines = "\n".join(f"  {f.slide or '-'}: {f.message}" for f in errors)
+            raise ImportFailed(f"the deck.yaml it made has {len(errors)} error(s):\n{lines}")
+    except Exception as error:                           # noqa: BLE001 - leave the folder as it was, whatever failed
+        _undo_import(out_dir, made_dir, figures, before)
+        if not made_dir:                                 # the theme.yaml the build wrote: gone, or the one that was there
+            theme_path.unlink(missing_ok=True)
+            if old_theme is not None:
+                theme_path.write_bytes(old_theme)
+        if isinstance(error, ImportFailed):
+            raise
+        raise ImportFailed(f"{path.name}: the import failed: {error.__class__.__name__}: {error}") from error
+    return dict(report, path=deck_path, kind="html")
 
 
 def _undo_import(out_dir: Path, made_dir: bool, figures: Path, before: set | None) -> None:
