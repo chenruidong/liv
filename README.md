@@ -65,7 +65,7 @@ Every app exports a `.pptx`:
 - **Keynote:** File > Export To > PowerPoint (untested: no Keynote file was at hand).
 - **Claude Slides:** its `.pptx` download.
 
-The import executes nothing in the file and follows no link out of it. Every slide stays as it is: text where it was, in its
+The .pptx import executes nothing in the file and follows no link out of it. Every slide stays as it is: text where it was, in its
 typeface, size, colour and line spacing (bullets and indents too), shapes (rectangles, rounded boxes, ellipses, arrows,
 triangles, custom shapes, lines with arrow heads, gradients, shadows, rotation) as editable shapes, backgrounds, and what the
 layout and master draw on every slide. A shape with text is one element you click and move. Typefaces the file embeds
@@ -89,6 +89,25 @@ script, with `livedeck fill` (see "A deck that came with its scripts"), which co
 searches nothing. `livedeck fig` then redraws it from code. A slides.py of the v0 deck
 still imports the same way. Either import makes a new deck: a folder that already holds a `deck.yaml` is refused, so an
 import never replaces a deck you have edited.
+
+### From an HTML deck
+
+```bash
+livedeck import talk.html -o mydeck           # runs the page, presses its key, writes a deck folder
+livedeck import talk.html -o mydeck --stage '#frame' --key PageDown     # when it cannot tell which box or which key
+```
+
+A deck made as one HTML file (a script draws the slides) is run to be read, so the page runs in a sandbox that reaches
+nothing: its own made-up address served by the browser itself, a policy that allows no request to anywhere, no window, no
+download, a clock and a random-number generator the importer controls. It is pressed (`ArrowRight` unless `--key` says
+otherwise) until nothing new shows, and every slide, with its reveals as steps, comes in as the audience sees it:
+text, shapes, gradients, pictures, inline SVG, a canvas as a picture, a dark page as the slide's background. The result is
+the same free-slide deck a .pptx gives, checked in the same way. Importing twice gives the same deck. What is live (a demo
+that starts, a counter) is not a step: the slide shows how it opens and its notes name what changed. A monospace stack is
+drawn in the vendored Liberation Mono, a weight or colour that changes inside one line takes the largest part's, and
+the import prints each of these. It needs Chrome or Chromium (the same one `livedeck export` uses) on macOS or Linux.
+
+### The projector
 
 The projector window is at `http://127.0.0.1:8781/present` (or press `P` in the editor). If port 8781 is busy, the
 server says what holds it (another deck's editor, or another program) and takes the next free one (8782, ...); if
@@ -446,7 +465,10 @@ src/livedeck/
   httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
-  importer.py    `livedeck import`: a .pptx (through pptx.py) or a v0 slides.py into a livedeck folder; refuses the rest
+  importer.py    `livedeck import`: a .pptx (through pptx.py), an HTML deck (htmlrender.py, html_read.py, html_build.py) or a v0 slides.py
+                 into a livedeck folder; refuses the rest
+  htmlrender.py  the sandbox that runs an HTML deck (headless Chrome over a pipe, every request refused, its own clock); html_read.py
+                 presses the deck's key and reads each press (web/import/extract.js, in the page); html_build.py writes the deck
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
@@ -480,3 +502,4 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
   `cache`, `py`, the built-in provider for `fig` and the editor's figure settings), `callout`, and the weekly lint.
 - **PowerPoint import (2026-11-17):** `livedeck import FILE.pptx` (DESIGN 24). Importing an edited .pptx again into
   the same deck is not planned.
+- **HTML import (2026-12-05):** `livedeck import FILE.html` (DESIGN 31): the page is run in a sandbox and read press by press.

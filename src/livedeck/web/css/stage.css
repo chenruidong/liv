@@ -7,6 +7,10 @@
 @font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
 @font-face { font-family: "Liberation Sans"; src: url("/web/fonts/LiberationSans-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
+@font-face { font-family: "Liberation Mono"; src: url("/web/fonts/LiberationMono-Regular.ttf"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Mono"; src: url("/web/fonts/LiberationMono-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "Liberation Mono"; src: url("/web/fonts/LiberationMono-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "Liberation Mono"; src: url("/web/fonts/LiberationMono-BoldItalic.ttf"); font-weight: 700; font-style: italic; font-display: block; }
 @font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Regular.ttf"); font-weight: 400; font-style: normal; font-display: block; }
 @font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Bold.ttf"); font-weight: 700; font-style: normal; font-display: block; }
 @font-face { font-family: "Carlito"; src: url("/web/fonts/Carlito-Italic.ttf"); font-weight: 400; font-style: italic; font-display: block; }
