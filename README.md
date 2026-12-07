@@ -264,10 +264,10 @@ list, each line starting with what to type instead.
 `op` takes `expect` (the text or box you saw) and refuses a stale edit, so Claude Code and your mouse never overwrite
 each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
 its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
-**"This figure" is what you selected.** Click a plot in the editor and ask Claude Code or Codex to “make this line thicker.”
+**"This figure" is what you selected.** Click a plot in the editor and ask Claude Code, Codex or Antigravity to “make this line thicker.”
 LiveDeck includes the selected slide and element with each prompt, so you can leave out the slide number.
-For Codex, start the chat in the deck folder. Trust the project and review and enable the LiveDeck
-`UserPromptSubmit` hook with `/hooks` in the Codex CLI. For an existing deck, run `livedeck guide mydeck` first.
+For Codex or Antigravity, open the chat in the deck folder (in Codex, trust the project and review/enable the LiveDeck
+`UserPromptSubmit` hook with `/hooks`; Antigravity discovers `.agents/hooks.json` automatically). For an existing deck, run `livedeck guide mydeck` first.
 The editor’s top bar shows the selection. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
 the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook; several
 elements selected at once (a drag across the stage, Shift-click) are listed one by one, and “these” means all of them. It exits
@@ -289,8 +289,8 @@ goes to that agent. Each agent reports back in a few lines, and its questions co
 conversation. The guide is [src/livedeck/web/CLAUDE_ORCHESTRATOR.md](src/livedeck/web/CLAUDE_ORCHESTRATOR.md); the
 agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck new` puts both into the deck's
 `.claude/`. `livedeck guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
-`.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json` and Codex’s
-`.codex/hooks.json` alongside any existing hooks.
+`.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json`, Codex’s
+`.codex/hooks.json` and Antigravity’s `.agents/hooks.json` alongside any existing hooks.
 
 ## Making a deck from your analysis repository
 
@@ -484,7 +484,7 @@ src/livedeck/
   handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json (both also for a plain deck)
   guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`; `--print making`: the making guide),
-                 and the editor selection hook for Claude Code and Codex (.claude/settings.json, .codex/hooks.json)
+                 and the editor selection hook for Claude Code, Codex and Antigravity (.claude/settings.json, .codex/hooks.json, .agents/hooks.json)
   selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one

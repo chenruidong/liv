@@ -7,7 +7,8 @@ subagent), and ``.claude/agents/`` holds those subagents (``web/agents/``: deck-
 file it replaces under ``.livedeck/guide-<time>/``.
 
 The shared selection script runs ``livedeck sel DECK --hook``. Claude Code's ``.claude/settings.json`` and
-Codex's ``.codex/hooks.json`` register it for UserPromptSubmit. Both add its stdout to the conversation.
+Codex's ``.codex/hooks.json`` register it for UserPromptSubmit (plain stdout), and Antigravity's ``.agents/hooks.json``
+registers it with ``--antigravity`` for PreInvocation (JSON ``injectSteps`` / ``{}``).
 """
 from __future__ import annotations
 
@@ -26,11 +27,31 @@ the session started in, the deck), waits at most ``timeout`` seconds and adds wh
 CODEX_SETTINGS = ".codex/hooks.json"
 # Codex runs project hooks in the session's working directory. Open the chat in the deck folder.
 CODEX_HOOK_ENTRY = {"type": "command", "command": f"if [ -x ./{HOOK} ]; then ./{HOOK}; fi", "timeout": 10}
+AGY_SETTINGS = ".agents/hooks.json"
+AGY_HOOK_NAME = "livedeck-selection"
+# Antigravity runs hooks.json commands with cwd set to the directory containing hooks.json (.agents/).
+AGY_HOOK_ENTRY = {
+    "type": "command",
+    "command": f"if [ -x ../{HOOK} ]; then ../{HOOK} --antigravity; else printf '{{}}\\n'; fi",
+    "timeout": 10,
+}
 HOOK_SCRIPT = """#!/bin/sh
-# livedeck, for Claude Code (written by `livedeck new` and `livedeck guide`; .claude/settings.json runs it with every
-# prompt): one line saying what is selected in this deck's editor, which is what "this figure" in the prompt means.
-# It prints nothing when no editor of the deck is running, when nothing is selected or when anything goes wrong, and
-# always exits 0, so it never holds up or blocks a prompt.
+# livedeck, for Claude Code, Codex and Antigravity (written by `livedeck new` and `livedeck guide`;
+# .claude/settings.json, .codex/hooks.json and .agents/hooks.json run it with every prompt): one line saying
+# what is selected in this deck's editor, which is what "this figure" in the prompt means.
+# It prints nothing (or {{}} with --antigravity) when no editor of the deck is running, when nothing is selected or
+# when anything goes wrong, and always exits 0, so it never holds up or blocks a prompt.
+if [ "$1" = "--antigravity" ]; then
+  DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || {{ printf '{{}}\\n'; exit 0; }}
+  PY="{python}"; SRC="{src}"
+  if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
+  if [ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ]; then
+    OUT="$(PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m livedeck sel "$DECK" --hook --antigravity 2>/dev/null)"
+    if [ -n "$OUT" ]; then printf '%s\\n' "$OUT"; exit 0; fi
+  fi
+  printf '{{}}\\n'
+  exit 0
+fi
 DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || exit 0
 PY="{python}"; SRC="{src}"
 if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
@@ -148,6 +169,7 @@ def install_hook(folder: Path, keep: Path, replace: bool = True) -> list[tuple[s
 
     for settings, entry in ((SETTINGS, HOOK_ENTRY), (CODEX_SETTINGS, CODEX_HOOK_ENTRY)):
         out.append((settings, _register_hook(folder, keep, settings, entry)))
+    out.append((AGY_SETTINGS, _register_agy_hook(folder, keep, AGY_SETTINGS, AGY_HOOK_NAME, AGY_HOOK_ENTRY)))
     return out
 
 
@@ -177,6 +199,44 @@ def _register_hook(folder: Path, keep: Path, settings: str, hook: dict) -> str:
                 entries[k] = {**entry, **hook}
     if not found:
         groups.append({"hooks": [dict(hook)]})
+    if data == before:
+        return "unchanged"
+    if old is not None:
+        (keep / settings).parent.mkdir(parents=True, exist_ok=True)
+        (keep / settings).write_text(old, encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return "written" if old is None else f"selection hook added, the rest kept (the old one: {(keep / settings).relative_to(folder)})"
+
+
+def _register_agy_hook(folder: Path, keep: Path, settings: str, name: str, hook: dict) -> str:
+    """Merge the selection hook into Antigravity's .agents/hooks.json, backing up its previous contents."""
+    path = folder / settings
+    old = path.read_text(encoding="utf-8") if path.is_file() else None
+    left = f"kept as it is: {{why}}, so the selection hook is not in it (add it by hand under {name}.PreInvocation)"
+    try:
+        before = json.loads(old) if old is not None and old.strip() else {}
+    except ValueError:
+        return left.format(why="it is not valid JSON")
+    if not isinstance(before, dict):
+        return left.format(why="it is not a JSON object")
+    data = copy.deepcopy(before)
+    spec = data.setdefault(name, {})
+    if not isinstance(spec, dict):
+        return left.format(why=f"{name} is not an object")
+    entries = spec.setdefault("PreInvocation", [])
+    if not isinstance(entries, list):
+        return left.format(why=f"{name}.PreInvocation is not a list")
+    found = False
+    for k, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        command = entry.get("command", "")
+        if command == hook["command"] or "livedeck-selection" in str(command):
+            found = True
+            entries[k] = {**entry, **hook}
+    if not found:
+        entries.append(dict(hook))
     if data == before:
         return "unchanged"
     if old is not None:

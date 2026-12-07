@@ -254,21 +254,28 @@ def cmd_sel(a):
     """What is selected in the editor (selection.py): the slide, the step and the element and, for a figure, its cache
     folder, draw.py line, data, settings and the command that redraws it.  Exit 0 only when an element is selected and
     the record is current; otherwise the candidates and exit 3 (a slide, no element), 4 (stale or gone) or 5 (nothing
-    recorded).  ``--hook``: one line for Claude Code's prompt hook, or nothing; never fails."""
-    if a.hook:
+    recorded).  ``--hook``: one line for Claude Code / Codex prompt hooks, or Antigravity PreInvocation JSON with
+    ``--antigravity``; never fails."""
+    if a.hook or a.antigravity:
         import signal
         timed = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+        out = None
         try:
             if timed:                                   # a hook that hangs holds the prompt up: give up after 4 s
                 before = signal.signal(signal.SIGALRM, _hook_timeout)
                 signal.setitimer(signal.ITIMER_REAL, 4)
-            _sel_hook(a)
+            out = _sel_hook(a)
         except BaseException:                           # noqa: BLE001 - a prompt hook must never fail or block a prompt
-            pass
+            out = None
         finally:
             if timed:
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, before)
+        if a.antigravity:
+            payload = {"injectSteps": [{"systemMessage": {"systemMessage": out}}]} if out else {}
+            print(json.dumps(payload, ensure_ascii=False))
+        elif out:
+            print(out)
         return
     from . import selection
     deck = _deck(a.dir)
@@ -284,15 +291,33 @@ def _hook_timeout(*_):
     raise TimeoutError("livedeck sel --hook took too long")
 
 
-def _sel_hook(a) -> None:
+def _agy_should_inject() -> bool:
+    """Antigravity PreInvocation fires before every model call in a turn; inject only on the user prompt (invocationNum == 0)."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return True
+        raw = sys.stdin.read().strip()
+        if not raw:
+            return True
+        data = json.loads(raw)
+    except Exception:                                   # noqa: BLE001
+        return True
+    if isinstance(data, dict):
+        inv = data.get("invocationNum")
+        if inv is not None and inv != 0:
+            return False
+    return True
+
+
+def _sel_hook(a) -> str | None:
+    if getattr(a, "antigravity", False) and not _agy_should_inject():
+        return None
     from . import selection
     deck = Deck.load(Path(a.dir))
     rec = selection.read(deck.dir)
     if not rec.get("editor"):                           # no editor running: nobody is looking at a selection
-        return
-    text = selection.line(selection.resolve(deck.resolved(), rec), f"{_program(deck, a.dir)} sel {shlex.quote(a.dir)}")
-    if text:
-        print(text)
+        return None
+    return selection.line(selection.resolve(deck.resolved(), rec), f"{_program(deck, a.dir)} sel {shlex.quote(a.dir)}")
 
 
 def _program(deck: Deck, dir_arg: str) -> str:
@@ -1302,7 +1327,9 @@ def main(argv=None) -> None:
     s = add("sel", cmd_sel, "what is selected in the editor: slide, element and, for a figure, its code, data and redraw command")
     s.add_argument("--json", action="store_true")
     s.add_argument("--no-provider", action="store_true", help="do not ask the figure's provider for its code and settings")
-    s.add_argument("--hook", action="store_true", help="one line for Claude Code's prompt hook, or nothing; always exit 0")
+    s.add_argument("--hook", action="store_true", help="one line for Claude Code / Codex prompt hooks, or nothing; always exit 0")
+    s.add_argument("--antigravity", action="store_true",
+                   help="Antigravity PreInvocation JSON output (injectSteps / {}); skips mid-turn invocationNum != 0")
     a = p.parse_args(argv)
     a.fn(a)
 

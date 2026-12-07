@@ -648,7 +648,7 @@ provider_error?}` (`provider` only when the figure has a provider, its cache's o
 `show` says what `sel` says for a figure whose cache `draw.py` is still the skeleton (a picture imported from a .pptx
 that nothing links to code): `redraw    not possible yet: <why>`, with no `entry` line and no redraw command.
 
-`sel [DIR] [--json] [--no-provider] [--hook]` (`selection.py`) says what the user has selected in the editor: the
+`sel [DIR] [--json] [--no-provider] [--hook] [--antigravity]` (`selection.py`) says what the user has selected in the editor: the
 selection record of §3, read from a running editor of the deck (`GET /api/state`) or else from `.livedeck/state.json`,
 and checked against the deck as it is now. It prints the slide (visible page and id), the step, the element with its op
 address and, for a figure, its cache folder, the `draw.py` line, the data folder, the settings and the command that
@@ -677,19 +677,24 @@ candidates: [{page, slide, figure, src}], candidates_from: "slide" | "deck", fig
 redraw_missing}}`: `elements` lists every selected element (one, the same as `element`, or several, when `element`
 is null and `figure` is left out).
 
-`sel --hook` is the form for the Claude Code and Codex prompt hooks: one line (`livedeck selection: p6 slide / element (figure,
+`sel --hook` is the form for the Claude Code, Codex and Antigravity prompt hooks: one line (`livedeck selection: p6 slide / element (figure,
 src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`; several:
 `livedeck selection: p6 slide / 3 elements: auc (figure, src), note (text), arrow (arrow), selected ...`) when an editor of the deck
-is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. `new`,
+is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. With
+`--antigravity`, it reads Antigravity's `PreInvocation` JSON payload on stdin, skips mid-turn model calls where
+`invocationNum != 0`, and prints `{"injectSteps": [{"systemMessage": {"systemMessage": "<line>"}}]}` (or `{}` when
+nothing is injected or on any error). `new`,
 `new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/livedeck-selection.sh` runs
-`livedeck sel DECK --hook` with the python and source folder of the livedeck that wrote it (else the standard clone
+`livedeck sel DECK --hook` (or `--hook --antigravity` when invoked with `--antigravity`) with the python and source folder of the livedeck that wrote it (else the standard clone
 `~/code/presentation`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
 "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/livedeck-selection.sh", "timeout": 10}]}]`. Codex's `.codex/hooks.json` registers the same script for
 `UserPromptSubmit`, relative to the session's working directory. Start Codex in the deck folder and approve the hook
-in a trusted project. Both agents receive the hook's plain stdout with the prompt. Each settings file is merged independently: all
+in a trusted project. Antigravity's `.agents/hooks.json` registers it under `livedeck-selection.PreInvocation` with
+`--antigravity` (relative to `.agents/`, where Antigravity runs `hooks.json` commands). Claude Code and Codex receive
+plain stdout; Antigravity receives `injectSteps` JSON. Each settings file is merged independently: all
 its other keys and hooks stay, the entry is there once (an older one is updated in place), the file it replaces is
-kept under `.livedeck/guide-<time>/`, and a file that is not a JSON object or whose `hooks.UserPromptSubmit` is not
-a list is left alone and reported.
+kept under `.livedeck/guide-<time>/`, and a file that is not a JSON object or whose hook list has an unexpected shape is
+left alone and reported.
 
 ## 8. Figures: `protect`, the figure provider and `fig` (`figs.py`)
 
