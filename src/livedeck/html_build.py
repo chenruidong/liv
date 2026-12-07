@@ -266,14 +266,19 @@ class Builder:
         e["box"] = _flow(item["box"])
         if item.get("crop"):
             e["crop"] = P._flow(item["crop"])
+        self.picture_look(e, item)
+        self.counts["images" if item["kind"] != "svg" else "art"] += 1
+        return e
+
+    def picture_look(self, e, item):
         look = self.look(item)
         for k in ("radius", "shadow"):
             if k in look:
                 e[k] = look[k]
         if item.get("rotate"):
             e["rotate"] = _round(item["rotate"])
-        self.counts["images" if item["kind"] != "svg" else "art"] += 1
-        return e
+        if item.get("alpha") is not None and not item.get("raster"):
+            e["opacity"] = item["alpha"]
 
 
 def _overlap(a, c) -> bool:
@@ -423,6 +428,8 @@ def _slide(b: Builder, s, entries: list, sid: str, title: dict | None, ids: P._I
             extra = b.text_extra(it, slide, ink)
             b.counts["texts"] += 1
         elif kind == "rect":
+            if not any((it.get("look") or {}).get(k) for k in ("fill", "stroke", "shadow")):
+                continue
             extra = b.rect_extra(it, slide)
             b.counts["shapes"] += 1
         elif kind == "path":
@@ -446,13 +453,9 @@ def _slide(b: Builder, s, entries: list, sid: str, title: dict | None, ids: P._I
                 _steps(fig, e)
                 figures.append(fig)
                 boxes[fid] = _flow(it["box"])
-                look = it.get("look") or {}
-                if look.get("radius") or look.get("shadow"):
-                    b.dropped["rounded corners or a shadow on a picture drawn as a figure"] += 1
+                b.picture_look(fig, it)
         elif kind == "svg":
             extra = b.image_extra(it, slide)
-        if it.get("alpha") and kind in ("image", "svg", "raster"):
-            b.dropped["translucent pictures drawn opaque"] += 1
         built.append((extra, e, fid))
     fig_boxes = [(pos, e["item"]["box"]) for pos, (x, e, fid) in enumerate(built) if fid]
     for pos, (extra, e, fid) in enumerate(built):

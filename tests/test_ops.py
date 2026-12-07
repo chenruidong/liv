@@ -269,3 +269,44 @@ def test_set_points_moves_an_arrow(deck: Deck):
     assert el["start"] == [110.0, 120.0] and el["end"] == [310.0, 220.0]
     with pytest.raises(ops.OpError):
         ops.apply(deck, {"op": "set_points", "at": "fig/arrow", "from": [0, 0], "expect": [[100, 100], [300, 200]]})
+
+
+def test_set_deco_updates_and_clears_extra_and_figure_appearance(deck: Deck):
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"id": "card", "type": "rect", "box": [100, 100, 200, 120]}})
+    ops.apply(deck, {"op": "set_deco", "at": "fig/card", "deco": {
+        "fill": "#12604d", "stroke": "#102030", "width": 2, "dash": "dashed",
+        "radius": 12, "shadow": [0, 4, 10, "rgba(0,0,0,.25)"], "opacity": 0.75,
+        "rotate": 15, "group": "g1", "locked": True,
+    }, "expect": {"fill": None}})
+    el = {e["id"]: e for e in reload(deck).resolved()["slides"][0]["elements"]}["card"]
+    assert el["fill"] == "#12604d" and el["stroke"] == "#102030" and el["dash"] == "dashed"
+    assert el["radius"] == 12 and el["opacity"] == 0.75 and el["rotate"] == 15
+    assert el["group"] == "g1" and el["locked"] is True
+    # Stale expect refuses cleanly
+    with pytest.raises(ops.OpError, match="appearance changed"):
+        ops.apply(deck, {"op": "set_deco", "at": "fig/card", "deco": {"fill": "#000000"}, "expect": {"fill": None}})
+    # Clearing with None removes keys; figure appearance works too
+    ops.apply(deck, {"op": "set_deco", "at": "fig/card", "deco": {"fill": None, "locked": None, "group": None}})
+    el2 = {e["id"]: e for e in reload(deck).resolved()["slides"][0]["elements"]}["card"]
+    assert "fill" not in el2 and not el2.get("locked") and "group" not in el2
+    ops.apply(deck, {"op": "set_deco", "at": "fig/figure", "deco": {"radius": 10, "opacity": 0.85, "crop": [0.1, 0.0, 0.9, 1.0]}})
+    fig_el = {e["id"]: e for e in reload(deck).resolved()["slides"][0]["elements"]}["figure"]
+    assert fig_el["radius"] == 10 and fig_el["opacity"] == 0.85 and fig_el["crop"] == [0.1, 0.0, 0.9, 1.0]
+
+
+def test_set_background_and_reorder_element(deck: Deck):
+    ops.apply(deck, {"op": "set_background", "slide": "fig", "background": "#0e1726", "expect": None})
+    assert reload(deck).resolved()["slides"][0]["background"] == {"color": "#0e1726"}
+    with pytest.raises(ops.OpError, match="background changed"):
+        ops.apply(deck, {"op": "set_background", "slide": "fig", "background": "#ffffff", "expect": None})
+    ops.apply(deck, {"op": "set_background", "slide": "fig", "background": None, "expect": "#0e1726"})
+    assert reload(deck).resolved()["slides"][0]["background"] is None
+
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"id": "first", "type": "rect", "box": [10, 10, 80, 40], "fill": "#111"}})
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"id": "second", "type": "rect", "box": [20, 20, 80, 40], "fill": "#222"}})
+    ops.apply(deck, {"op": "reorder_element", "at": "fig/first", "to": "front"})
+    extras = [e["id"] for e in reload(deck).doc["slides"][0]["extras"]]
+    assert extras.index("first") > extras.index("second")
+    ops.apply(deck, {"op": "reorder_element", "at": "fig/first", "to": "back"})
+    extras2 = [e["id"] for e in reload(deck).doc["slides"][0]["extras"]]
+    assert extras2.index("first") < extras2.index("second")

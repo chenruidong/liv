@@ -462,3 +462,26 @@ def test_the_command_prints_what_was_kept_and_what_was_not(tmp_path: Path, capsy
     assert "the page reached for no address, every request refused" in out and "0 finding(s), 0 error(s)" in out
     assert "slide      second-page: advancing changed text in place" in out
     assert (tmp_path / "deck" / "CLAUDE.md").exists()
+
+
+@needs_browser
+def test_single_side_border_emits_no_empty_ghost_rect_and_figures_keep_look(tmp_path: Path):
+    """A container with only a single-side border emits the border bar without an invisible empty rect, and a figure
+    preserves its rounded corners, drop shadow, and opacity."""
+    page = tmp_path / "talk.html"
+    page.write_text(
+        f"<!doctype html><title>x</title><body style='margin:0;background:#222'>"
+        f"<div id='frame' style='position:relative;width:1280px;height:720px;background:#fff'>"
+        f"<div style='position:absolute;left:60px;top:60px;width:400px;height:140px;border-top:4px solid #12604d'>"
+        f"<h1 style='margin:16px 0 0;font-size:36px'>Card</h1></div>"
+        f"<img src='data:image/png;base64,{picture()}' style='position:absolute;left:60px;top:240px;width:400px;height:260px;"
+        f"border-radius:16px;box-shadow:0 8px 20px rgba(0,0,0,0.25);opacity:0.8'>"
+        f"</div></body>",
+        encoding="utf-8",
+    )
+    importer.import_file(page, tmp_path / "deck")
+    (slide,) = slides_of(tmp_path / "deck").values()
+    ghosts = [e for e in slide.get("extras") or [] if e.get("type") == "rect" and not e.get("fill") and not e.get("stroke") and not e.get("shadow")]
+    assert ghosts == []
+    (fig,) = slide["figures"]
+    assert fig.get("radius") and fig.get("shadow") and fig.get("opacity") == pytest.approx(0.8, abs=0.02)

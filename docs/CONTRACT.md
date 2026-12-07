@@ -37,16 +37,17 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
   a line/arrow (use `start`/`end`) and for a body line (flows inside its `parent` group).
 - **Extras carry a look** (optional keys of an extra, copied to its element; `fill` and `stroke` may name a theme colour,
   `fill` may be a CSS gradient): `fill`, `stroke` + `width` (pt) + `dash` (`dashed | dotted`), `radius` (pt, or four:
-  top-left, top-right, bottom-right, bottom-left), `rotate` (degrees, about the box's centre), `shadow` `[dx, dy, blur,
-  colour]` (pt), `z` (`-1`: drawn under the figures, which otherwise come before every extra). A `text` extra with a
+  top-left, top-right, bottom-right, bottom-left), `rotate` (degrees, about the box's centre), `opacity` (0..1),
+  `shadow` `[dx, dy, blur, colour]` (pt), `z` (layering order; `-1` under figures, positive integers set explicit stacking),
+  `group` (string group id), `locked` (boolean). Figures also support `radius`, `shadow`, `opacity`, `rotate`, `z`, `group`, `locked`. A `text` extra with a
   `fill`, `stroke` or `d` is a shape with text: **one element** (selected, moved and resized as one), its text
   `inset` `[l, t, r, b]` pt inside the box (measured from the box's edge, the outline included). A `rect` is such a
   shape without text; a `path` has `d` (SVG path data) in a `view` `[w, h]` that the box scales (`preserveAspectRatio`
-  none), `line`/`arrow` take `dash` and `shadow` too. A `text` extra may carry `lines`, one mapping per line of its text
+  none), `line`/`arrow` take `dash`, `opacity` and `shadow` too. A `text` extra may carry `lines`, one mapping per line of its text
   (`bullet`, `margin`, `indent` (negative: hanging), `before`, `after` (pt), and `size`, `weight`, `italic`, `color`,
   `family`, `leading`, `align` where the line differs from the text's `style`); a line that is missing has none of them.
   The text stays one string with `\n` between lines: what an editor reads back is the deck's own text. A text `style`
-  may also carry `valign` (`middle | bottom`), `nowrap` and `tracking`.
+  may also carry `valign` (`middle | bottom`), `nowrap`, `tracking`, `underline`, and `strike`.
 - A slide's `background` (resolved: `{color, image, fit}` or null) is a colour or CSS gradient, or `{color?, image,
   fit: cover|contain}` with an image file of the deck; render.js paints it on the slide, under everything.
 - `theme.boxes` pins `title` and `number` to a box in pt (an imported deck's own title band and page number; the
@@ -95,7 +96,10 @@ last first: what cannot be removed from that slide stays.
 | set_text | at, text, expect? | the text at the element's `path` (title, subtitle, byline, cite, takeaway.text or scalar, label, body line, aside, extra text, agenda item text); a newline is a line break and stays (a body line with one is still one bullet); on a text with `lines` each entry stays with its line: a line added (Enter) or split off takes a copy of the entry of the line it came from (between two kept lines, the one above), joined lines keep the first one's, the same count changes nothing |
 | set_box | at, box, expect? | `boxes.<el>` (template elements) or the extra's `box` |
 | reset_box | at | removes `boxes.<el>` |
-| set_style | at, style | merges into `styles.<el>` (template elements) or the extra's `style`; `null` values delete keys |
+| set_style | at, style | merges into `styles.<el>` (template elements) or the extra's `style`; `null` values delete keys (`size`, `weight`, `italic`, `underline`, `strike`, `color`, `align`, `valign`, `family`, `font`, `leading`, `tracking`) |
+| set_deco | at, deco, expect? | sets or clears (`null`) appearance/object properties on an extra (`fill`, `stroke`, `width`, `dash`, `radius`, `shadow`, `rotate`, `opacity`, `inset`, `crop`, `type` line↔arrow, `z`, `group`, `locked`) or figure (`radius`, `shadow`, `opacity`, `rotate`, `crop`, `z`, `group`, `locked`) |
+| set_background | slide, background, expect? | sets or clears (`null`) the slide's `background` (colour/gradient string or `{color?, image?, fit?}`) |
+| reorder_element | at, to | moves a figure or extra in stacking order (`front`, `forward`, `backward`, `back`, or 0-based index) and updates `z` and `extras` order |
 | set_step | at, step, until? | `step`/`until` on a figure, extra, body line, aside or takeaway (scalars become mappings) |
 | set_notes | slide, text, expect? | `notes` |
 | set_takeaway | slide, text, kind?, step?, expect? | creates or rewrites `takeaway` |

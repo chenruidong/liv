@@ -395,8 +395,10 @@
       if (isStage) {
         // the stage's own paint is the page's background (read separately); its pseudo-elements and children are walked
       } else if (deco && !shapeRun) {
-        const item = push({ kind: 'rect', box: boxOf(rect), look, own: true }, path, '#box', -1);
-        if (own.rot && Math.abs(own.rot) > 0.5) { item.rotate = round(own.rot, 2); item.box = rotatedBox(el, rect, c); }
+        if (look.fill || look.stroke || look.shadow) {
+          const item = push({ kind: 'rect', box: boxOf(rect), look, own: true }, path, '#box', -1);
+          if (Math.abs(own.rot) > 0.5) { item.rotate = round(own.rot, 2); item.box = rotatedBox(el, rect, c); }
+        }
         borders.forEach((b, i) => push({ kind: 'rect', box: b.box, look: { fill: b.fill }, side: b.side }, path, '#side-' + b.side, -1));
         // a tri-colour border triangle (a CSS arrow head) has no fill: a path
         triangle(el, cs, rect, c, path, '');
@@ -479,7 +481,7 @@
       if (triangle({}, ps, pr, cc, path, which)) return;
       const { look, borders } = decoration(null, ps, pr, cc, null);
       if (decorated(look, borders) && inStage(pr)) {
-        push({ kind: 'rect', box: boxOf(pr), look, own: true }, path, '#box' + which, which === '::before' ? -1 : 9999);
+        if (look.fill || look.stroke || look.shadow) push({ kind: 'rect', box: boxOf(pr), look, own: true }, path, '#box' + which, which === '::before' ? -1 : 9999);
         borders.forEach((b) => push({ kind: 'rect', box: b.box, look: { fill: b.fill }, side: b.side }, path, '#side-' + b.side + which, which === '::before' ? -1 : 9999));
       }
     }
@@ -512,6 +514,7 @@
       }
       const dec = decoration(el, cs, rect, c, el);
       const item = { kind: 'image', box: boxOf({ left: drawn.left, top: drawn.top, width: drawn.width, height: drawn.height }), natural: [nw, nh], alt: el.alt || '', look: {} };
+      if (Math.abs(c.rot) > 0.5 && /^data:/.test(src)) { item.rotate = round(c.rot, 2); item.box = rotatedBox(el, rect, c); }
       if (crop) item.crop = crop;
       if (dec.look.radius) item.look.radius = dec.look.radius;
       if (dec.look.shadow) item.look.shadow = dec.look.shadow;

@@ -33,7 +33,7 @@
 </header>
 <div id="layout">
   <nav id="film" aria-label="Slides">
-    <div class="film-head"><b>Slides</b><button id="add-slide" class="btn small" title="Add a slide after this one (⌥N; weekly decks: a point of this section)">+ slide</button></div>
+    <div class="film-head"><b>Slides</b><button data-act="grid" class="btn small">Grid</button><button id="add-slide" class="btn small" title="Add a slide after this one (⌥N; weekly decks: a point of this section)">+ slide</button></div>
     <div id="thumbs"></div>
   </nav>
   <main id="main">
@@ -47,11 +47,13 @@
       <button class="btn small" data-act="insert-text" title="Add a text box">+ text</button>
       <button class="btn small" data-act="insert-takeaway" title="Add the takeaway bar (figure and free slides)">+ takeaway</button>
       <button class="btn small" data-act="insert-bullet" title="Add a bullet at the current step" hidden>+ bullet</button>
+      <button class="btn small" data-act="insert-rect" title="Add a rectangle shape">+ shape</button>
+      <button class="btn small" data-act="insert-line" title="Add a line">+ line</button>
       <button class="btn small" data-act="insert-arrow" title="Add an arrow">+ arrow</button>
       <button class="btn small" data-act="insert-figure" title="Add a figure from the deck folder, or drop an image on the slide">+ figure</button>
-      <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D)">Duplicate</button>
+      <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D with nothing selected)">Dup</button>
       <button class="btn small" data-act="hide" title="Hide / show in present and export">Hide</button>
-      <button class="btn small danger" data-act="delete-slide" title="Delete this slide">Delete</button>
+      <button class="btn small danger" data-act="delete-slide" title="Delete this slide">Del</button>
     </div>
     <div id="stage-wrap">
       <div id="stage-box">
@@ -65,6 +67,7 @@
       <button class="btn small" data-act="next-step" title="Next step (.)">▶</button>
       <span id="step-label" class="muted"></span>
       <span class="grow"></span>
+      <button class="btn small" data-act="zoom-out" title="Zoom out">−</button><button class="btn small" data-act="zoom-in" title="Zoom in">+</button><button class="btn small" data-act="zoom-fit">Fit</button><button class="btn small" data-act="zoom-100">100%</button>
       <span id="zoom" class="muted"></span>
     </div>
   </main>
@@ -76,6 +79,7 @@
     <section class="panel" id="panel-figure" hidden>
       <div id="figpanel"></div>
     </section>
+    <details class="panel" id="object-panel"><summary data-act="layers">Layers</summary><div id="layers-list"></div></details>
     <section class="panel grow" id="panel-notes">
       <h3>Speaker notes <span class="muted">never projected</span></h3>
       <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
@@ -83,6 +87,15 @@
     </section>
   </aside>
 </div>
+<div id="ctx-menu" role="menu" hidden></div>
+<dialog id="find-dialog" aria-label="Find and replace">
+  <button class="dialog-close" data-close aria-label="Close">×</button>
+  <label>Find <input id="find-input" type="search"></label>
+  <label>Replace with <input id="replace-input"></label>
+  <div class="dialog-actions"><output id="find-count"></output><button id="find-prev">Previous</button><button id="find-next">Next</button><button id="replace-one">Replace</button><button id="replace-all">Replace all</button></div>
+</dialog>
+<dialog id="slide-grid" aria-label="Slide grid"><button class="dialog-close" data-close aria-label="Close">×</button><div class="grid-content"></div></dialog>
+<dialog id="palette" aria-label="Commands"><button class="dialog-close" data-close aria-label="Close">×</button><input id="palette-input" placeholder="Find a command" aria-label="Find a command"><div id="palette-list"></div></dialog>
 <div id="toasts"></div>
 <div id="lint-pop" role="dialog" aria-label="Lint findings" hidden></div>
 <div id="back-row" hidden><div class="stage" id="back-stage"></div><div class="cap">Back-row preview (Z to close)</div></div>
@@ -100,8 +113,14 @@
     <tr><td>⌥1–6 · ⌥N</td><td>template: title figure agenda text appendix free (weekly decks: last week, this week, overview, point, summary, free) · add a slide (weekly: a point)</td></tr>
     <tr><td>⇧S · ⌥-click</td><td>split body lines into steps · focus an agenda item</td></tr>
     <tr><td>⌘Z (⌃Z) ⇧⌘Z</td><td>undo redo</td></tr>
-    <tr><td>⌘S ⌘E ⌘D</td><td>save (git) · export PDF · duplicate slide</td></tr>
-    <tr><td>P · Tab · Z</td><td>projector window · talk view · back-row preview</td></tr>
+    <tr><td>⌘S ⌘E ⌘D</td><td>save (git) · export PDF · duplicate selected element(s), or duplicate slide when nothing is selected</td></tr>
+    <tr><td>⌘C ⌘X ⌘V · ⌘A</td><td>copy / cut / paste element(s) across slides · select all unlocked elements on the slide</td></tr>
+    <tr><td>⌘B ⌘I ⌘U · ⌥⌘C ⌥⌘V</td><td>bold / italic / underline · copy style / paste style</td></tr>
+    <tr><td>⌘G ⇧⌘G · ⌘L</td><td>group / ungroup elements · lock / unlock selected element(s)</td></tr>
+    <tr><td>⌘] ⌘[ · ⇧⌘] ⇧⌘[</td><td>bring forward / send backward · bring to front / send to back</td></tr>
+    <tr><td>⌘F · ⌘K · ⌘= ⌘− ⌘0</td><td>find &amp; replace across deck · command palette · zoom in / out / fit (⌘+wheel zooms; Space+drag pans)</td></tr>
+    <tr><td>⌥-drag · ⇧-drag · right-click</td><td>duplicate on drag · constrain drag to axis (⇧-rotate snaps 15°, ⇧-line snaps 45°) · context menu on elements &amp; slides</td></tr>
+    <tr><td>P · Tab · Z</td><td>projector window (G goto, O overview, N presenter notes+timer, P laser, B black, W white) · talk view · back-row preview</td></tr>
     <tr><td>Tab ⇧Tab</td><td>weekly decks, a bullet selected or being edited: one level in / out (on This week: a point ↔ a section)</td></tr>
     <tr><td>⌥↑ ⌥↓ · drag</td><td>a This week or Overview line up / down, or dragged to the bar: its slides move with it (a point slide dragged in the filmstrip takes its point)</td></tr>
     <tr><td>B</td><td>selected figure: its drawing before the last redraw / after</td></tr>

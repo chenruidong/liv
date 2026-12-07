@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from typing import Any
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from .model import Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
+from .model import FIGURE_LOOK, OBJECT_KEYS, SHAPE_KEYS, Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
 
 TEXT_KEYS = ("title", "subtitle", "byline", "cite")
 DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
@@ -619,6 +620,110 @@ def op_set_style(deck, op):
     return f"{_page(deck, t.sid)}: {t.eid} style {_plain(op.get('style'))}"
 
 
+def _number(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def _deco_values(item, values, figure=False):
+    allowed = set(FIGURE_LOOK if figure else SHAPE_KEYS + OBJECT_KEYS + ("type", "width"))
+    if figure or item.get("type") == "image":
+        allowed.add("crop")
+    if not isinstance(values, dict) or values.keys() - allowed:
+        raise OpError("unknown appearance property")
+    for key, v in values.items():
+        if key == "type" and (item.get("type") not in ("line", "arrow") or v not in ("line", "arrow")):
+            raise OpError("only a line or arrow can change its type")
+        if v is None:
+            continue
+        if key in ("opacity", "rotate", "width", "z") and not _number(v):
+            raise OpError(f"{key} must be a finite number")
+        if key == "opacity" and not 0 <= v <= 1:
+            raise OpError("opacity must be between 0 and 1")
+        if key == "width" and v < 0:
+            raise OpError("width must be nonnegative")
+        if key in ("crop", "inset", "view") and not (
+                isinstance(v, list) and len(v) == (2 if key == "view" else 4) and all(_number(x) for x in v)):
+            raise OpError(f"invalid {key}")
+        if key == "crop" and not (0 <= v[0] < v[2] <= 1 and 0 <= v[1] < v[3] <= 1):
+            raise OpError("crop must enclose a nonempty rectangle in the unit square")
+        if key == "radius" and not (_number(v) and v >= 0 or isinstance(v, list) and len(v) == 4
+                                    and all(_number(x) and x >= 0 for x in v)):
+            raise OpError("radius must be a nonnegative length or four lengths")
+        if key == "shadow" and not (isinstance(v, list) and len(v) == 4 and all(_number(x) for x in v[:3])
+                                    and v[2] >= 0 and isinstance(v[3], str)):
+            raise OpError("shadow must be [dx, dy, blur, colour]")
+        if key == "locked" and not isinstance(v, bool):
+            raise OpError("locked must be boolean")
+        if key in ("fill", "stroke", "group", "d") and not isinstance(v, str):
+            raise OpError(f"{key} must be text")
+        if key == "dash" and v not in ("solid", "dashed", "dotted"):
+            raise OpError("unknown dash pattern")
+    for key, v in values.items():
+        if v is None or (key == "dash" and v == "solid"):
+            item.pop(key, None)
+        else:
+            item[key] = _node(v)
+
+
+def op_set_deco(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    extra = t.extra()
+    hit = extra or t.figure()
+    if not hit:
+        raise OpError("appearance needs an extra or figure")
+    item = _ensure_map(*hit)
+    expected = op.get("expect", {})
+    if any(item.get(k) != v for k, v in expected.items()):
+        raise OpError(f"{t.sid}/{t.eid} appearance changed since you saw it")
+    _deco_values(item, op.get("deco"), figure=not extra)
+    return f"{_page(deck, t.sid)}: {t.eid} appearance changed"
+
+
+def op_set_background(deck, op):
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    value = op.get("background")
+    if "expect" in op and slide.get("background") != op["expect"]:
+        raise OpError("background changed since you saw it")
+    if value is None:
+        slide.pop("background", None)
+    elif isinstance(value, str) or (isinstance(value, dict) and value.keys() <= {"color", "image", "fit"}
+            and all(isinstance(v, str) for v in value.values()) and value.get("fit", "cover") in ("cover", "contain")):
+        slide["background"] = _node(value)
+    else:
+        raise OpError("background needs a colour, gradient or image mapping")
+    return f"{_page(deck, sid)}: background changed"
+
+
+def op_reorder_element(deck, op):
+    t = Target(deck, str(op.get("at", "")))
+    layers = []
+    for field, collection in (("figure", _figures_list(t.slide, False)), ("extra", t.slide.get("extras"))):
+        for k in range(len(collection or [])):
+            item = _ensure_map(collection, k)
+            fallback = "figure" if field == "figure" and len(collection) == 1 else f"{field}{k + 1}"
+            layers.append((str(item.get("id", fallback)), field, item))
+    layers.sort(key=lambda layer: layer[2].get("z", 0))
+    index = next((i for i, layer in enumerate(layers) if layer[0] == t.eid), None)
+    if index is None:
+        raise OpError("only figures and extras can change stacking order")
+    to = op.get("to")
+    if isinstance(to, str):
+        to = {"front": len(layers)-1, "back": 0, "forward": index+1, "backward": index-1}.get(to)
+    if type(to) is not int:
+        raise OpError("unknown layer destination")
+    layers.insert(max(0, min(to, len(layers)-1)), layers.pop(index))
+    extras = []
+    for rank, (eid, field, item) in enumerate(layers, 1):
+        item.setdefault("id", eid)
+        item["z"] = rank
+        if field == "extra":
+            extras.append(item)
+    if extras:
+        t.slide["extras"][:] = extras
+    return f"{_page(deck, t.sid)}: {t.eid} layer changed"
+
+
 def op_set_step(deck, op):
     t = Target(deck, str(op.get("at", "")))
     holder = t.step_holder()
@@ -745,10 +850,12 @@ def op_add_figure(deck, op):
         ids = {"figure"}
     fid = unique_id(ids, str(op.get("id") or "figure"))
     fig = _cm({"id": fid, "src": str(op.get("src", ""))})
-    for key in ("label", "source", "step"):
+    for key in ("label", "source", "step", "until", "recipe", "sha", "crop") + FIGURE_LOOK:
         if op.get(key) is not None:
-            fig[key] = op[key]
+            fig[key] = _node(op[key])
     figs.append(fig)
+    if op.get("box"):
+        Target(deck, f"{sid}/{fid}").set_box(op["box"])
     if slide.get("template") not in ("figure", "free") + WEEKLY_TEMPLATES:
         _set_ordered(slide, "template", "figure")
     return f"{_page(deck, sid)}: figure {fid} added ({fig['src']})"
@@ -759,7 +866,7 @@ def op_add_element(deck, op):
     slide = slide_node(deck, sid)
     element = op.get("element") or {}
     et = element.get("type", "text")
-    if et not in ("text", "image", "rect", "line", "arrow"):
+    if et not in ("text", "image", "rect", "path", "line", "arrow"):
         raise OpError(f"unknown element type {et!r}")
     extras = slide.get("extras")
     if not isinstance(extras, list):
@@ -779,7 +886,7 @@ def op_add_element(deck, op):
         item["to"] = _flow(CommentedSeq([float(v) for v in element.get("to", [300, 200])]))
     else:
         item["box"] = _box(element.get("box") or [360, 240, 240, 60])
-    for key in ("style", "step", "until", "fill", "stroke", "width"):
+    for key in ("role", "style", "step", "until", "width", "crop", "lines") + SHAPE_KEYS + OBJECT_KEYS:
         if element.get(key) is not None:
             item[key] = _node(element[key])
     extras.append(item)
@@ -1726,6 +1833,7 @@ def op_set_level(deck, op):
 
 
 OPS = {
+    "set_deco": op_set_deco, "reorder_element": op_reorder_element, "set_background": op_set_background,
     "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
     "set_figure": op_set_figure, "set_recipe": op_set_recipe, "add_figure": op_add_figure, "add_element": op_add_element,

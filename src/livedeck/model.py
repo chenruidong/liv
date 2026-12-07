@@ -437,7 +437,8 @@ class Deck:
                 continue
             eid = str(extra.get("id") or f"extra{k + 1}")
             et = extra.get("type", "text")
-            common = dict(step=int(extra.get("step") or 1), until=extra.get("until"), path=["extras", k], extra=True)
+            common = dict(step=int(extra.get("step") or 1), until=extra.get("until"), path=["extras", k], extra=True, original=extra)
+            common.update({k: extra[k] for k in OBJECT_KEYS if k in extra})
             look = _shape_fields(colors, extra)
             if et == "text":
                 # `style: annotation` (or `role: annotation`): a callout beside a figure, with its own floor (lint)
@@ -450,7 +451,7 @@ class Deck:
             elif et == "image":
                 src = str(extra.get("src", ""))
                 add(eid, "extra_image", kind="image", box=_boxf(extra.get("box")), src=src, natural=_image_size(self.dir / src),
-                    crop=extra.get("crop"), **{k: v for k, v in look.items() if k in ("rotate", "shadow", "radius")}, **common)
+                    crop=extra.get("crop"), **{k: v for k, v in look.items() if k in ("rotate", "shadow", "radius", "opacity")}, **common)
             elif et == "rect":
                 look.pop("width", None)
                 add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), width=extra.get("width", 2), own_style=extra.get("style"),
@@ -461,10 +462,8 @@ class Deck:
             else:
                 add(eid, et, kind=et, box=None, start=[float(v) for v in extra["from"]], end=[float(v) for v in extra["to"]],
                     stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3),
-                    **{k: v for k, v in look.items() if k in ("dash", "shadow")}, **common)
-        if any(isinstance(x, dict) and x.get("z") for x in s.get("extras") or []):
-            zs = {str(x.get("id")): int(x.get("z") or 0) for x in s.get("extras") or [] if isinstance(x, dict)}
-            elements.sort(key=lambda e: zs.get(e["id"], 0) if e.get("extra") else 0)      # stable: z -1 under the figures
+                    **{k: v for k, v in look.items() if k in ("dash", "shadow", "opacity")}, **common)
+        elements.sort(key=lambda el: el.get("z", 0))  # stable among equal layers
         if th.get("page_numbers") and number is not None and template != "title":
             add("number", "number", text=str(number), box=layout.number_box(th), path=None, computed=True)
         for el in elements:
@@ -474,6 +473,7 @@ class Deck:
         return {
             "id": str(s.get("id") or f"slide{index + 1}"), "index": index, "number": number, "template": template,
             "hidden": bool(s.get("hidden")), "section": s.get("section"), "point": s.get("point"), "focus": s.get("focus"),
+            "original_background": s.get("background"),
             "background": _background(self.dir, colors, s.get("background")),
             "title": title_el["text"] if title_el is not None and template in WEEKLY_TEMPLATES else title,
             "notes": _text(s.get("notes")), "steps": max(steps_seen),
@@ -541,7 +541,8 @@ class Deck:
             add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src),
                 version=_image_version(self.dir / src), crop=fig.get("crop"), step=int(fig.get("step") or 1),
                 until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"), sha=fig.get("sha"),
-                path=["figures", k], cache=card_info(self.dir, src))
+                path=["figures", k], original=fig, cache=card_info(self.dir, src),
+                **{key: fig[key] for key in FIGURE_LOOK if key in fig})
             if lbox is not None:
                 add(f"label.{fid}", "label", text=_text(fig.get("label")), box=lbox, step=int(fig.get("step") or 1),
                     until=fig.get("until"), path=["figures", k, "label"])
@@ -640,7 +641,9 @@ def _weekly_box(theme: dict, eid: str, two_column: bool) -> list:
     return layout.weekly_title_box(theme, two_column) if eid == "title" else layout.weekly_subtitle_box(theme, two_column)
 
 
-SHAPE_KEYS = ("fill", "stroke", "radius", "dash", "d", "view", "inset", "rotate", "shadow")
+OBJECT_KEYS = ("locked", "group", "z")
+FIGURE_LOOK = ("radius", "shadow", "opacity", "rotate") + OBJECT_KEYS
+SHAPE_KEYS = ("opacity", "fill", "stroke", "radius", "dash", "d", "view", "inset", "rotate", "shadow")
 """What an extra may carry besides its kind: a fill (a colour, or a CSS gradient), an outline (``stroke``, ``width``,
 ``dash``), corners (``radius``: pt, or four of them), a path (``d`` in a ``view`` of [w, h]), the text's ``inset``
 [l, t, r, b] inside the box, a ``rotate`` in degrees and a ``shadow`` [dx, dy, blur, colour]."""

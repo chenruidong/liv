@@ -187,7 +187,8 @@ livedeck shot . 8 -o out.png [--step 2]   # page 8 (or a slide id) as a PNG
 livedeck save . -m "message"        # git commit of the deck files
 ```
 
-Ops (each with its fields: `livedeck guide --print ops`): set_text, set_box, reset_box, set_style, set_step, set_notes,
+Ops (each with its fields: `livedeck guide --print ops`): set_text, set_box, set_points, reset_box, set_style, set_deco,
+set_background, reorder_element, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
