@@ -1,11 +1,11 @@
 # Integration contract (v2)
 
-Everything that two modules share. Python modules live in `src/livedeck/`, the web page in `web/`.
+Everything that two modules share. Python modules live in `src/liv/`, the web page in `web/`.
 
 ## 1. Resolved deck JSON (`Deck.resolved()` in `model.py`; served at `GET /api/deck` as `deck`)
 
 ```json
-{"livedeck": 2, "kind": "talk", "meta": {"title": "...", "author": "...", "date": "..."}, "agenda": [{"id": "acc", "text": "..."}],
+{"liv": 2, "kind": "talk", "meta": {"title": "...", "author": "...", "date": "..."}, "agenda": [{"id": "acc", "text": "..."}],
  "sections": [{"id": "neural", "title": "...", "example": false, "points": [{"id": "decoding", "label": "...", "text": "...", "index": 0}]}],
  "theme": {... theme.DEFAULTS (+ theme.WEEKLY for kind weekly) merged with theme.yaml; "page": [960, 540] ...},
  "dir": "/abs/deck/dir", "sha1": "...",
@@ -55,7 +55,7 @@ Everything that two modules share. Python modules live in `src/livedeck/`, the w
   theme's bands and margin otherwise), `theme.font_faces` lists `{family, src, weight, style}` of typefaces the deck
   carries (`src` relative to the deck folder): the server writes them as `@font-face` into every page (§3); Inter and Space Grotesk
   need none (vendored in `web/fonts/`, declared in `stage.css`). `theme.floor` is the deck's smallest audience text size.
-- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72), computed from disk or in-memory `#livedeck-assets` bytes. `asset_id` (`"sha256:<64-hex>"`) is attached when an image, slide `background.image`, widget `poster` (`poster_asset_id`), or `theme.font_faces` entry resides in `#livedeck-assets`. `version` (figures)
+- `natural` is `[width_px, height_px, dpi_or_null]` of the image file (SVG: viewBox units, dpi 72), computed from disk or in-memory `#liv-assets` bytes. `asset_id` (`"sha256:<64-hex>"`) is attached when an image, slide `background.image`, widget `poster` (`poster_asset_id`), or `theme.font_faces` entry resides in `#liv-assets`. `version` (figures)
   changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
   redrawn figure is never shown from the browser's cache.
 - `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS:
@@ -152,7 +152,7 @@ weekly deck adds `{template: point}`; `add_figure` keeps a weekly template.
 
 Undo/redo (`POST /api/undo`, `/api/redo`) restore the previous file text; they refuse if the file changed since.
 
-Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) dispatches by `Deck.storage` (`"yaml"` or `"html"`): in folder mode it writes `deck.yaml`; in HTML mode it bundles via `htmldoc.save_html()`, verifies round-trip `#livedeck-doc` and `#livedeck-assets`, checks the on-disk SHA-256 against `disk_sha256`, and writes atomically. Both refuse with `DeckChanged` when the file changed since it was read; the check and the write hold the deck lock (`model.deck_lock`: threads, and an `flock` on `<deck>/.livedeck/lock` for folders or `<cache_dir>/locks/<sha256>.lock` for `.html` files so no `.livedeck/` folder is ever created beside standalone `.html` decks). `ops.commit(deck, ops)` reads the file again and applies the ops to it (up to 20 tries), so parallel writers keep each other's edits and only `expect` refuses. Temporary files are per writer.
+Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) dispatches by `Deck.storage` (`"yaml"` or `"html"`): in folder mode it writes `deck.yaml`; in HTML mode it bundles via `htmldoc.save_html()`, verifies round-trip `#liv-doc` and `#liv-assets`, checks the on-disk SHA-256 against `disk_sha256`, and writes atomically. Both refuse with `DeckChanged` when the file changed since it was read; the check and the write hold the deck lock (`model.deck_lock`: threads, and an `flock` on `<deck>/.liv/lock` for folders or `<cache_dir>/locks/<sha256>.lock` for `.html` files so no `.liv/` folder is ever created beside standalone `.html` decks). `ops.commit(deck, ops)` reads the file again and applies the ops to it (up to 20 tries), so parallel writers keep each other's edits and only `expect` refuses. Temporary files are per writer.
 
 ## 3. Server (`server.py`)
 
@@ -174,9 +174,9 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   `/api/recover {action: "apply"|"discard"}`, `/api/new {path, title?, discard?}`, `/api/open {path, discard?}`,
   `/api/dialog/open`, `/api/dialog/save`, `/api/export {final?, handout?, out?}`, `/api/export-html {out?, public?, no_remote?, strip_notes?, compact?, system_fonts?}`,
   `GET /api/exported-pdf`, `POST /api/trust`, `GET /api/remote-info`, `POST /api/fig-refresh`.
-- **The selection record** (`.livedeck/state.json`, `Session.set_state`): `{"slide": id, "step": n, "selection":
+- **The selection record** (`.liv/state.json`, `Session.set_state`): `{"slide": id, "step": n, "selection":
   element id | null, "selections": [element ids] | null, "tab": the editor page that made it, "at": ISO time, "n":
-  serial, "rev": n}`: what the user has selected in the editor, which is what "this" means in a request (`livedeck
+  serial, "rev": n}`: what the user has selected in the editor, which is what "this" means in a request (`liv
   sel`, §6; the editor's chip "Claude sees: p6 · auc" shows it in every open page, marked when it is another window's).
   Several elements selected at once (a drag across the stage, Shift-click) are `selections`, two or more ids in slide
   order, with `selection` null (the chip: "p6 · 3 elements"); one element is `selection` with `selections` null; a
@@ -194,14 +194,14 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   `kept: true` and changes nothing. A page that opens shows the record's slide, step and selection (when the element
   is still there). `GET /api/state` → `{state, open, pages, rev, dir}`: `open` is whether the page that made the
   record is open now, `pages` how many editor pages are.
-- `GET /files/<rel>` files under the deck folder (or sidecar folder) OR in-memory `#livedeck-assets` entries (resolving both `sha256:...` and `asset_index[rel]`, with `ETag` = `"<sha256>"`); `GET /web/<rel>` the web folder; fonts at `/web/fonts/` (`.woff2` + `.ttf`).
+- `GET /files/<rel>` files under the deck folder (or sidecar folder) OR in-memory `#liv-assets` entries (resolving both `sha256:...` and `asset_index[rel]`, with `ETag` = `"<sha256>"`); `GET /web/<rel>` the web folder; fonts at `/web/fonts/` (`.woff2` + `.ttf`).
   Every page (`/`, `/present`, `/print`, `/snapshot`, `/handout`) carries one `<style>` with an `@font-face` per entry of the
   deck's `theme.font_faces` (a typeface imported from a .pptx), pointing at `/files/<src>`.
 - `GET /favicon.ico` → 204 with no body: there is no icon, and a browser's request for it (headless Chrome in
   `lint --measure`, `export` and `shot` too) is not a 404 line on stderr. Another path under that name is 404.
 - `GET /api/health` → `{ok, rev, dir, file, storage, dirty, pid}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
-  in folder/sidecar mode (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target), or stores SHA-256 bytes in `#livedeck-assets` + `recovery_dir/assets/` in standalone HTML mode (never creating `figures/` beside `talk.html`).
+  in folder/sidecar mode (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target), or stores SHA-256 bytes in `#liv-assets` + `recovery_dir/assets/` in standalone HTML mode (never creating `figures/` beside `talk.html`).
 - Figures (§8): `GET /api/figure?slide=&figure=` → `{slide, page, figure, src, file, history, kept_in, provider}`
   (`provider` is the provider's `info`, `provider_error` instead when it fails); `POST /api/figure/set {slide, figure?,
   set: {...}}` redraws through `figs.redraw` without the control draw or the diff sheet and returns `{report}`;
@@ -214,7 +214,7 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
 - The server listens on 127.0.0.1. A request is local (`Host` a loopback name, no `Tailscale-User-Login` header) or
   comes through `tailscale serve` (`tailscale serve --bg --https=8781 http://127.0.0.1:8781`): `Host` this node's
   MagicDNS name and `Tailscale-User-Login` its owner, both read from `tailscale status --json` (`httpbase.Tailnet`).
-  Anything else gets 403. POSTs carry the header `X-Livedeck: 1`.
+  Anything else gets 403. POSTs carry the header `X-Liv: 1`.
 - What the server prints (stderr): `GET /path: 404` for each answer of 400 or more, and the traceback of an
   exception in a request (a route's error also answers 500). A browser that drops a connection (a `ConnectionError`:
   reset, broken pipe, aborted; before its request, while it is answered, or as an event stream starts) prints
@@ -228,11 +228,11 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   a running editor instead of a background one) asks `/api/health` on `editor_ports(deck)`: the ports the deck's
   `.claude/launch.json` names, 8781..8800, then 8765..8780 (the earlier defaults).
 - Access log: an editor `serve` bound on 8781 (`server.log_access`) appends one JSON line per request to
-  `~/Library/Logs/tailnet-access/livedeck/` (`accesslog.py`, a verbatim copy of apps-dashboard's): the route class
+  `~/Library/Logs/tailnet-access/liv/` (`accesslog.py`, a verbatim copy of apps-dashboard's): the route class
   from `server.ROUTES`, never the path, query or body, with the Tailscale login and device address; only when that
   folder exists (apps-dashboard makes it). An editor on another port and `Background` log nothing.
 
-## 4. Measured layout (`.livedeck/layout.json`, posted by the browser after each render and by `/snapshot`)
+## 4. Measured layout (`.liv/layout.json`, posted by the browser after each render and by `/snapshot`)
 
 ```json
 {"rev": n, "ua": "...", "scale": 1, "slides": {"switching": {"steps": 3, "elements": {
@@ -261,7 +261,7 @@ Both talks and weekly decks run `widget_bounds` (warning if a `type: html` widge
 (error if `js` fails syntax sanity or `measured[el.id].widget_error` was reported). The `words` rule skips `kind == "html"`
 so widget HTML does not inflate prose word counts.
 
-## 6. CLI (`cli.py`, entry point `livedeck`)
+## 6. CLI (`cli.py`, entry point `liv`)
 
 `serve [TARGET] [--port 8781] [--no-open] [--present]`, `open [TARGET] [--port 8781] [--no-open] [--present]`,
 `export [TARGET] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
@@ -270,14 +270,14 @@ so widget HTML does not inflate prose word counts.
 `lint [TARGET] [--json] [--measure] [--slide SLIDE]` (exit 1 on errors), `check [TARGET] [--json]`, `fmt [TARGET] [--check]`,
 `op [TARGET] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the diff),
 `fig [TARGET] SLIDE [--figure NAME] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
-`new TARGET [--from FIGURES_DIR] [--title T] [--port P]` (when `TARGET` ends in `.html`/`.htm`, creates a starter `<html data-livedeck="2">` file directly with zero `.livedeck/` folder; otherwise creates a folder deck and writes `ld` and `.claude/launch.json`), `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
+`new TARGET [--from FIGURES_DIR] [--title T] [--port P]` (when `TARGET` ends in `.html`/`.htm`, creates a starter `<html data-liv="2">` file directly with zero `.liv/` folder; otherwise creates a folder deck and writes `ld` and `.claude/launch.json`), `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),
 `add [TARGET] PATH... [--id ID] [--no-leads] [--json]`, `cache list|check|show [TARGET] [FIGURE] [--figure NAME] [--json]`
 (`check` exits 1 unless the cache redraws its original exactly), `py [TARGET] FIGURE (-c CODE [--save NAME] | --script
 FILE) [--arg A ...]` (exits with the code's status), `callout [TARGET] SLIDE [--figure NAME] (--frac | --px) X0 Y0 X1 Y1
-[--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR_OR_HTML [--figures DIR]`, `install-app [--out DIR] [--python PY] [--name Livedeck] [--no-compile]`, `guide [DIR] [--print NAME]` (writes this livedeck's
+[--text T] [--step N] [--pad PT] [--id ID]`, `import FILE -o DIR_OR_HTML [--figures DIR]`, `install-app [--out DIR] [--python PY] [--name Liv] [--no-compile]`, `guide [DIR] [--print NAME]` (writes this liv's
 `CLAUDE.md`, `.claude/orchestrator.md` and `.claude/agents/*.md` into the deck; a file it replaces is kept under
-`.livedeck/guide-<time>/`; `new` writes them too, `import` only the missing ones; it also writes `ld`, the wrapper
-that runs this livedeck from inside the deck, into a deck that has none, and leaves one that is there; `--print NAME`
+`.liv/guide-<time>/`; `new` writes them too, `import` only the missing ones; it also writes `ld`, the wrapper
+that runs this liv from inside the deck, into a deck that has none, and leaves one that is there; `--print NAME`
 writes nothing and needs no deck: it prints a guide, so that a session can read one before any deck folder exists:
 `making` (`web/CLAUDE_MAKING.md`: a deck folder made from an analysis repository, or from a .pptx and the files that
 came with it), `cache-brief` (how one figure's cache is built: the section "The brief for a cache subagent" of the
@@ -312,7 +312,7 @@ starts with a reference naming only it: `slide/element` for a figure, `pN` for a
 `figures/<id>` for a cache folder. `figs.find_slide` and `figs.pick_figure` are for a caller that holds a slide id
 and an element id (the server's `/api/figure*`, a redraw the CLI has resolved): there the slide id is the slide.
 
-**`import FILE -o DIR_OR_HTML [--map] [--stage SELECTOR] [--key KEY]`** (`importer.import_file`) goes by the file's suffix (and supports `-o talk.html` to bundle directly to `<html data-livedeck="2">` in a temp staging folder and auto-trust it, §13). `.pptx` (also `.pptm`, `.ppsx`) is read
+**`import FILE -o DIR_OR_HTML [--map] [--stage SELECTOR] [--key KEY]`** (`importer.import_file`) goes by the file's suffix (and supports `-o talk.html` to bundle directly to `<html data-liv="2">` in a temp staging folder and auto-trust it, §13). `.pptx` (also `.pptm`, `.ppsx`) is read
 by `pptx.py` and, by default, written by `pptx_faithful.py` (DESIGN 25: every slide as it is); `--map` maps slides onto the
 templates instead (DESIGN 24, the bullets under "Templates" below), and a `.py` that assigns `SLIDES` at its top level is a v0 slides.py (parsed first, then run;
 `--figures` is its figures folder), and `.html` or `.htm` is an HTML deck (the bullet "HTML import" below; `--stage` and
@@ -379,7 +379,7 @@ find) fails too but leaves that deck.yaml for inspection; importing again then n
   The layout's slide number, date and footer placeholders, and a text that is only the slide's number near the
   bottom, are dropped.
 - **Geometry and text:** boxes and sizes are in pt on the 960 x 540 page, scaled by `min(960 / w, 540 / h)` and
-  centred. A text's box starts inside its shape's left, top and right insets and keeps the shape's height (livedeck
+  centred. A text's box starts inside its shape's left, top and right insets and keeps the shape's height (liv
   sets lines a little taller than PowerPoint and Google Slides). A size comes from the largest run, else the
   placeholder chain (slide, layout, master, `txStyles`, `defaultTextStyle`); a text of mixed sizes takes the largest.
   `normAutofit` is ignored. A paragraph's `a:lnSpc` becomes `leading` in the text's style (the largest paragraph's):
@@ -392,7 +392,7 @@ find) fails too but leaves that deck.yaml for inspection; importing again then n
   records], messages: [[slide id, text]], generator}`, which the CLI prints.
 - **HTML import (DESIGN 31):** an HTML deck draws its slides by script, so it is run to be read, and only in
   `htmlrender.Sandbox`: headless Chrome on a fresh profile, driven over a pipe (`--remote-debugging-pipe`, no port), the
-  page served from the made-up origin `https://deck.livedeck.invalid/` by the browser's own request interception (the
+  page served from the made-up origin `https://deck.liv.invalid/` by the browser's own request interception (the
   file's bytes never go through a socket), with a Content-Security-Policy that allows `data:` and `blob:` only (a fetch, a
   WebSocket, an EventSource, a beacon, a picture, a script, a stylesheet, a font or a frame to any address is refused
   before it is sent), every request that still reaches the network layer failed, a proxy that is not there for all the
@@ -441,21 +441,21 @@ are `deck.py` (when the deck has one), `theme.yaml` and each figure folder's `dr
 `figure.yaml` and `data/` (§8); derived are `deck.yaml` (only in a deck with a `deck.py`), each `figures/<id>/figure.<ext>`
 and the PDF. A deck without a `deck.py` (a weekly deck, an imported one, any deck made before) keeps `deck.yaml` as its
 source: the build never writes it there.
-- **`deck.py`** is the deck's own script and prints the deck. livedeck never imports it: it runs `PYTHON deck.py` in the
-  deck folder (`LIVEDECK_DECK` set, `MPLBACKEND=Agg`, at most 600 s) and reads the **last non-empty line of stdout: one
+- **`deck.py`** is the deck's own script and prints the deck. liv never imports it: it runs `PYTHON deck.py` in the
+  deck folder (`LIV_DECK` set, `MPLBACKEND=Agg`, at most 600 s) and reads the **last non-empty line of stdout: one
   JSON object, the deck document in deck.yaml's own format** (`slides` is required; any key deck.yaml may hold is
-  allowed, and one livedeck does not know is written as it is). `PYTHON` is `--python`, else the path a `# python: PATH`
-  comment in the script's first five lines names (`~` for home), else livedeck's own python. The script names every id;
-  livedeck renames none (two slides with one id fail the build). It gives text and boxes and measures nothing: the
+  allowed, and one liv does not know is written as it is). `PYTHON` is `--python`, else the path a `# python: PATH`
+  comment in the script's first five lines names (`~` for home), else liv's own python. The script names every id;
+  liv renames none (two slides with one id fail the build). It gives text and boxes and measures nothing: the
   browser lays the text out, and what does not fit shows in the lint after the build.
 - **The stamp.** The build writes `meta.built: {by: deck.py, sha256: H}` into the deck.yaml it makes. `H` (`build.digest`)
   is the sha256 of the deck document as data, without `meta.built` (and without a `meta` left empty), as JSON with
   sorted keys and whole numbers as integers (`64.0` is `64`). It covers every key of deck.yaml and nothing else: not how
   the file is written (comments, quoting, key order, one line or several), not `theme.yaml`, not a figure folder, not
-  `.livedeck/`. So it no longer fits after an edit of the deck (an op, a hand edit, a callout, a `recipe.set`), and
+  `.liv/`. So it no longer fits after an edit of the deck (an op, a hand edit, a callout, a `recipe.set`), and
   still fits after anything that leaves the deck's data as it was: opening and closing the editor, a selection, an
   edit undone (or taken back by a second edit), `fig --set` on a figure folder (the value goes into settings.json),
-  `fmt`, `lint --measure`, `export`, `shot`, `guide`, a redraw. A key livedeck does not know is data like any other:
+  `fmt`, `lint --measure`, `export`, `shot`, `guide`, a redraw. A key liv does not know is data like any other:
   one added by hand makes the build refuse (and is named), so a rebuild never drops it unseen. The only hand changes
   the hash does not see are YAML comments and the way the same data is written (quoting, key order, line breaks, one
   line or several): they stay while a build has nothing to write and are gone when it rewrites the file. Anything a
@@ -469,12 +469,12 @@ source: the build never writes it there.
   compared (`p2 result/title: 'old' -> 'new'`, a long text shown from where it parts; `p1 cover/who: box [..] -> [..]`,
   also for a box kept in `boxes`; `p3 mine: slide added`; `p1 new-id: slide added (it is cover under another id)` and
   `cover: slide removed (it is new-id now)` for a slide the script renamed), against the last build when its copy is on
-  this machine (`.livedeck/build/last.yaml`), else against what `deck.py` prints now. Every edit of a deck a build made
+  this machine (`.liv/build/last.yaml`), else against what `deck.py` prints now. Every edit of a deck a build made
   is printed, however many: `--keep-edits` would write them, so none goes unseen. Only the list for a deck.yaml no
   build made (it cannot be kept) is cut after 40 lines, and then says how many are not shown and that `--json` lists
   every one (`slides.differs` is never cut). Where `deck.py` names its fixed file, the
   refusal also names `--keep-edits` (below), which writes the edits into the deck's source. `--discard-edits` replaces
-  such a deck.yaml and keeps the old file as `.livedeck/build/<time>/deck.yaml`.
+  such a deck.yaml and keeps the old file as `.liv/build/<time>/deck.yaml`.
   `import` (above) refuses every existing deck.yaml; the build
   replaces only its own unedited output. The write goes through `Deck.save()` (§2: the deck lock, refused when the file
   changed since it was read; the build then looks at the file again), so an edit that lands during a build is kept and
@@ -485,12 +485,12 @@ source: the build never writes it there.
   (4) Every figure folder a slide shows is redrawn from its `draw.py` at its settings and for its box (`draw NAME OUT
   [--set recipe.set] [--box W H]`, §8; a picture two elements show is drawn once, for the first one's box); a
   picture that comes out the same (bytes, or pixels) is left alone and gets no
-  history entry, another one is swapped in as `fig` does (`.livedeck/figs/`, so `fig --undo` works). A folder whose
+  history entry, another one is swapped in as `fig` does (`.liv/figs/`, so `fig --undo` works). A folder whose
   `draw.py` is missing or the skeleton is a picture only and is left; so is a figure whose handed-over code waits
   for the word (`fill`, below: its picture stays, and that is no failure), a folder no slide shows, and every picture
   outside a figure folder (a deck's `figure_provider` is not called). (5) `check`, after the figures, since on a first
   build the pictures do not exist when the slides are written; then the lint, measured in headless Chrome unless
-  `--no-measure` (`.livedeck/layout.json`); then the PDF (`-o`, default `build/<folder name>.pdf`; not with
+  `--no-measure` (`.liv/layout.json`); then the PDF (`-o`, default `build/<folder name>.pdf`; not with
   `--no-export`). Lint and PDF go through a temporary server of the build's own, which reads the files as the build left
   them, never through a running editor of the deck: that one may still hold the deck as it was, and after
   `--discard-edits` its copy carries the same stamp as the file the build wrote. A running editor reloads by its
@@ -519,7 +519,7 @@ source: the build never writes it there.
     first five lines, `# fixed: slides.json` (`build --init` writes that line): one JSON file inside the deck folder,
     in deck.yaml's own format, that `deck.py` reads and prints. Refused, with the way to name it: a `deck.py` without
     the line; a file that is not there, not `.json`, not a JSON object, outside the deck folder or in a `protect`ed one.
-  - **The edits** are the differences between the last build (`.livedeck/build/last.yaml` when its hash is
+  - **The edits** are the differences between the last build (`.liv/build/last.yaml` when its hash is
     deck.yaml's stamp, else what `deck.py` prints now when *that* is the stamp; otherwise refused: what was edited
     cannot be told from what the source changed) and deck.yaml as it is, one per value (`writeback.edits`): a changed
     value (`set`: a text, a box, a style value, a step, a body that changed its length as a whole), a key added or
@@ -558,7 +558,7 @@ source: the build never writes it there.
   - **What a stop leaves.** Whatever stops it (a refusal, a failing `deck.py`, an interrupt, a run that does not
     confirm), the folder is either as it was (the edited deck.yaml, the fixed file and the stamp untouched, nothing
     kept) or the built deck with the changed fixed file. What was replaced is kept as
-    `.livedeck/build/<time>/<fixed file>` and `.livedeck/build/<time>/deck.yaml`. After a kill between the two writes
+    `.liv/build/<time>/<fixed file>` and `.liv/build/<time>/deck.yaml`. After a kill between the two writes
     a second `--keep-edits` finds the edits in the source already and finishes.
   - It prints `keep      N edits written into slides.json; deck.py prints the deck with them:` and the edits (`p3
     intro/text1: text 'old' -> 'new'`, `p1 cover/who: box [..] -> [..]`, `p2 result/notes: nothing -> '...'`, `p4 new:
@@ -580,17 +580,17 @@ source: the build never writes it there.
 
 - **`build [DIR] --init`** (`build.init`) gives a deck that has a deck.yaml and no `deck.py` its source, and builds
   nothing. It writes `slides.json`, the deck document as it is (every slide under the id it has, every key, the ones
-  livedeck does not know included; without `meta.built`; a YAML date as its text; a box or a small mapping on one
+  liv does not know included; without `meta.built`; a YAML date as its text; a box or a small mapping on one
   line, so a person can edit the file), and a `deck.py` that prints that file. The script's first line, `# fixed:
   slides.json`, records which file holds the fixed part of the slides: `--keep-edits` writes editor edits there. It
   then runs the
-  script it wrote, once, with livedeck's own python, to see that it prints this deck back, and writes `meta.built` into
+  script it wrote, once, with liv's own python, to see that it prints this deck back, and writes `meta.built` into
   deck.yaml through `Deck.save()`: one line more, the comments and the way the file is written stay. So the next
   `build` goes through without `--discard-edits` and has nothing to write, and from then on a slide change that should
   last goes into `slides.json` (by hand, or from the editor with `--keep-edits`) or is computed in `deck.py`.
   Refused, with nothing left behind (exit 1): a folder that
   has a `deck.py` already, one without a deck.yaml, a deck.yaml that does not load, a source that would not print the
-  deck back, and any other `build` option beside `--init`. What it replaces is kept under `.livedeck/build/<time>/`:
+  deck back, and any other `build` option beside `--init`. What it replaces is kept under `.liv/build/<time>/`:
   deck.yaml as it was before its stamp, and a `slides.json` that was already in the folder.
 
 **`fill DIR HANDOFF [--python PY]`** (`handoff.py`) fills figure folders from a handoff folder: the scripts and tables a deck that
@@ -626,9 +626,9 @@ cell with several paths separates them with `;`. Only a row that names a script 
   one place a figure's `draw.py` is run (so `fig` with or without `--set` and `--dry`, the editor's figure settings
   through `POST /api/figure/set`, `build`, `cache check`), and `cache.run_python` (`py`) refuse before any process is
   made, so not a line of the script runs, with any python. The refusal is one text everywhere, and names the word as the user's, since the one who ran the refused
-  command is often an agent: `<id> waits for the user's word: its code was handed over with the deck (livedeck
+  command is often an agent: `<id> waits for the user's word: its code was handed over with the deck (liv
   fill) and nothing of it has been run. The word is the user's to give, after reading figures/<id>/draw.py and
-  figures/<id>/code/ (<files>): <deck>/ld allow <deck> <id> (an agent never runs it)` (`livedeck allow` where the deck
+  figures/<id>/code/ (<files>): <deck>/ld allow <deck> <id> (an agent never runs it)` (`liv allow` where the deck
   has no `ld`). A folder `fill` only copied into (no `draw()` yet) waits in the same way once a `draw()` is
   written. `fig` and
   `cache check` exit 1 with it and write nothing (no setting, no `check` record); the server answers 409 with it,
@@ -658,11 +658,11 @@ provider_error?}` (`provider` only when the figure has a provider, its cache's o
 that nothing links to code): `redraw    not possible yet: <why>`, with no `entry` line and no redraw command.
 
 `sel [DIR] [--json] [--no-provider] [--hook] [--antigravity]` (`selection.py`) says what the user has selected in the editor: the
-selection record of §3, read from a running editor of the deck (`GET /api/state`) or else from `.livedeck/state.json`,
+selection record of §3, read from a running editor of the deck (`GET /api/state`) or else from `.liv/state.json`,
 and checked against the deck as it is now. It prints the slide (visible page and id), the step, the element with its op
 address and, for a figure, its cache folder, the `draw.py` line, the data folder, the settings and the command that
-redraws it (`<DIR>/ld` when the deck has that wrapper, else `livedeck` when it is on the PATH, else `PYTHONPATH=<src>
-<python> -m livedeck`; then `fig DIR PAGE --figure ID --set KEY=VALUE`; every word quoted for the shell, so the
+redraws it (`<DIR>/ld` when the deck has that wrapper, else `liv` when it is on the PATH, else `PYTHONPATH=<src>
+<python> -m liv`; then `fig DIR PAGE --figure ID --set KEY=VALUE`; every word quoted for the shell, so the
 command can be pasted when the deck's path has spaces), with the record's age and whether the editor page that made
 it is open. When `fig` could not work it says what is missing instead of a command: a cache without drawing code
 (for a picture added from a file, a figure-cache agent builds it; for a picture from `import`, nothing links it to
@@ -678,7 +678,7 @@ it prints (`slide/element`) are references of the lookup above that name that on
 | `none` | 5 | nothing was ever recorded | the deck's figures (at most 12) |
 
 A record is **current** while the editor page that made it is open, however old it is (that page shows it in its chip).
-Without that page (it closed, no editor runs, or an older livedeck's editor that cannot say) it is current only when
+Without that page (it closed, no editor runs, or an older liv's editor that cannot say) it is current only when
 the selection was made in the last 10 minutes (`selection.FRESH_S`). `--json` prints `{status, exit, why,
 slide: {id, page, template, steps, title, hidden, line}, step, element: {id, kind, role, at, text?, src?} | null,
 elements: [<as element>], at, age_s, editor: base url | null, open: bool | null, source: "editor" | "file",
@@ -686,23 +686,23 @@ candidates: [{page, slide, figure, src}], candidates_from: "slide" | "deck", fig
 redraw_missing}}`: `elements` lists every selected element (one, the same as `element`, or several, when `element`
 is null and `figure` is left out).
 
-`sel --hook` is the form for the Claude Code, Codex and Antigravity prompt hooks: one line (`livedeck selection: p6 slide / element (figure,
+`sel --hook` is the form for the Claude Code, Codex and Antigravity prompt hooks: one line (`liv selection: p6 slide / element (figure,
 src), step 2 of 3, selected 14 s ago; the editor page is open. Details: <the sel command, quoted the same way>`; several:
-`livedeck selection: p6 slide / 3 elements: auc (figure, src), note (text), arrow (arrow), selected ...`) when an editor of the deck
+`liv selection: p6 slide / 3 elements: auc (figure, src), note (text), arrow (arrow), selected ...`) when an editor of the deck
 is running and the status is `selected` or `slide`; nothing otherwise; exit 0 whatever happens, within 4 s. With
 `--antigravity`, it reads Antigravity's `PreInvocation` JSON payload on stdin, skips mid-turn model calls where
 `invocationNum != 0`, and prints `{"injectSteps": [{"systemMessage": {"systemMessage": "<line>"}}]}` (or `{}` when
 nothing is injected or on any error). `new`,
-`new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/livedeck-selection.sh` runs
-`livedeck sel DECK --hook` (or `--hook --antigravity` when invoked with `--antigravity`) with the python and source folder of the livedeck that wrote it (else the standard clone
+`new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/liv-selection.sh` runs
+`liv sel DECK --hook` (or `--hook --antigravity` when invoked with `--antigravity`) with the python and source folder of the liv that wrote it (else the standard clone
 `~/code/presentation`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
-"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/livedeck-selection.sh", "timeout": 10}]}]`. Codex's `.codex/hooks.json` registers the same script for
+"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/liv-selection.sh", "timeout": 10}]}]`. Codex's `.codex/hooks.json` registers the same script for
 `UserPromptSubmit`, relative to the session's working directory. Start Codex in the deck folder and approve the hook
-in a trusted project. Antigravity's `.agents/hooks.json` registers it under `livedeck-selection.PreInvocation` with
+in a trusted project. Antigravity's `.agents/hooks.json` registers it under `liv-selection.PreInvocation` with
 `--antigravity` (relative to `.agents/`, where Antigravity runs `hooks.json` commands). Claude Code and Codex receive
 plain stdout; Antigravity receives `injectSteps` JSON. Each settings file is merged independently: all
 its other keys and hooks stay, the entry is there once (an older one is updated in place), the file it replaces is
-kept under `.livedeck/guide-<time>/`, and a file that is not a JSON object or whose hook list has an unexpected shape is
+kept under `.liv/guide-<time>/`, and a file that is not a JSON object or whose hook list has an unexpected shape is
 left alone and reported.
 
 ## 8. Figures: `protect`, the figure provider and `fig` (`figs.py`)
@@ -710,7 +710,7 @@ left alone and reported.
 Two optional top-level keys of `deck.yaml`:
 
 ```yaml
-protect: [../live]          # folders (relative to the deck) that livedeck never writes into, through a link or not
+protect: [../live]          # folders (relative to the deck) that liv never writes into, through a link or not
 figure_provider: {python: ~/miniconda/envs/x/bin/python, script: figure_provider.py, timeout: 600, settings: recipe}
 ```
 
@@ -721,16 +721,16 @@ so the control still draws the old code; while the figure draws in the editor, w
 those keys from `recipe.set`; a failed draw or swap puts the code back. `--unset` and `--reset` are refused there.
 The history entry keeps `code: {set, before, file}`; `--undo` calls `set --set BEFORE --unset NEW_KEYS`.
 
-`protect` is enforced on every file livedeck writes outside `.livedeck/` and `deck.yaml`: `fig` (its swap and undo),
+`protect` is enforced on every file liv writes outside `.liv/` and `deck.yaml`: `fig` (its swap and undo),
 a dropped image (`POST /api/upload`, HTTP 409), an export target and a `shot -o`. A write is refused when the folder
 it lands in resolves into a protected folder, or, for writes that follow links (upload, export, shot), when the file
 itself does. Folders are compared by device and inode, so the spelling (case, `..`, links) does not matter.
 Replacing a link in `figures/` that points into a protected folder is allowed: the link's directory entry is
 replaced, its target is not touched.
 
-The provider is the deck's own script, run as `PYTHON SCRIPT COMMAND ...` in the deck folder with `LIVEDECK_DECK` set.
-livedeck never imports it. It prints anything it likes; the **last line of stdout is one JSON value**; a non-zero exit
-is a failure whose last stderr lines livedeck shows. `NAME` is the figure's file name (`recipe.name` overrides it).
+The provider is the deck's own script, run as `PYTHON SCRIPT COMMAND ...` in the deck folder with `LIV_DECK` set.
+liv never imports it. It prints anything it likes; the **last line of stdout is one JSON value**; a non-zero exit
+is a failure whose last stderr lines liv shows. `NAME` is the figure's file name (`recipe.name` overrides it).
 
 | command | prints |
 | --- | --- |
@@ -743,7 +743,7 @@ is a failure whose last stderr lines livedeck shows. `NAME` is the figure's file
 A setting in `info` may carry hints for the editor's controls: `min`, `max`, `step` (a slider), `choices` (a menu),
 `label`; a `#rrggbb` string value gets a colour picker, a boolean a checkbox. Settings with hints are shown first.
 
-`livedeck fig` works in the figure's folder `.livedeck/figs/<stem>-<first 6 hex of sha1(src)>/` (one per `src`, so
+`liv fig` works in the figure's folder `.liv/figs/<stem>-<first 6 hex of sha1(src)>/` (one per `src`, so
 `a/x.png` and `x.jpg` never share one). It draws the figure with the settings of `recipe.set` updated by
 `--set`/`--unset`/`--reset`, and, when the settings changed, a control with the old settings. It compares pixels
 (Pillow; 16-bit images exactly): new against the control (what the settings changed), the control against the
@@ -775,17 +775,17 @@ the cache builder fills: `code: {entry:
 versions, note?}` (written by `cache check`; `note` when the original's PNG records another matplotlib than
 this python's), `reused_from: {folder, at}`, `refreshed: {at, previous_sha256}`, `derived_from: {figure, folder,
 scripts}` (a plot added from another figure's `analysis/`).
-A picture from `livedeck import` (§6, `cache.add_image`) has no file of its own: its card's `source` is `{presentation
+A picture from `liv import` (§6, `cache.add_image`) has no file of its own: its card's `source` is `{presentation
 (the .pptx, ~ for home), part (the media part in it, e.g. ppt/media/image3.png), sha256, bytes, size, dpi?, metadata?,
 alt? (the picture's alt text)}`. It has no `path`, so it is never stale, and it has no `leads`, because nothing is
 searched. `code`, `data`, `python` and the rest stay empty, and `draw.py` is the skeleton, until someone fills them
 in; that is how the picture is tied to code. The redraw then works as for any cached figure.
 `settings.json` is `{name: {value, default?, min?, max?, step?, choices?, label?}}`; `fit_slot` (default false) and
 `font_pt` (20) are always there. `draw.py` is run as `PYTHON draw.py OUT [--set JSON] [--box W_IN H_IN]` in the folder
-(PYTHON = the card's `python`), with `MPLBACKEND=Agg` and `LIVEDECK_PAPER` (the slide's paper colour); it reads
-settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly. `livedeck py` runs a script
+(PYTHON = the card's `python`), with `MPLBACKEND=Agg` and `LIV_PAPER` (the slide's paper colour); it reads
+settings.json and applies `--set` on top. With every setting at its default it must redraw the original exactly. `liv py` runs a script
 through `runpy` from the folder (so `analysis/numbers.py` cannot shadow Python's `numbers` module) with `code/` on
-`PYTHONPATH`, `MPLBACKEND=Agg` and `LIVEDECK_FIG`.
+`PYTHONPATH`, `MPLBACKEND=Agg` and `LIV_FIG`.
 
 `<id>` is the cache id (`add` makes it from the file name, or takes `--id`). The figure's id on a slide (`id` under
 `figures:`) is another name and may differ; every command takes either (§6, References). `cache list` prints, per
@@ -796,7 +796,7 @@ data_bytes, check, python}]`.
 `add` (status `added`, `cached` for the same file again, `refreshed` when the file changed: original and figure
 replaced, `check` cleared, `reused` for a file inside another deck's cache folder: the folder is copied, `copied` for
 a figure already cached here asked for under another `--id`: a second view, the card's `view_of` names the first). The leads:
-the git repository holding the file, else the clone under `LIVEDECK_CODE` (default `~/code`, os.pathsep-separated)
+the git repository holding the file, else the clone under `LIV_CODE` (default `~/code`, os.pathsep-separated)
 whose top-level link (e.g. `output -> <Dropbox>/projects/<p>/data/output`) holds it; `git grep -F` in its tree, then in
 every local and remote branch, for the file name, the stem, then shorter prefixes of the stem; `.py` files named like
 the stage folder (`output/<stage>/...`); `.py` scripts kept beside the outputs (the file's folder and the two above,
@@ -813,7 +813,7 @@ its `sha256` is updated; a `from` that is not there is reported and the table ke
 and a `file` outside the folder are listed as not pulled: nothing runs an extraction. In a handed-over figure for
 whose code the word was given (`handoff.allowed`, §6), a record is copied again only when its `file` is a plain table
 or a picture by its name (`cache.PLAIN_DATA`: `.csv`, `.tsv`, `.txt`, `.json`, `.png`, `.jpg`, `.jpeg`, `.gif`,
-`.webp`; readers of these only parse). A changed file of any other type, one livedeck does not know included (a `.py`,
+`.webp`; readers of these only parse). A changed file of any other type, one liv does not know included (a `.py`,
 a pickle, `.npy`, `.yaml`, no suffix), could be loaded as code: it is listed as not pulled with the file it would
 have come from, the copy in the folder and its `sha256` stay, and nothing fails; a person reads the new file and
 copies it in by hand, after which a pull finds it unchanged. A handed-over figure that still waits, and a figure
@@ -822,17 +822,17 @@ nobody handed over, pull every `copied` record as before. When the figure's own 
 `figure.*` stays for the build to redraw from the folder at its settings (a folder without drawing code takes the new
 picture as its figure too, as `add` does). A folder that got anything new is checked again (`cache check`: exact, or
 the count that differs; a difference is reported and fails nothing). Every file replaced is first copied to
-`.livedeck/build/<time>/figures/<id>/...`, and the build prints that path. Nothing outside the deck is written. Rows:
+`.liv/build/<time>/figures/<id>/...`, and the build prints that path. Nothing outside the deck is written. Rows:
 `{figure, what (the record's file, "original" or "check"), status: copied | unchanged | not pulled | source missing |
 failed | refreshed | ok | differs, note?, from?, kept?}`.
 
 A card that `fill` (§6) filled also carries `handoff: {folder, row, slide_number, slide_id?, order_on_slide?, kind?,
 how_made?, options?, upload_file_name?, upload_origin?, allowed?: {at, by}}`: the manifest row it came from and, once
-`livedeck allow` gave it, the word that lets its code run (without `allowed` the figure waits, §6). Its
+`liv allow` gave it, the word that lets its code run (without `allowed` the figure waits, §6). Its
 `code.entry.file` and every `from` are paths in the handoff folder (`~` for home); its `python` is what `fill --python`
 named, else absent until someone sets one.
 
-Cached figures are redrawn by livedeck itself: `figs.provider_for(deck, el)` is the built-in provider (`figs.BUILTIN`,
+Cached figures are redrawn by liv itself: `figs.provider_for(deck, el)` is the built-in provider (`figs.BUILTIN`,
 answered in-process by `cache.provider_command`, `settings: code`) for a figure whose file sits in a cache folder, else
 the deck's `figure_provider`. Its `NAME` is the cache id (`figs.provider_name`). `info` gives `entry` (draw.py's `def
 draw`), `functions` (the repository function, then code/*.py), `data`, `settings` (settings.json), `python` and `cache:
@@ -863,40 +863,40 @@ measurer), `selected`, `editing`, `is-interacting` (on `.el-html` in Interact mo
 a hyphen or an en dash (`09-15`, `0.30-0.31`) sit in `<span class="nb">` (no line break inside). A text style may
 carry `tracking` (em, CSS `letter-spacing`). The stage is 960 x 540 pt scaled by `transform: scale(k)` on `.stage`.
 
-`fileUrl(src, el = null, opts = {})` resolves image/font URLs in both modes: in standalone `.html` mode (`window.__LIVEDECK_ASSETS__` or `opts.assets`), it resolves `data:` verbatim, else looks up `el?.asset_id` / `sha256:...` / `asset_index[src]` in `assets`; in live server mode, it emits `/files/<src>` (or `/files/<encoded sha256:...>`).
+`fileUrl(src, el = null, opts = {})` resolves image/font URLs in both modes: in standalone `.html` mode (`window.__LIV_ASSETS__` or `opts.assets`), it resolves `data:` verbatim, else looks up `el?.asset_id` / `sha256:...` / `asset_index[src]` in `assets`; in live server mode, it emits `/files/<src>` (or `/files/<encoded sha256:...>`).
 
-## 9. Native HTML Format (`<html data-livedeck="2">`), Dual Storage & Selective Bundling (`htmldoc.py`, `bundle.py`, `model.py`)
+## 9. Native HTML Format (`<html data-liv="2">`), Dual Storage & Selective Bundling (`htmldoc.py`, `bundle.py`, `model.py`)
 
 Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-contained for offline `file://` or HTTPS playback with zero server:
 
-- `<html lang="en" data-livedeck="2">`
-- `<style id="livedeck-fonts">`: selective `@font-face` rules (`font-display: block`) with base64 WOFF2 data URIs only for the families, weights, and styles actually used by the deck's elements, `lines[*]`, `type: html` widgets, and `theme.font_faces` (omitted under `--system-fonts`). Pre-converted `.woff2` files live in `src/livedeck/web/fonts/` alongside `.ttf` files (`NOTICE.md` preserves SIL OFL 1.1 notices); `httpbase.py` serves `.woff2` as `font/woff2`.
-- `<style id="livedeck-stage-css">`: inlined `stage.css` (without server `/web/fonts/` rules) + standalone `present.css`.
-- `<style id="livedeck-widget-css">`: `@scope`-isolated CSS (`@scope ([data-slide="..."] [data-el="..."] > .widget-root)`) for every `type: html` widget, rewriting `:root`/`html`/`body` to `:scope` and escaping `</style` case-insensitively.
+- `<html lang="en" data-liv="2">`
+- `<style id="liv-fonts">`: selective `@font-face` rules (`font-display: block`) with base64 WOFF2 data URIs only for the families, weights, and styles actually used by the deck's elements, `lines[*]`, `type: html` widgets, and `theme.font_faces` (omitted under `--system-fonts`). Pre-converted `.woff2` files live in `src/liv/web/fonts/` alongside `.ttf` files (`NOTICE.md` preserves SIL OFL 1.1 notices); `httpbase.py` serves `.woff2` as `font/woff2`.
+- `<style id="liv-stage-css">`: inlined `stage.css` (without server `/web/fonts/` rules) + standalone `present.css`.
+- `<style id="liv-widget-css">`: `@scope`-isolated CSS (`@scope ([data-slide="..."] [data-el="..."] > .widget-root)`) for every `type: html` widget, rewriting `:root`/`html`/`body` to `:scope` and escaping `</style` case-insensitively.
 - Standalone stage & HUD DOM (`#wrap`, `#frame`, `#stage`, `#presenter-panel`, `#controls`, `#btn-remote` + `#remote-dot`, `#laser`, `#black`, `#white`, `#goto-dialog`, `#slide-overview`).
-- `<script id="livedeck-doc" type="application/json">`: authoritative editable deck JSON (`livedeck: 2`, inline `theme` mapping, optional `sidecar: {dir}`, `asset_index`, unknown keys preserved; `</` escaped as `<\/`, U+2028/U+2029 escaped).
-- `<script id="livedeck-resolved" type="application/json">`: pre-resolved slide JSON cache for zero-wait standalone playback (ignored by `htmldoc.load_html` on reload).
-- `<script id="livedeck-assets" type="application/json">`: flat SHA-256 deduplicated map `"sha256:<64-hex>" -> "data:<mime>;base64,..."` preserving original bytes by default, or Pillow WebP (`quality=85, method=6`, only when smaller, keeping `natural: [w, h, dpi]`) under `--compact`.
-- `<script id="livedeck-remote-js">` (omitted under `--no-remote`): `window.SLIDE_REMOTE_DEFAULTS = {...}` followed by vendored `src/livedeck/web/remote/remote.js`.
-- `<script id="livedeck-runtime-js">`: `window.__LIVEDECK_STANDALONE__ = true;` plus a single classic-script IIFE bundling `render.js`, `widgets.js`, and standalone `present.js` with ES module `import`/`export` stripped (zero network/CORS imports on `file://`).
-- **Runtime upgrade semantics:** loading an older livedeck `.html` (`data-livedeck="1"` or `"2"`) and saving preserves `#livedeck-doc` (upgrading `livedeck` to `2` and keeping unknown keys) and `#livedeck-assets`, while regenerating CSS, fonts, remote, and runtime scripts from the current `livedeck` install.
-- **Dual storage & sidecar coexistence:** `Deck.load(where)` dispatches to YAML (`storage = "yaml"`) for folders/`deck.yaml` or HTML (`storage = "html"`) for `.html`/`.htm` (converting `#livedeck-doc` to ruamel `CommentedMap`/`CommentedSeq` so every `ops.py` op works identically). `Deck.save()` writes atomically after round-trip verification (`htmldoc.verify_roundtrip`). Folder decks with `sidecar: {dir}` export via `livedeck build --html OUT.html` or `livedeck export DIR --html`; `livedeck fig` and `livedeck build` on a sidecar `.html` redraw in `sidecar_dir/figures/<id>/`, refresh `#livedeck-assets`, and save atomically (or call `POST /api/fig-refresh` on a running server).
+- `<script id="liv-doc" type="application/json">`: authoritative editable deck JSON (`liv: 2`, inline `theme` mapping, optional `sidecar: {dir}`, `asset_index`, unknown keys preserved; `</` escaped as `<\/`, U+2028/U+2029 escaped).
+- `<script id="liv-resolved" type="application/json">`: pre-resolved slide JSON cache for zero-wait standalone playback (ignored by `htmldoc.load_html` on reload).
+- `<script id="liv-assets" type="application/json">`: flat SHA-256 deduplicated map `"sha256:<64-hex>" -> "data:<mime>;base64,..."` preserving original bytes by default, or Pillow WebP (`quality=85, method=6`, only when smaller, keeping `natural: [w, h, dpi]`) under `--compact`.
+- `<script id="liv-remote-js">` (omitted under `--no-remote`): `window.SLIDE_REMOTE_DEFAULTS = {...}` followed by vendored `src/liv/web/remote/remote.js`.
+- `<script id="liv-runtime-js">`: `window.__LIV_STANDALONE__ = true;` plus a single classic-script IIFE bundling `render.js`, `widgets.js`, and standalone `present.js` with ES module `import`/`export` stripped (zero network/CORS imports on `file://`).
+- **Runtime upgrade semantics:** loading an older liv `.html` (`data-liv="1"` or `"2"`) and saving preserves `#liv-doc` (upgrading `liv` to `2` and keeping unknown keys) and `#liv-assets`, while regenerating CSS, fonts, remote, and runtime scripts from the current `liv` install.
+- **Dual storage & sidecar coexistence:** `Deck.load(where)` dispatches to YAML (`storage = "yaml"`) for folders/`deck.yaml` or HTML (`storage = "html"`) for `.html`/`.htm` (converting `#liv-doc` to ruamel `CommentedMap`/`CommentedSeq` so every `ops.py` op works identically). `Deck.save()` writes atomically after round-trip verification (`htmldoc.verify_roundtrip`). Folder decks with `sidecar: {dir}` export via `liv build --html OUT.html` or `liv export DIR --html`; `liv fig` and `liv build` on a sidecar `.html` redraw in `sidecar_dir/figures/<id>/`, refresh `#liv-assets`, and save atomically (or call `POST /api/fig-refresh` on a running server).
 
 ## 10. Keynote Save Semantics, Recovery & Running-Server Discovery (`server.py`, `cli.py`)
 
 - **HTML Session (`storage == "html"`):**
   - Edits (`POST /api/op`, `undo`, `redo`, `/api/upload`, `/api/fig-refresh`) mutate in-memory working state only without rewriting `talk.html` on disk.
   - `clean_doc_sha` + `clean_assets_sha` compute `dirty` (`• Edited` when non-zero, `Saved` when clean; undoing back to baseline clears `dirty`).
-  - Every mutation writes `<cache_dir>/recovery/<sha256[:16]>/draft.json` (plus `journal.jsonl` and pending blobs in `assets/`). Never creates `.livedeck/` beside standalone `.html` files (`state_dir_for` uses `<cache_dir>/state/<sha256[:16]>`).
+  - Every mutation writes `<cache_dir>/recovery/<sha256[:16]>/draft.json` (plus `journal.jsonl` and pending blobs in `assets/`). Never creates `.liv/` beside standalone `.html` files (`state_dir_for` uses `<cache_dir>/state/<sha256[:16]>`).
   - Explicit Save (`⌘S` -> `POST /api/save`): flushes pending inline edits and notes, resolves remote credentials, runs `htmldoc.save_html` with round-trip verification + `deck_lock` + `disk_sha256` check (HTTP 409 `conflict: true` if changed on disk unless `force: true`), clears recovery draft, and auto-trusts the saved digest.
   - Save As (`⇧⌘S` -> `POST /api/save-as`): writes to target `.html` and switches the live session (`_switch_to`) in place.
   - Crash recovery (`POST /api/recover {action: "apply"|"discard"}`) and external disk change handling (clean auto-reload when not dirty; `external_conflict` banner when dirty).
-  - File menu (`#file-menu-btn`): `New…`, `Open…` (`⌘O`), `Save (⌘S)`, `Save As… (⇧⌘S)`, `Export Public HTML…`, `Export PDF (⌘E)` backed by macOS `osascript` file dialogs (`POST /api/dialog/open|save`, disabled with `LIVEDECK_NO_NATIVE_DIALOG=1`) and `#path-dialog` fallback.
+  - File menu (`#file-menu-btn`): `New…`, `Open…` (`⌘O`), `Save (⌘S)`, `Save As… (⇧⌘S)`, `Export Public HTML…`, `Export PDF (⌘E)` backed by macOS `osascript` file dialogs (`POST /api/dialog/open|save`, disabled with `LIV_NO_NATIVE_DIALOG=1`) and `#path-dialog` fallback.
 - **Running-Server Registry & CLI Routing:**
   - `server.run()` and `Background(..., register=True)` register `<cache_dir>/servers/<pid>-<port>.json` (`{pid, port, file, dir, storage, started_at}`), cleaned on exit (`Background` defaults to `register=False`).
   - `server.find_running(target, ports=None)` checks live PIDs in `<cache_dir>/servers/*.json` matching `file` or `dir` via `GET /api/health` (then `editor_ports` for folder targets). Never mutates an unrelated port (such as `127.0.0.1:8781` when serving a different deck).
   - When `find_running(target)` matches, CLI `op`, `callout`, `show`, `lint`, `outline`, `sel`, `export`, `shot`, and `fig` (via `/api/fig-refresh`) route through the running server so agent edits and unsaved browser edits never collide.
-  - `livedeck open [TARGET]` reuses a running server or starts one and opens the browser.
+  - `liv open [TARGET]` reuses a running server or starts one and opens the browser.
 
 ## 11. First-Class `type: html` Widgets & Trust Gate (`model.py`, `ops.py`, `widgets.js`, `trust.py`)
 
@@ -908,29 +908,29 @@ Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-containe
 - **`print.html` PDF export:** mounts widgets with `mode: "print"`, awaits all `mount()` promises + `document.fonts.ready` + images + `requestAnimationFrame`, then sets `document.documentElement.dataset.ready = "1"`.
 - **Trust Gate (`trust.py`) & Sandbox Invariant:**
   - `scripts_digest(deck)` hashes canonical JSON of `[(slide_id, el_id, html, css, js)...]` for every `type: html` widget with non-empty `html` or `js`.
-  - `trusted.json` (`~/.config/livedeck/trusted.json`, or `LIVEDECK_TRUST_FILE` / `XDG_CONFIG_HOME`) stores approved `(digest, realpath)` pairs. Local creations/saves (`new *.html`, `/api/save`, `/api/save-as`, `import -o *.html`) auto-trust; downloaded/modified files show `#trust-banner` (`Allow & Run Scripts` -> `POST /api/trust`) or accept `livedeck allow FILE.html`.
+  - `trusted.json` (`~/.config/liv/trusted.json`, or `LIV_TRUST_FILE` / `XDG_CONFIG_HOME`) stores approved `(digest, realpath)` pairs. Local creations/saves (`new *.html`, `/api/save`, `/api/save-as`, `import -o *.html`) auto-trust; downloaded/modified files show `#trust-banner` (`Allow & Run Scripts` -> `POST /api/trust`) or accept `liv allow FILE.html`.
   - When `untrusted === true`, `widgets.js` **never** sets `root.innerHTML = el.html` and never runs `el.js` (rendering `el.poster` or a plain-text placeholder), blocking HTML5 XSS vectors.
-  - Foreign HTML imports (`livedeck import external.html`) always execute strictly inside `htmlrender.Sandbox` (zero network/socket leak).
+  - Foreign HTML imports (`liv import external.html`) always execute strictly inside `htmlrender.Sandbox` (zero network/socket leak).
 
 ## 12. Native `slides-remote` Integration, Derived Credentials & Public Export (`remote_cfg.py`, `remote_sync.py`, `present.js`)
 
-- Vendored `src/livedeck/web/remote/{remote.js,LICENSE,VERSION}` from `/Users/rc/code/slides-remote` (`remote_sync.py` checks/syncs against sibling checkout).
+- Vendored `src/liv/web/remote/{remote.js,LICENSE,VERSION}` from `~/code/slides-remote` (`remote_sync.py` checks/syncs against sibling checkout).
 - Both `/present` and standalone `.html` inject `window.SLIDE_REMOTE_DEFAULTS` (derived credentials, never raw `PRESENTER_KEY`) before `remote.js` and initialize `window.SlideRemote.init({ stageSelector: "#frame", fullscreenSelector: "#wrap", bindKeyR: true, getState, onNav, onAction, onStatusChange })`, updating `#remote-dot` (`paired` / `relay`) and dispatching `onAction` to mounted widgets (`dispatchWidgetAction`).
 - Standalone `file://` playback skips `/events` SSE and `BroadcastChannel` (`#wrap` click-to-advance ignores `.el-html`, `#controls`, `#presenter-panel`, `dialog`).
-- **Credentials (`remote_cfg.py`):** resolves `PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY` (plus optional pre-derived `room`/`token`/`persistent` in `remote.json` when no `presenter_key` is set) from explicit overrides -> env vars -> `~/.config/livedeck/remote.json` (`LIVEDECK_REMOTE_CONFIG` / `XDG_CONFIG_HOME`) -> optional read-only `/Users/rc/code/slides-remote/.env`. Importing a foreign `.html` deck (`import_file` / `auto_import_html`) prefers local `remote_cfg` and falls back to non-public `window.SLIDE_REMOTE_DEFAULTS` embedded in the source HTML (`htmldoc.parse_remote_defaults`). `/api/remote-info` and `remote_configured` likewise fall back to a deck's embedded non-public `remote_defaults`.
+- **Credentials (`remote_cfg.py`):** resolves `PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY` (plus optional pre-derived `room`/`token`/`persistent` in `remote.json` when no `presenter_key` is set) from explicit overrides -> env vars -> `~/.config/liv/remote.json` (`LIV_REMOTE_CONFIG` / `XDG_CONFIG_HOME`) -> optional read-only `~/code/slides-remote/.env`. Importing a foreign `.html` deck (`import_file` / `auto_import_html`) prefers local `remote_cfg` and falls back to non-public `window.SLIDE_REMOTE_DEFAULTS` embedded in the source HTML (`htmldoc.parse_remote_defaults`). `/api/remote-info` and `remote_configured` likewise fall back to a deck's embedded non-public `remote_defaults`.
 - **Derived credentials (never raw `PRESENTER_KEY`):** `room = "pk_" + sha256("slides-remote:room:v1:" + key)[:24]`, `token = sha256("slides-remote:token:v1:" + key)[:32]`, `persistent: true`.
 - **Public export (`--public` / `Export Public HTML…`):** sets `SLIDE_REMOTE_DEFAULTS = { publicMode: true }`, optionally clears `notes`/`source`/`recipe` (`--strip-notes`), and runs `remote_cfg.assert_no_public_leaks(html, cfg)` before writing (rejecting any `relayBase`/`backupRelay`/`claimRelay`/`room`/`token`, `PRESENTER_KEY`, non-placeholder `*.workers.dev`, or `*.ts.net` URL).
 
-## 13. macOS `Livedeck.app`, Import-to-HTML & Auto-Import on Open (`macos.py`, `importer.py`, `server.py`)
+## 13. macOS `Liv.app`, Import-to-HTML & Auto-Import on Open (`macos.py`, `importer.py`, `server.py`)
 
-- `livedeck install-app [--out DIR] [--python PY] [--name Livedeck] [--no-compile]` builds `Livedeck.app` (default `~/Applications`) with an `osacompile` AppleScript droplet invoking `<python> -m livedeck open` on Finder `odoc` / launch, and `Info.plist` (`CFBundleIdentifier = "edu.mit.livedeck"`, `CFBundleDocumentTypes` for `.html`/`.htm`/`public.html` with `LSHandlerRank = "Alternate"` so double-click opens the browser to present while right-click **Open With → Livedeck** opens the editor).
-- `livedeck import FILE -o talk.html` refuses an existing `talk.html`, runs `.html` sources in `htmlrender.Sandbox` (or `.pptx` / `slides.py`), stages into a temp directory, bundles `<html data-livedeck="2">` atomically via `htmldoc.save_html`, and auto-trusts `talk.html`.
-- **Auto-import on open:** when `livedeck open FILE.html` (`Livedeck.app`, `Session(..., auto_import=True)`) or `POST /api/open` receives a foreign `.html`/`.htm` file without a livedeck marker (`htmldoc.has_livedeck_marker(path)` is False), the editor server opens immediately with `payload.importing = {source, filename, status}`, runs `importer.auto_import_html(path)` in a background thread strictly inside `htmlrender.Sandbox` (requiring `>= MIN_AUTO_IMPORT_SLIDES` = 2 extracted slides so non-deck pages such as side-by-side comparison viewers are refused cleanly), writes a non-colliding sibling `<stem>.livedeck.html` (stripping trailing `.standalone`/`.livedeck`, appending `-2`, `-3`, … if taken), auto-trusts it, switches the live session (`_switch_to`) to the new file, updates the server registry, and emits a `notice` message.
+- `liv install-app [--out DIR] [--python PY] [--name Liv] [--no-compile]` builds `Liv.app` (default `~/Applications`) with an `osacompile` AppleScript droplet invoking `<python> -m liv open` on Finder `odoc` / launch, and `Info.plist` (`CFBundleIdentifier = "io.github.chenruidong.liv"`, `CFBundleDocumentTypes` for `.html`/`.htm`/`public.html` with `LSHandlerRank = "Alternate"` so double-click opens the browser to present while right-click **Open With → Liv** opens the editor).
+- `liv import FILE -o talk.html` refuses an existing `talk.html`, runs `.html` sources in `htmlrender.Sandbox` (or `.pptx` / `slides.py`), stages into a temp directory, bundles `<html data-liv="2">` atomically via `htmldoc.save_html`, and auto-trusts `talk.html`.
+- **Auto-import on open:** when `liv open FILE.html` (`Liv.app`, `Session(..., auto_import=True)`) or `POST /api/open` receives a foreign `.html`/`.htm` file without a liv marker (`htmldoc.has_liv_marker(path)` is False), the editor server opens immediately with `payload.importing = {source, filename, status}`, runs `importer.auto_import_html(path)` in a background thread strictly inside `htmlrender.Sandbox` (requiring `>= MIN_AUTO_IMPORT_SLIDES` = 2 extracted slides so non-deck pages such as side-by-side comparison viewers are refused cleanly), writes a non-colliding sibling `<stem>.liv.html` (stripping trailing `.standalone`/`.liv`, appending `-2`, `-3`, … if taken), auto-trusts it, switches the live session (`_switch_to`) to the new file, updates the server registry, and emits a `notice` message.
 
 ## 14. Built-in Editor Agent Chat Harness (`agent.py`, `server.py`, `web/js/chat.js`)
 
-- **Configuration:** `~/.config/livedeck/agent.json` (overridable via `LIVEDECK_AGENT_CONFIG` or `$XDG_CONFIG_HOME/livedeck/agent.json`). Works out of the box with no config file, defaulting to `agy` (`model: "claude-sonnet-5-5-low"`, `--dangerously-skip-permissions --disable-slash-commands`, persistent warm `--input-format stream-json --output-format stream-json` worker pre-warmed on editor connect / `POST /api/agent/warm`, with automatic fallback to `-p` + `-r <conversation_id>`), with built-in adapters for `claude`, `codex`, and arbitrary `custom` CLI templates (`args`, `resume_args`, `stdin`, `cwd`, `env`).
-- **Fast direct ops & tool escalation:** Every prompt carries a compact live deck snapshot (theme, slide outline on change, active slide elements, selected element(s), and figure cache redraw info). Standard deck/slide/text/style/theme/notes edits return a single ```` ```livedeck-ops ```` JSON block applied atomically in-process (`session.apply`, 1 ms, one `⌘Z` undo, with automatic 1-turn self-repair on `OpError`); code-backed figure edits (`draw.py` / `livedeck fig`) seamlessly run CLI tools in the same warm session.
+- **Configuration:** `~/.config/liv/agent.json` (overridable via `LIV_AGENT_CONFIG` or `$XDG_CONFIG_HOME/liv/agent.json`). Works out of the box with no config file, defaulting to `agy` (`model: "claude-sonnet-5-5-low"`, `--dangerously-skip-permissions --disable-slash-commands`, persistent warm `--input-format stream-json --output-format stream-json` worker pre-warmed on editor connect / `POST /api/agent/warm`, with automatic fallback to `-p` + `-r <conversation_id>`), with built-in adapters for `claude`, `codex`, and arbitrary `custom` CLI templates (`args`, `resume_args`, `stdin`, `cwd`, `env`).
+- **Fast direct ops & tool escalation:** Every prompt carries a compact live deck snapshot (theme, slide outline on change, active slide elements, selected element(s), and figure cache redraw info). Standard deck/slide/text/style/theme/notes edits return a single ```` ```liv-ops ```` JSON block applied atomically in-process (`session.apply`, 1 ms, one `⌘Z` undo, with automatic 1-turn self-repair on `OpError`); code-backed figure edits (`draw.py` / `liv fig`) seamlessly run CLI tools in the same warm session.
 - **Server routes & SSE:**
   - `GET /api/agent/config` -> `{default, active, config_path, config_exists, config_error, agents: [{name, kind, label, command, available, model}]}`
   - `GET /api/agent/state` -> `{running, active_agent, default_agent, config_path, config_exists, config_error, agents, sessions, messages}`

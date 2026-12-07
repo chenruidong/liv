@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import cli, guide, weekly
-from livedeck.server import Background
+from liv import cli, guide, weekly
+from liv.server import Background
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENTS = ("deck-edit", "figure-cache", "livedeck-dev")
+AGENTS = ("deck-edit", "figure-cache", "liv-dev")
 
 
 def _frontmatter(path: Path) -> dict:
@@ -42,7 +42,7 @@ def test_guide_updates_an_older_deck_and_keeps_what_it_replaced(tmp_path: Path, 
     assert "CLAUDE.md: replaced" in out and ".claude/orchestrator.md: written" in out
     assert ".claude/agents/deck-edit.md: unchanged" in out
     assert (folder / "CLAUDE.md").read_text() == (guide.WEB / "CLAUDE_WEEKLY.md").read_text()
-    kept = list((folder / ".livedeck").glob("guide-*/CLAUDE.md"))
+    kept = list((folder / ".liv").glob("guide-*/CLAUDE.md"))
     assert len(kept) == 1 and kept[0].read_text() == "# an older guide\n"
     assert all(what == "unchanged" for _, what in guide.install(folder, weekly=True))
 
@@ -51,7 +51,7 @@ def test_import_keeps_a_deck_guide_that_is_there(tmp_path: Path):
     (tmp_path / "CLAUDE.md").write_text("# mine\n")
     out = dict(guide.install(tmp_path, weekly=False, replace=False))
     assert out["CLAUDE.md"] == "kept" and (tmp_path / "CLAUDE.md").read_text() == "# mine\n"
-    assert out[".claude/agents/livedeck-dev.md"] == "written"
+    assert out[".claude/agents/liv-dev.md"] == "written"
 
 
 def test_the_agents_and_where_the_guides_import_them():
@@ -63,30 +63,30 @@ def test_the_agents_and_where_the_guides_import_them():
         assert link.is_symlink() and link.resolve() == shipped.resolve()
     for deck_guide in ("CLAUDE_DECK.md", "CLAUDE_WEEKLY.md"):
         assert "\n@.claude/orchestrator.md\n" in (guide.WEB / deck_guide).read_text()
-    assert "\n@src/livedeck/web/CLAUDE_ORCHESTRATOR.md\n" in (ROOT / "CLAUDE.md").read_text()
+    assert "\n@src/liv/web/CLAUDE_ORCHESTRATOR.md\n" in (ROOT / "CLAUDE.md").read_text()
 
 
 # ------------------------------------------------------------------------------------------ the selection hook ---
 def _ours(settings: dict) -> list[dict]:
-    return [h for group in settings["hooks"]["UserPromptSubmit"] for h in group["hooks"] if "livedeck-selection" in h["command"]]
+    return [h for group in settings["hooks"]["UserPromptSubmit"] for h in group["hooks"] if "liv-selection" in h["command"]]
 
 
 def test_new_decks_get_the_selection_hook(tmp_path: Path):
-    """Both kinds of deck: a script that runs `livedeck sel DECK --hook` and a UserPromptSubmit entry naming it."""
+    """Both kinds of deck: a script that runs `liv sel DECK --hook` and a UserPromptSubmit entry naming it."""
     weekly_deck = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
     (tmp_path / "figs").mkdir()
     cli.main(["new", str(tmp_path / "talk"), "--from", str(tmp_path / "figs")])
     for folder in (weekly_deck, tmp_path / "talk"):
         settings = json.loads((folder / ".claude" / "settings.json").read_text())
         assert settings == {"hooks": {"UserPromptSubmit": [{"hooks": [{
-            "type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/livedeck-selection.sh', "timeout": 10}]}]}}
+            "type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/liv-selection.sh', "timeout": 10}]}]}}
         codex = json.loads((folder / ".codex" / "hooks.json").read_text())
         assert codex == {"hooks": {"UserPromptSubmit": [{"hooks": [guide.CODEX_HOOK_ENTRY]}]}}
         agy = json.loads((folder / ".agents" / "hooks.json").read_text())
         assert agy == {guide.AGY_HOOK_NAME: {"PreInvocation": [guide.AGY_HOOK_ENTRY]}}
-        script = folder / ".claude" / "hooks" / "livedeck-selection.sh"
-        assert os.access(script, os.X_OK) and '-m livedeck sel "$DECK" --hook' in script.read_text()
-        assert '-m livedeck sel "$DECK" --hook --antigravity' in script.read_text()
+        script = folder / ".claude" / "hooks" / "liv-selection.sh"
+        assert os.access(script, os.X_OK) and '-m liv sel "$DECK" --hook' in script.read_text()
+        assert '-m liv sel "$DECK" --hook --antigravity' in script.read_text()
 
 
 @pytest.mark.parametrize(("settings", "entry"), [(guide.SETTINGS, guide.HOOK_ENTRY), (guide.CODEX_SETTINGS, guide.CODEX_HOOK_ENTRY)])
@@ -98,23 +98,23 @@ def test_the_hook_is_merged_into_settings_that_are_there_and_added_once(tmp_path
     path = folder / settings
     before = json.dumps(mine, indent=4)
     path.write_text(before)
-    (folder / ".claude" / "hooks" / "livedeck-selection.sh").unlink()
+    (folder / ".claude" / "hooks" / "liv-selection.sh").unlink()
     cli.main(["guide", str(folder)])
     out = capsys.readouterr().out
-    assert ".claude/hooks/livedeck-selection.sh: written" in out and f"{settings}: selection hook added, the rest kept" in out
+    assert ".claude/hooks/liv-selection.sh: written" in out and f"{settings}: selection hook added, the rest kept" in out
     merged = json.loads(path.read_text())
     assert len(_ours(merged)) == 1 and merged["hooks"]["UserPromptSubmit"][0] == mine["hooks"]["UserPromptSubmit"][0]
     assert merged["hooks"]["UserPromptSubmit"][1] == {"hooks": [entry]}
     rest = {**merged, "hooks": {**merged["hooks"], "UserPromptSubmit": merged["hooks"]["UserPromptSubmit"][:1]}}
     assert rest == mine and list(merged) == list(mine), "everything else is as it was, in its order"
-    kept = list((folder / ".livedeck").glob(f"guide-*/{settings}"))
+    kept = list((folder / ".liv").glob(f"guide-*/{settings}"))
     assert len(kept) == 1 and kept[0].read_text() == before
     # again: nothing changes, nothing is added twice
     text = path.read_text()
     cli.main(["guide", str(folder)])
     assert f"{settings}: unchanged" in capsys.readouterr().out and path.read_text() == text
     assert all(what == "unchanged" for _, what in guide.install(folder, weekly=True))
-    # an entry of ours from an older livedeck is brought up to date where it is, with what the user added to it
+    # an entry of ours from an older liv is brought up to date where it is, with what the user added to it
     merged["hooks"]["UserPromptSubmit"][1]["hooks"][0].update(timeout=99, statusMessage="reading the selection")
     path.write_text(json.dumps(merged))
     guide.install(folder, weekly=True)
@@ -160,11 +160,11 @@ def test_the_hook_script_prints_the_selection_or_nothing_and_never_fails(tmp_pat
         bg.session.page_stream("A", True)
         bg.session.set_state({"slide": "this-week", "step": 1, "selection": "title", "tab": "A", "ago": 90_000})
         code, out, err = run()
-        assert (code, err) == (0, "") and out == (f"livedeck selection: p2 this-week / title (title), selected 1 min ago; the editor page "
+        assert (code, err) == (0, "") and out == (f"liv selection: p2 this-week / title (title), selected 1 min ago; the editor page "
                                                   f"is open. Details: '{folder}/ld' sel '{folder}'\n")
-        (folder / "deck.yaml").write_text("livedeck: 1\nslides: [")
+        (folder / "deck.yaml").write_text("liv: 1\nslides: [")
         assert run() == (0, "", "")                                # a deck that does not load
-    stray = tmp_path / "stray" / ".claude" / "hooks" / "livedeck-selection.sh"       # a copy with no deck around it
+    stray = tmp_path / "stray" / ".claude" / "hooks" / "liv-selection.sh"       # a copy with no deck around it
     stray.parent.mkdir(parents=True)
     stray.write_text(script.read_text())
     stray.chmod(0o755)
@@ -187,7 +187,7 @@ def test_antigravity_hook_merges_and_leaves_unmergeable_alone(tmp_path: Path, ca
     assert list(merged) == [*mine, guide.AGY_HOOK_NAME]
     assert {k: merged[k] for k in mine} == mine
     assert merged[guide.AGY_HOOK_NAME] == {"PreInvocation": [guide.AGY_HOOK_ENTRY]}
-    kept = list((folder / ".livedeck").glob(f"guide-*/{guide.AGY_SETTINGS}"))
+    kept = list((folder / ".liv").glob(f"guide-*/{guide.AGY_SETTINGS}"))
     assert len(kept) == 1 and kept[0].read_text() == before
     # idempotent on re-run
     text = path.read_text()
@@ -201,7 +201,7 @@ def test_antigravity_hook_merges_and_leaves_unmergeable_alone(tmp_path: Path, ca
     updated = json.loads(path.read_text())
     assert updated[guide.AGY_HOOK_NAME] == {"enabled": False, "PreInvocation": [{**guide.AGY_HOOK_ENTRY, "note": "mine"}]}
     # unmergeable files are left alone; empty file gets the hook
-    for bad in ("{ not json", '["a list"]', '{"livedeck-selection": []}', '{"livedeck-selection": {"PreInvocation": {}}}'):
+    for bad in ("{ not json", '["a list"]', '{"liv-selection": []}', '{"liv-selection": {"PreInvocation": {}}}'):
         path.write_text(bad)
         result = dict(guide.install(folder, weekly=True))
         assert result[guide.AGY_SETTINGS].startswith("kept as it is: ") and path.read_text() == bad
@@ -230,11 +230,11 @@ def test_antigravity_hook_command_runs_from_agents_dir_and_emits_json(tmp_path: 
         bg.session.page_stream("A", True)
         bg.session.set_state({"slide": "this-week", "step": 1, "selection": "title", "tab": "A", "ago": 90_000})
         code, data, err = run(0)
-        expected = (f"livedeck selection: p2 this-week / title (title), selected 1 min ago; the editor page "
+        expected = (f"liv selection: p2 this-week / title (title), selected 1 min ago; the editor page "
                     f"is open. Details: '{folder}/ld' sel '{folder}'")
         assert (code, err) == (0, "") and data == {"injectSteps": [{"systemMessage": {"systemMessage": expected}}]}
         assert run(1) == (0, {}, "")                                # mid-turn invocation skipped
-        (folder / "deck.yaml").write_text("livedeck: 1\nslides: [")
+        (folder / "deck.yaml").write_text("liv: 1\nslides: [")
         assert run(0) == (0, {}, "")                                # broken deck still emits {}
     (folder / guide.HOOK).unlink()
     assert run(0) == (0, {}, "")                                    # missing script still emits {}
@@ -246,12 +246,12 @@ def test_guide_print_needs_no_deck(tmp_path: Path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     cli.main(["guide", "--print", "making"])
     out = capsys.readouterr().out
-    assert out == (guide.WEB / "CLAUDE_MAKING.md").read_text() and out.startswith("# Making a livedeck deck")
+    assert out == (guide.WEB / "CLAUDE_MAKING.md").read_text() and out.startswith("# Making a liv deck")
     cli.main(["guide", "--print", "cache-brief"])
     brief = capsys.readouterr().out
     weekly_text = (guide.WEB / "CLAUDE_WEEKLY.md").read_text()
     assert brief.startswith(guide.BRIEF_HEADING) and brief in weekly_text and brief.count("\n## ") == 0
-    assert "> Build the livedeck figure cache for one figure." in brief and "> 8. Reply in at most 12 lines" in brief
+    assert "> Build the liv figure cache for one figure." in brief and "> 8. Reply in at most 12 lines" in brief
     assert weekly_text.count(guide.BRIEF_HEADING) == 1                       # the heading the extraction rests on
     cli.main(["guide", "--print", "deck"])
     assert capsys.readouterr().out == (guide.WEB / "CLAUDE_DECK.md").read_text()
@@ -271,25 +271,25 @@ def test_guide_print_needs_no_deck(tmp_path: Path, capsys, monkeypatch):
 
 
 def test_a_plain_deck_gets_ld_and_a_launch_entry(tmp_path: Path, capsys):
-    """`livedeck new` gives a plain deck what a weekly one has: ./ld (this livedeck, from inside the deck) and a
+    """`liv new` gives a plain deck what a weekly one has: ./ld (this liv, from inside the deck) and a
     .claude/launch.json for the browser pane; `guide DIR` gives an `ld` to a deck that has none and leaves one alone."""
     plain = tmp_path / "plain"
     cli.main(["new", str(plain), "--title", "A plain deck"])
-    assert os.access(plain / "ld", os.X_OK) and "(written by `livedeck new`)" in (plain / "ld").read_text()
+    assert os.access(plain / "ld", os.X_OK) and "(written by `liv new`)" in (plain / "ld").read_text()
     run = subprocess.run([str(plain / "ld"), "check", str(plain)], capture_output=True, text=True, cwd=tmp_path)
     assert run.returncode == 0 and "2 slides" in run.stdout
     launch = json.loads((plain / ".claude" / "launch.json").read_text())["configurations"][0]
-    assert launch["name"] == "deck-plain" and launch["runtimeArgs"][:4] == ["-m", "livedeck", "serve", str(plain)]
+    assert launch["name"] == "deck-plain" and launch["runtimeArgs"][:4] == ["-m", "liv", "serve", str(plain)]
     week = Path(weekly.new_deck(tmp_path / "2026-10-15")["dir"])          # a weekly deck's are as they were
-    assert "(written by `livedeck new --weekly`)" in (week / "ld").read_text()
+    assert "(written by `liv new --weekly`)" in (week / "ld").read_text()
     assert json.loads((week / ".claude" / "launch.json").read_text())["configurations"][0]["name"] == "weekly-2026-10-15"
     assert (week / "ld").read_text().splitlines()[2:] == (plain / "ld").read_text().splitlines()[2:]
     bare = tmp_path / "bare"
     bare.mkdir()
-    (bare / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: only, template: text, title: One slide}\n")
+    (bare / "deck.yaml").write_text("liv: 1\nslides:\n  - {id: only, template: text, title: One slide}\n")
     capsys.readouterr()
     cli.main(["guide", str(bare)])
-    assert "ld: written" in capsys.readouterr().out and "(written by `livedeck guide`)" in (bare / "ld").read_text()
+    assert "ld: written" in capsys.readouterr().out and "(written by `liv guide`)" in (bare / "ld").read_text()
     (bare / "ld").write_text("#!/bin/sh\n# mine\n")
     cli.main(["guide", str(bare)])
     assert "ld:" not in capsys.readouterr().out and (bare / "ld").read_text() == "#!/bin/sh\n# mine\n"
@@ -306,7 +306,7 @@ def test_the_guides_name_no_path_of_one_machine_and_keep_the_rules():
         # the standard clone is named once, where the making guide says what a deck's ld falls back to
         assert text.count("code/presentation") == (1 if name == "CLAUDE_MAKING.md" else 0), name
     flat = " ".join(making.split())
-    for rule in ("`livedeck allow` is the user's; you never run it", "--keep-edits` when every edit in that list is one the user asked for",
+    for rule in ("`liv allow` is the user's; you never run it", "--keep-edits` when every edit in that list is one the user asked for",
                  "Never `--discard-edits` on your own", "Read anything, write only inside DECK", "nothing shrinks to fit",
                  "Lint is a badge and never stops a build", "Ids are never renamed"):
         assert rule in flat, rule
@@ -319,6 +319,6 @@ def test_the_guides_name_no_path_of_one_machine_and_keep_the_rules():
                  "Never run `allow` yourself, in any form", "Without the word the deck is whole", "reported, not fixed"):
         assert step in flat, step
     deck_guide = (guide.WEB / "CLAUDE_DECK.md").read_text()
-    assert "`livedeck guide --print ops`" in deck_guide and "A figure reported as `copied` waits as well" in deck_guide
+    assert "`liv guide --print ops`" in deck_guide and "A figure reported as `copied` waits as well" in deck_guide
     assert "`DECK/ld guide --print cache-brief`" in " ".join((guide.WEB / "agents" / "figure-cache.md").read_text().split())
     assert "`./ld guide --print making`" in (guide.WEB / "CLAUDE_DECK.md").read_text()

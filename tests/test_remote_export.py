@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import bundle, export, htmldoc, remote_cfg, remote_sync, yamlio
-from livedeck.model import Deck, DeckError
+from liv import bundle, export, htmldoc, remote_cfg, remote_sync, yamlio
+from liv.model import Deck, DeckError
 
-SIBLING_REMOTE = Path("/Users/rc/code/slides-remote")
-VENDOR_DIR = Path(__file__).resolve().parents[1] / "src" / "livedeck" / "web" / "remote"
+SIBLING_REMOTE = Path.home() / "code" / "slides-remote"
+VENDOR_DIR = Path(__file__).resolve().parents[1] / "src" / "liv" / "web" / "remote"
 
 SYNTH_PRIMARY = "https://example-primary.invalid"
 SYNTH_BACKUP = "https://example-backup.invalid"
@@ -25,7 +25,7 @@ def _make_folder_deck(tmp_path: Path) -> Path:
     deck_dir.mkdir(parents=True, exist_ok=True)
     yamlio.dump(
         {
-            "livedeck": 2,
+            "liv": 2,
             "meta": {"title": "Remote Export Test"},
             "slides": [
                 {
@@ -46,8 +46,8 @@ def _make_folder_deck(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _isolate_remote_env(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_DISABLE_DOTENV_FALLBACK", "1")
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(tmp_path / "no-such-remote.json"))
+    monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(tmp_path / "no-such-remote.json"))
     for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(var, raising=False)
 
@@ -149,7 +149,7 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
         "PRESENTER_KEY=dotenv-synthetic-key-1234\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("LIVEDECK_DISABLE_DOTENV_FALLBACK", raising=False)
+    monkeypatch.delenv("LIV_DISABLE_DOTENV_FALLBACK", raising=False)
 
     # Level 4: dotenv fallback
     c4 = remote_cfg.load_config(dotenv_path=dotenv_file)
@@ -159,9 +159,9 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
         "presenter_key": "dotenv-synthetic-key-1234",
     }
 
-    # Level 3: remote.json (via XDG_CONFIG_HOME and LIVEDECK_REMOTE_CONFIG) beats dotenv
+    # Level 3: remote.json (via XDG_CONFIG_HOME and LIV_REMOTE_CONFIG) beats dotenv
     xdg = tmp_path / "xdg"
-    xdg_cfg = xdg / "livedeck" / "remote.json"
+    xdg_cfg = xdg / "liv" / "remote.json"
     xdg_cfg.parent.mkdir(parents=True)
     xdg_cfg.write_text(
         json.dumps(
@@ -172,7 +172,7 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    monkeypatch.delenv("LIVEDECK_REMOTE_CONFIG", raising=False)
+    monkeypatch.delenv("LIV_REMOTE_CONFIG", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     c3_xdg = remote_cfg.load_config(dotenv_path=dotenv_file)
     assert c3_xdg["primary_relay"] == "https://xdg-primary.invalid"
@@ -181,7 +181,7 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
 
     custom_cfg = tmp_path / "custom-remote.json"
     custom_cfg.write_text(json.dumps({"backup_relay": "https://json-backup.invalid"}), encoding="utf-8")
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(custom_cfg))
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(custom_cfg))
     c3_custom = remote_cfg.load_config(dotenv_path=dotenv_file)
     assert c3_custom["primary_relay"] == "https://dotenv-primary.invalid"
     assert c3_custom["backup_relay"] == "https://json-backup.invalid"
@@ -207,11 +207,11 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
         "presenter_key": "override-synthetic-key",
     }
 
-    # LIVEDECK_DISABLE_DOTENV_FALLBACK=1 suppresses dotenv
-    monkeypatch.setenv("LIVEDECK_DISABLE_DOTENV_FALLBACK", "1")
+    # LIV_DISABLE_DOTENV_FALLBACK=1 suppresses dotenv
+    monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
     monkeypatch.delenv("PRIMARY_RELAY", raising=False)
     monkeypatch.delenv("PRESENTER_KEY", raising=False)
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(tmp_path / "missing.json"))
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(tmp_path / "missing.json"))
     assert remote_cfg.load_config(dotenv_path=dotenv_file) == {
         "primary_relay": "",
         "backup_relay": "",
@@ -262,7 +262,7 @@ def test_export_html_profiles_and_leak_detection(monkeypatch, tmp_path: Path):
     }
     pres_html = pres_out.read_text(encoding="utf-8")
     assert SYNTH_KEY not in pres_html
-    assert 'id="livedeck-remote-js"' in pres_html
+    assert 'id="liv-remote-js"' in pres_html
     assert "SlideRemote" in pres_html
     assert htmldoc.parse_remote_defaults(pres_html) == {
         "relayBase": SYNTH_PRIMARY,
@@ -282,7 +282,7 @@ def test_export_html_profiles_and_leak_detection(monkeypatch, tmp_path: Path):
         "leaks_checked": True,
     }
     pub_html = pub_out.read_text(encoding="utf-8")
-    assert 'id="livedeck-remote-js"' in pub_html
+    assert 'id="liv-remote-js"' in pub_html
     assert htmldoc.parse_remote_defaults(pub_html) == {"publicMode": True}
     assert SYNTH_PRIMARY not in pub_html
     assert SYNTH_BACKUP not in pub_html
@@ -295,12 +295,12 @@ def test_export_html_profiles_and_leak_detection(monkeypatch, tmp_path: Path):
     assert "recipe" not in doc_pub["slides"][0]
     remote_cfg.assert_no_public_leaks(pub_html)
 
-    # 3. --no-remote omits #livedeck-remote-js completely and hides #btn-remote
+    # 3. --no-remote omits #liv-remote-js completely and hides #btn-remote
     norem_out = tmp_path / "no-remote.html"
     norem_res = export.export_html(deck_dir, norem_out, no_remote=True)
     assert norem_res["ok"] is True
     norem_html = norem_out.read_text(encoding="utf-8")
-    assert 'id="livedeck-remote-js"' not in norem_html
+    assert 'id="liv-remote-js"' not in norem_html
     assert 'id="btn-remote"' in norem_html
     assert 'id="btn-remote" title="Phone remote (R)" hidden' in norem_html
 
@@ -312,15 +312,15 @@ def test_assert_no_public_leaks_catches_synthetic_leaks():
 
     # Placeholder workers.dev and tailnet hosts from remote.js UI placeholders are allowed
     safe_html = (
-        '<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={"publicMode":true};'
+        '<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={"publicMode":true};'
         '/* https://slides-remote.you.workers.dev https://machine.tailnet.ts.net:10000 */</script>'
     )
     remote_cfg.assert_no_public_leaks(safe_html, cfg)
 
     bad_cases = [
-        ('<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={"relayBase":"https://x.invalid"};</script>', {}),
-        ('<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={"backupRelay":"https://x.invalid"};</script>', {}),
-        ('<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={"claimRelay":"https://x.invalid"};</script>', {}),
+        ('<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={"relayBase":"https://x.invalid"};</script>', {}),
+        ('<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={"backupRelay":"https://x.invalid"};</script>', {}),
+        ('<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={"claimRelay":"https://x.invalid"};</script>', {}),
         ("<html>https://custom-relay.workers.dev/ws</html>", {}),
         ("<html>https://mybox.tail1234.ts.net/app</html>", {}),
         (f"<html>{SYNTH_KEY}</html>", cfg),
@@ -339,7 +339,7 @@ def test_export_html_refuses_when_slide_contains_secret_in_public_mode(monkeypat
     deck_dir.mkdir()
     yamlio.dump(
         {
-            "livedeck": 2,
+            "liv": 2,
             "slides": [{"id": "s1", "template": "text", "title": "Leak", "body": f"Join {SYNTH_PRIMARY}"}],
         },
         deck_dir / "deck.yaml",
@@ -380,8 +380,8 @@ def test_compact_rekeys_resolved_background_widgets_and_html_comment_escaping(tm
     import io
     import re
     from PIL import Image, ImageDraw
-    from livedeck.model import _to_ruamel
-    from livedeck import theme as theme_mod
+    from liv.model import _to_ruamel
+    from liv import theme as theme_mod
 
     def make_png(color_offset: int) -> bytes:
         im = Image.new("RGB", (400, 300), (240, 240, 240))
@@ -408,7 +408,7 @@ def test_compact_rekeys_resolved_background_widgets_and_html_comment_escaping(tm
         font_key: "data:font/woff2;base64," + base64.b64encode(font_bytes).decode("ascii"),
     }
     doc_dict = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Compact <!-- Escape Test"},
         "theme": {
             "font_faces": [{"family": "InMemCustom", "src": "fonts/custom.woff2", "weight": 400, "style": "normal"}],
@@ -456,14 +456,14 @@ def test_compact_rekeys_resolved_background_widgets_and_html_comment_escaping(tm
 
     out_html = bundle.bundle_html(deck, public=True, strip_notes=True, compact=True)
     # 1. HTML comment escape in JSON and script escaping
-    doc_raw_m = re.search(r'<script id="livedeck-doc" type="application/json">(.*?)</script>', out_html, re.S)
+    doc_raw_m = re.search(r'<script id="liv-doc" type="application/json">(.*?)</script>', out_html, re.S)
     assert doc_raw_m is not None
     assert "<!--" not in doc_raw_m.group(1)
     assert r"\u003c!--" in doc_raw_m.group(1)
     assert "<!--" not in bundle._escape_script('console.log("<!-- </script>");')
 
     # 2. Custom font resolved from in-memory asset_index without fonts/ on disk
-    fonts_m = re.search(r'<style id="livedeck-fonts">(.*?)</style>', out_html, re.S)
+    fonts_m = re.search(r'<style id="liv-fonts">(.*?)</style>', out_html, re.S)
     assert fonts_m is not None
     assert 'font-family:"InMemCustom"' in fonts_m.group(1)
     assert "data:font/woff2;base64," in fonts_m.group(1)
@@ -473,8 +473,8 @@ def test_compact_rekeys_resolved_background_widgets_and_html_comment_escaping(tm
     assert "source" not in doc_out["slides"][0]["extras"][0]
     assert "recipe" not in doc_out["slides"][0]["extras"][0]
 
-    # 4. Compact rekeyed background.asset_id, widget poster/poster_asset_id, and html/css/js in #livedeck-resolved
-    res_m = re.search(r'<script id="livedeck-resolved" type="application/json">(.*?)</script>', out_html, re.S)
+    # 4. Compact rekeyed background.asset_id, widget poster/poster_asset_id, and html/css/js in #liv-resolved
+    res_m = re.search(r'<script id="liv-resolved" type="application/json">(.*?)</script>', out_html, re.S)
     assert res_m is not None
     res_out = json.loads(res_m.group(1))
     s1_res = res_out["slides"][0]
@@ -530,7 +530,7 @@ def test_standalone_html_assets_not_shadowed_by_sibling_files(tmp_path: Path):
     (deck_dir / "figures" / "plot.png").write_bytes(orig_png)
     yamlio.dump(
         {
-            "livedeck": 2,
+            "liv": 2,
             "slides": [{"id": "s1", "template": "figure", "title": "Pic", "figure": {"src": "figures/plot.png"}}],
         },
         deck_dir / "deck.yaml",
@@ -563,7 +563,7 @@ def test_remote_json_supports_prederived_room_and_token(monkeypatch, tmp_path: P
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(cfg_file))
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(cfg_file))
 
     assert remote_cfg.is_configured() is True
     assert remote_cfg.load_defaults() == {
@@ -591,7 +591,7 @@ def test_remote_json_supports_prederived_room_and_token(monkeypatch, tmp_path: P
 
 
 def test_parse_remote_defaults_and_import_fallback(monkeypatch, tmp_path: Path):
-    from livedeck import importer
+    from liv import importer
 
     foreign_defaults = {
         "relayBase": SYNTH_PRIMARY,
@@ -629,7 +629,7 @@ def test_parse_remote_defaults_and_import_fallback(monkeypatch, tmp_path: Path):
 
 def test_server_present_injects_remote_defaults_and_info_fallback(monkeypatch, tmp_path: Path):
     import urllib.request
-    from livedeck import server
+    from liv import server
 
     embedded = {
         "relayBase": SYNTH_PRIMARY,

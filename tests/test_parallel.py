@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import ops
-from livedeck.httpbase import HttpError
-from livedeck.model import Deck, DeckChanged
-from livedeck.server import Session
+from liv import ops
+from liv.httpbase import HttpError
+from liv.model import Deck, DeckChanged
+from liv.server import Session
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 N = 8
@@ -19,7 +19,7 @@ N = 8
 @pytest.fixture
 def deck_dir(tmp_path: Path) -> Path:
     slides = "".join(f"  - id: s{i}\n    template: text\n    title: Title {i}\n" for i in range(N))
-    (tmp_path / "deck.yaml").write_text(f"livedeck: 1\nslides:\n{slides}", encoding="utf-8")
+    (tmp_path / "deck.yaml").write_text(f"liv: 1\nslides:\n{slides}", encoding="utf-8")
     return tmp_path
 
 
@@ -59,7 +59,7 @@ def test_commit_still_refuses_an_edit_of_the_same_text(deck_dir: Path):
 
 def test_the_editor_applies_onto_an_agent_edit_its_watcher_has_not_seen(deck_dir: Path):
     s = Session(deck_dir)
-    ops.commit(Deck.load(deck_dir), [_title(0, "Agent")])       # an agent's `livedeck op`, inside one watcher poll
+    ops.commit(Deck.load(deck_dir), [_title(0, "Agent")])       # an agent's `liv op`, inside one watcher poll
     s.apply(_title(1, "Browser"))
     assert _titles(deck_dir)[:2] == ["Agent", "Browser"]
     s.step("undo")                                              # undo takes back the editor's edit, not the agent's
@@ -83,12 +83,12 @@ def test_the_editor_reads_a_broken_file_once_and_a_fixed_one_at_once(deck_dir: P
 
 def test_parallel_cli_ops_keep_every_edit(deck_dir: Path):
     env = {**os.environ, "PYTHONPATH": str(SRC)}
-    procs = [subprocess.Popen([sys.executable, "-m", "livedeck", "op", str(deck_dir), json.dumps(_title(i, f"Agent {i}"))],
+    procs = [subprocess.Popen([sys.executable, "-m", "liv", "op", str(deck_dir), json.dumps(_title(i, f"Agent {i}"))],
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(N)]
     for p in procs:
         out, err = p.communicate(timeout=60)
         assert p.returncode == 0, err
     assert _titles(deck_dir) == [f"Agent {i}" for i in range(N)]
-    journal = (deck_dir / ".livedeck" / "journal.jsonl").read_text().splitlines()
+    journal = (deck_dir / ".liv" / "journal.jsonl").read_text().splitlines()
     assert len(journal) == N
-    assert not list(deck_dir.glob(".deck.yaml.*livedeck-tmp"))
+    assert not list(deck_dir.glob(".deck.yaml.*liv-tmp"))

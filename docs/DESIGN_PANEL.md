@@ -1,4 +1,4 @@
-# livedeck: design v1
+# liv: design v1
 
 Speed's architecture, coach's communication model, owner's safety and provenance; judge disagreements settled in Decisions 7, 9, 12.
 
@@ -23,23 +23,23 @@ Speed's architecture, coach's communication model, owner's safety and provenance
 
 **Renderers.** `web/js/render.js`: `renderSlide(slide, step, theme)`, keyed by element id and diffed per element, so a keystroke touches one node. The stage is 960x540 in pt units scaled by `transform: scale(k)`, never laid out in px. Templates are fixed-height CSS grid bands; an auto element sits in its band, a pinned one is `position:absolute`, so pinning never reflows siblings; remaining auto figures share the row equally. Figures use `object-fit: contain`; steps are `data-step`. Views: `/` editor (stage, notes, filmstrip from live DOM at 0.15, lint, next step, timer); `/present` projector (fullscreen, committed ops only, deck in memory, survives server loss, resyncs); `/print?steps=all|final&appendix=1` (one page per slide-step, `break-after: page`, `@page {size: 960pt 540pt; margin: 0}`, `print-color-adjust: exact`, no transforms, no SSE); `/snapshot` (all pages at scale 1, waits for `document.fonts.ready` and images, writes layout JSON into `<pre id=layout>`); `/handout` (960x720 pages: slide, notes, provenance).
 
-**Export.** `export.py` starts a temporary server if none runs, runs `chrome --headless=new --print-to-pdf=OUT --no-pdf-header-footer --virtual-time-budget=5000 http://127.0.0.1:PORT/print?...`, then rewrites `/CreationDate` and `/ModDate` to fixed bytes; `layout.json` comes from `--dump-dom` of `/snapshot`; `shot` uses `--screenshot`. Rasters downsample to 2x box width into `.livedeck/cache/<sha>.png`; SVG stays vector through `<img>`; PDF figures convert once at import with `pdftocairo -svg`.
+**Export.** `export.py` starts a temporary server if none runs, runs `chrome --headless=new --print-to-pdf=OUT --no-pdf-header-footer --virtual-time-budget=5000 http://127.0.0.1:PORT/print?...`, then rewrites `/CreationDate` and `/ModDate` to fixed bytes; `layout.json` comes from `--dump-dom` of `/snapshot`; `shot` uses `--screenshot`. Rasters downsample to 2x box width into `.liv/cache/<sha>.png`; SVG stays vector through `<img>`; PDF figures convert once at import with `pdftocairo -svg`.
 
-**Server.** `ThreadingHTTPServer`: `GET /api/deck`; `POST /api/op` (validate, check `expect`, apply to the ruamel model, append `.livedeck/journal.jsonl`, bump `rev`, broadcast); `GET /events` (SSE: `op`, `replace_slide`, `error`, `rev`); `POST /api/layout` (measured model after each layout settles); `POST /api/state` (slide, step, selection). Writer: 300 ms debounce, dump to tmp, reload, deep-compare with the intended model, rename; a mismatch is refused with a banner. Watcher: stat `deck.yaml`, `theme.yaml` and the figures listing every 300 ms; own writes recognized by content hash; schema check first (syntax error = banner with its line, last good state stays); diff by slide id and broadcast `replace_slide` only for changed slides, so an open inline edit survives.
+**Server.** `ThreadingHTTPServer`: `GET /api/deck`; `POST /api/op` (validate, check `expect`, apply to the ruamel model, append `.liv/journal.jsonl`, bump `rev`, broadcast); `GET /events` (SSE: `op`, `replace_slide`, `error`, `rev`); `POST /api/layout` (measured model after each layout settles); `POST /api/state` (slide, step, selection). Writer: 300 ms debounce, dump to tmp, reload, deep-compare with the intended model, rename; a mismatch is refused with a banner. Watcher: stat `deck.yaml`, `theme.yaml` and the figures listing every 300 ms; own writes recognized by content hash; schema check first (syntax error = banner with its line, last good state stays); diff by slide id and broadcast `replace_slide` only for changed slides, so an open inline edit survives.
 
 **Files.**
 ```
-livedeck/   cli.py server.py model.py ops.py lint.py export.py figures.py importer.py watcher.py
+liv/   cli.py server.py model.py ops.py lint.py export.py figures.py importer.py watcher.py
 web/        index.html present.html print.html snapshot.html handout.html js/ css/
 fonts/      SourceSerif4-*.woff2 SourceSans3-*.woff2
 tests/      fixtures/talk_calibration/ fixtures/v0/ golden/
-<deck>/     deck.yaml theme.yaml figures/ recipes/ CLAUDE.md .livedeck/{state,layout,lint}.json journal.jsonl cache/  build/
+<deck>/     deck.yaml theme.yaml figures/ recipes/ CLAUDE.md .liv/{state,layout,lint}.json journal.jsonl cache/  build/
 ```
 
 ## deck.yaml
 
 ```yaml
-livedeck: 1
+liv: 1
 meta: {title: Learning by watching, author: Ruidong Chen, date: 2026-10-14}
 theme: theme.yaml
 agenda:                               # every agenda slide renders this list
@@ -122,7 +122,7 @@ Colour tokens: ink, paper, muted, accent, bar. The `figure` template gives the f
 
 ## Lint rules
 
-Lines are `{slide, el, rule, value, fix}`; badges, never blockers; `livedeck lint` exits 1 on errors; measured rules read `layout.json`.
+Lines are `{slide, el, rule, value, fix}`; badges, never blockers; `liv lint` exits 1 on errors; measured rules read `layout.json`.
 
 | rule | threshold | one-click fix |
 | --- | --- | --- |
@@ -157,23 +157,23 @@ Calibration test: `tests/fixtures/talk_calibration` (the talk's sizes and word c
 
 ## Claude Code integration
 
-**The agent reads** `CLAUDE.md` (schema, ops, budgets, keys; generated by `new`), `deck.yaml`, `theme.yaml`, `.livedeck/state.json` (`{slide, step, selection, rev}`, resolving "this slide"), `.livedeck/lint.json`, `.livedeck/layout.json`, `.livedeck/journal.jsonl`, `build/export.log`, `shot` PNGs, `git log`. It edits `deck.yaml`, `theme.yaml`, `recipes/*.py`, `figures/` directly or through `op`.
+**The agent reads** `CLAUDE.md` (schema, ops, budgets, keys; generated by `new`), `deck.yaml`, `theme.yaml`, `.liv/state.json` (`{slide, step, selection, rev}`, resolving "this slide"), `.liv/lint.json`, `.liv/layout.json`, `.liv/journal.jsonl`, `build/export.log`, `shot` PNGs, `git log`. It edits `deck.yaml`, `theme.yaml`, `recipes/*.py`, `figures/` directly or through `op`.
 
 **CLI.**
-- `livedeck serve [DIR] [--port 8781] [--open] [--present]`
-- `livedeck export OUT.pdf [--final] [--no-appendix] [--handout] [--dir DIR]`
-- `livedeck shot SLIDE [--step N] [--scale 2] OUT.png`
-- `livedeck show SLIDE --json` (resolved elements, boxes, steps, lint)
-- `livedeck outline [--json]`
-- `livedeck lint [--json] [--measure] [--slide ID]` (exit 1 on errors; `--measure` runs headless when `layout.json` is stale)
-- `livedeck check [--json]` (schema, ids, files; line numbers)
-- `livedeck fmt [--check]` (idempotent)
-- `livedeck op [--dry-run] [--expect-rev N] JSON|-` (JSON lines on stdin; the GUI's code path; `--dry-run` prints the YAML diff)
-- `livedeck new [DIR] --from FIGURES_DIR [--title T]` (one `figure` slide per file, title "Claim...", takeaway "So what...")
-- `livedeck import slides.py [--out deck.yaml]` (bullets and headings to notes, source to `source`)
-- `livedeck figures [--stale]`; `livedeck figures redraw [--stale|--all]` (updates `sha`)
-- `livedeck save [-m MSG]` (commit; default message is the journal since the last commit)
-- `livedeck verify [--rev REV]` (export twice, compare bytes; with `--rev`: worktree export, `layout.json` to 0.01 pt, 72 dpi pixels to 0.1%)
+- `liv serve [DIR] [--port 8781] [--open] [--present]`
+- `liv export OUT.pdf [--final] [--no-appendix] [--handout] [--dir DIR]`
+- `liv shot SLIDE [--step N] [--scale 2] OUT.png`
+- `liv show SLIDE --json` (resolved elements, boxes, steps, lint)
+- `liv outline [--json]`
+- `liv lint [--json] [--measure] [--slide ID]` (exit 1 on errors; `--measure` runs headless when `layout.json` is stale)
+- `liv check [--json]` (schema, ids, files; line numbers)
+- `liv fmt [--check]` (idempotent)
+- `liv op [--dry-run] [--expect-rev N] JSON|-` (JSON lines on stdin; the GUI's code path; `--dry-run` prints the YAML diff)
+- `liv new [DIR] --from FIGURES_DIR [--title T]` (one `figure` slide per file, title "Claim...", takeaway "So what...")
+- `liv import slides.py [--out deck.yaml]` (bullets and headings to notes, source to `source`)
+- `liv figures [--stale]`; `liv figures redraw [--stale|--all]` (updates `sha`)
+- `liv save [-m MSG]` (commit; default message is the journal since the last commit)
+- `liv verify [--rev REV]` (export twice, compare bytes; with `--rev`: worktree export, `layout.json` to 0.01 pt, 72 dpi pixels to 0.1%)
 
 **Ops** `{op, at: "slide/element", expect, ...}`: `set_text`, `set_box`, `reset_box`, `set_style`, `set_step`, `set_notes`, `set_figure`, `add_element`, `remove_element`, `set_template`, `set_focus`, `set_agenda`, `add_slide`, `duplicate_slide`, `extend_slide`, `remove_slide`, `move_slide`, `insert_section_slide`, `demote_to_notes`, `promote_to_takeaway`, `spill_to_appendix`, `split_steps`, `set_meta`. Direct YAML edits are legal: the watcher checks, re-renders changed slides, or shows the error line.
 

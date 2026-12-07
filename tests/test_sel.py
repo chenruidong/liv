@@ -1,4 +1,4 @@
-"""`livedeck sel` (selection.py, cli.cmd_sel): what the user has selected in the editor, how far the record can be
+"""`liv sel` (selection.py, cli.cmd_sel): what the user has selected in the editor, how far the record can be
 trusted, and for a figure its cache, draw.py line, data, settings and the command that redraws it; the one-line form
 the prompt hook prints."""
 import datetime as dt
@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cache, cli, figs, ops, selection, weekly
-from livedeck.model import Deck
-from livedeck.server import Background
+from liv import cache, cli, figs, ops, selection, weekly
+from liv.model import Deck
+from liv.server import Background
 
 DRAW = '''import argparse, json
 from pathlib import Path
@@ -63,7 +63,7 @@ def make_deck(tmp_path: Path, name: str = "2026-11-17") -> Path:
 
 @pytest.fixture
 def editor(deck: Path):
-    """An editor of the deck on a port its launch.json names, as `livedeck serve` runs one."""
+    """An editor of the deck on a port its launch.json names, as `liv serve` runs one."""
     bg = Background(deck, port=8940)
     (deck / ".claude" / "launch.json").write_text(json.dumps({"configurations": [{"name": "t", "port": bg.server.server_port}]}))
     yield bg
@@ -77,8 +77,8 @@ def page(deck: Path, sid: str) -> int:
 def record(deck: Path, slide, selection=None, step=1, ago: float = 5, **more) -> None:
     """state.json as an editor left it ``ago`` seconds ago."""
     at = (dt.datetime.now().astimezone() - dt.timedelta(seconds=ago)).isoformat(timespec="seconds")
-    (deck / ".livedeck").mkdir(exist_ok=True)
-    (deck / ".livedeck" / "state.json").write_text(json.dumps({"slide": slide, "step": step, "selection": selection, "at": at, **more}))
+    (deck / ".liv").mkdir(exist_ok=True)
+    (deck / ".liv" / "state.json").write_text(json.dumps({"slide": slide, "step": step, "selection": selection, "at": at, **more}))
 
 
 def select(bg: Background, slide, selection=None, step=1, ago: float = 5, tab: str = "A", opened: bool = True) -> None:
@@ -214,7 +214,7 @@ def test_several_elements_selected_at_once(deck: Path, editor: Background, capsy
     assert info["status"] == "selected" and info["exit"] == 0 and info["element"] is None and "figure" not in info
     assert [e["at"] for e in info["elements"]] == [f"{TWO}/auc", f"{TWO}/time", f"{TWO}/body"]
     line = sel(capsys, deck, "--hook")[1]
-    assert line.startswith(f"livedeck selection: p{n} {TWO} / 3 elements: auc (figure, figures/auc/figure.png), "
+    assert line.startswith(f"liv selection: p{n} {TWO} / 3 elements: auc (figure, figures/auc/figure.png), "
                            f"time (figure, figures/time/figure.png), body (body), step 1 of 3, selected "), line
     ops.commit(Deck.load(deck), [{"op": "remove_element", "at": f"{TWO}/time"}])
     code, out = sel(capsys, deck)
@@ -236,17 +236,17 @@ def test_the_hook_line(deck: Path, editor: Background, capsys):
     select(editor, TWO, "auc", step=2, ago=90)
     n = page(deck, TWO)
     code, out = sel(capsys, deck, "--hook")
-    assert code == 0 and out == (f"livedeck selection: p{n} {TWO} / auc (figure, figures/auc/figure.png), step 2 of 3, selected 1 min ago; "
+    assert code == 0 and out == (f"liv selection: p{n} {TWO} / auc (figure, figures/auc/figure.png), step 2 of 3, selected 1 min ago; "
                                  f"the editor page is open. Details: {deck}/ld sel {deck}\n")
     select(editor, ONE, ago=80)
-    assert sel(capsys, deck, "--hook")[1] == (f"livedeck selection: p{page(deck, ONE)} {ONE}, no element selected (figures on it: raster); "
+    assert sel(capsys, deck, "--hook")[1] == (f"liv selection: p{page(deck, ONE)} {ONE}, no element selected (figures on it: raster); "
                                              f"recorded 1 min ago; the editor page is open. Details: {deck}/ld sel {deck}\n")
     select(editor, TWO, "auc", ago=3 * 3600)
     assert "selected 3 h ago; the editor page is open" in sel(capsys, deck, "--hook")[1]
     editor.session.page_stream("A", False)                                 # stale: said by `sel`, not passed on with a prompt
     assert sel(capsys, deck, "--hook") == (0, "") and sel(capsys, deck)[0] == 4
     select(editor, TWO, "auc")
-    (deck / "deck.yaml").write_text("livedeck: 1\nslides: [")              # a deck that does not load
+    (deck / "deck.yaml").write_text("liv: 1\nslides: [")              # a deck that does not load
     assert sel(capsys, deck, "--hook") == (0, "")
     assert sel(capsys, deck.parent / "no-such-deck", "--hook") == (0, "")
 
@@ -268,7 +268,7 @@ def test_the_antigravity_hook_json(deck: Path, editor: Background, capsys, monke
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0})))
     code, out = sel(capsys, deck, "--hook", "--antigravity")
     assert code == 0 and json.loads(out) == {"injectSteps": [{"systemMessage": {"systemMessage": (
-        f"livedeck selection: p{n} {TWO} / auc (figure, figures/auc/figure.png), step 2 of 3, selected 1 min ago; "
+        f"liv selection: p{n} {TWO} / auc (figure, figures/auc/figure.png), step 2 of 3, selected 1 min ago; "
         f"the editor page is open. Details: {deck}/ld sel {deck}")}}]}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 1})))
     assert sel(capsys, deck, "--hook", "--antigravity") == (0, "{}\n")     # mid-turn model call skipped
@@ -299,13 +299,13 @@ def test_the_printed_commands_run_as_they_stand_in_a_path_with_spaces(tmp_path: 
     monkeypatch.setattr(cli.sys, "executable", "/opt/my python/bin/python")
     src = Path(cli.__file__).resolve().parents[1]
     (spaced / "ld").unlink()
-    assert cli._program(Deck.load(spaced), str(spaced)) == f"PYTHONPATH={shlex.quote(str(src))} '/opt/my python/bin/python' -m livedeck"
+    assert cli._program(Deck.load(spaced), str(spaced)) == f"PYTHONPATH={shlex.quote(str(src))} '/opt/my python/bin/python' -m liv"
 
 
 def test_a_talk_deck_without_cache_or_provider(tmp_path: Path, capsys, monkeypatch):
     """A talk deck's figures have no cache: `sel` still names the figure, says why no redraw is possible, and the
-    commands it prints run as they stand: through the deck's `ld` (`livedeck new` writes one), and in a deck without
-    one through `livedeck` where it is installed, else this python and source."""
+    commands it prints run as they stand: through the deck's `ld` (`liv new` writes one), and in a deck without
+    one through `liv` where it is installed, else this python and source."""
     (tmp_path / "figs").mkdir()
     Image.new("RGB", (400, 300), "white").save(tmp_path / "figs" / "spikes.png")
     talk = tmp_path / "talk"
@@ -317,9 +317,9 @@ def test_a_talk_deck_without_cache_or_provider(tmp_path: Path, capsys, monkeypat
     assert cli._program(Deck.load(talk), "DIR") == "DIR/ld"
     (talk / "ld").unlink()                                                     # a deck made before `new` wrote one
     monkeypatch.setattr("shutil.which", lambda name: None)
-    assert cli._program(Deck.load(talk), "DIR") == f"PYTHONPATH={Path(cli.__file__).resolve().parents[1]} {sys.executable} -m livedeck"
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/livedeck")
-    assert cli._program(Deck.load(talk), "DIR") == "livedeck"
+    assert cli._program(Deck.load(talk), "DIR") == f"PYTHONPATH={Path(cli.__file__).resolve().parents[1]} {sys.executable} -m liv"
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/liv")
+    assert cli._program(Deck.load(talk), "DIR") == "liv"
 
 
 def test_resolve_and_ages():
@@ -329,7 +329,7 @@ def test_resolve_and_ages():
              "elements": [{"id": "f", "kind": "image", "role": "figure", "src": "figures/f.png"}]}
     rec = {"state": {"slide": "s", "step": 1, "selection": "f", "at": "not a time"}, "editor": "http://x", "open": None, "source": "file"}
     info = selection.resolve({"slides": [slide]}, rec)
-    assert info["status"] == "stale" and "an older livedeck" in info["why"] and info["age_s"] is None   # no time: never current
+    assert info["status"] == "stale" and "an older liv" in info["why"] and info["age_s"] is None   # no time: never current
     info = selection.resolve({"slides": [slide]}, dict(rec, open=True))
     assert info["status"] == "selected" and selection.where(info) == "s (hidden, no page)"
     assert selection.EXIT == {"selected": 0, "slide": 3, "gone": 4, "stale": 4, "none": 5}

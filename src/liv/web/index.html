@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liv — Linked Interactive Visuals</title>
+<link rel="stylesheet" href="/web/css/stage.css">
+<style>/*LIV_FONTS*/</style>
+<link rel="stylesheet" href="/web/css/editor.css">
+</head>
+<body class="work">
+<header id="bar">
+  <div class="group">
+    <span class="brand" title="Linked Interactive Visuals">Liv</span>
+    <div id="file-menu-wrap">
+      <button id="file-menu-btn" class="btn tb-btn" type="button" aria-haspopup="menu" aria-expanded="false">File ▾</button>
+      <div id="file-menu" role="menu" hidden>
+        <button id="menu-new" type="button" role="menuitem">New…</button>
+        <button id="menu-open" type="button" role="menuitem">Open…</button>
+        <button id="menu-save" type="button" role="menuitem">Save (⌘S)</button>
+        <button id="menu-save-as" type="button" role="menuitem">Save As… (⇧⌘S)</button>
+        <hr class="menu-sep">
+        <button id="menu-export-html" type="button" role="menuitem">Export Public HTML…</button>
+        <button id="menu-export-pdf" type="button" role="menuitem">Export PDF (⌘E)</button>
+      </div>
+    </div>
+    <span id="deck-title" class="title"></span>
+    <span id="dirty-badge" class="pill quiet" hidden></span>
+    <span id="status" class="pill quiet">connecting…</span>
+    <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck. A dot on the slide marks the element and a badge above the slide counts them: click either to read the findings (lint never blocks anything)">—</span>
+    <span id="claude-sees" class="pill quiet" title="What &quot;this&quot; means to Claude Code: the slide and the element last selected in the editor">Claude sees: nothing selected</span>
+  </div>
+  <div class="group">
+    <button id="undo" class="btn" title="Undo (⌘Z)" disabled>Undo</button>
+    <button id="redo" class="btn" title="Redo (⇧⌘Z)" disabled>Redo</button>
+    <span class="sep"></span>
+    <button id="present" class="btn" title="Open the projector window (P)">Present</button>
+    <button id="remote-btn" class="btn tb-btn" title="Phone remote (R)"><span id="remote-dot"></span>Remote</button>
+    <button id="agent-btn" class="btn tb-btn" title="Agent chat (⌘J)"><span id="agent-dot"></span>Agent</button>
+    <button id="export" class="btn" title="Export the PDF (⌘E)">Export PDF</button>
+    <a id="pdf" class="btn" target="_blank" rel="noopener" hidden>Open PDF</a>
+    <button id="save" class="btn primary" title="Commit deck.yaml to git (⌘S)">Save</button>
+    <span class="sep"></span>
+    <button id="view" class="btn ghost" title="Toggle work / talk view (Tab)">Talk view</button>
+    <button id="help" class="btn ghost" title="Keys">?</button>
+    <span id="conn" title="connected"></span>
+  </div>
+</header>
+<div id="layout">
+  <nav id="film" aria-label="Slides">
+    <div class="film-head"><b>Slides</b><button data-act="grid" class="btn small">Grid</button><button id="add-slide" class="btn small" title="Add a slide after this one (⌥N; weekly decks: a point of this section)">+ slide</button></div>
+    <div id="thumbs"></div>
+  </nav>
+  <main id="main">
+    <div id="banner" hidden></div>
+    <div id="import-banner" class="work-banner is-importing" hidden>
+      <span class="import-left"><span class="spin-dot"></span><span id="import-msg">Importing presentation…</span></span>
+    </div>
+    <div id="recovery-banner" class="work-banner is-recovery" hidden>
+      <span id="recovery-msg">Unsaved edits from a previous session were found.</span>
+      <span class="banner-actions">
+        <button id="btn-recover-apply" class="btn small primary" type="button">Recover unsaved edits</button>
+        <button id="btn-recover-discard" class="btn small" type="button">Discard draft</button>
+      </span>
+    </div>
+    <div id="conflict-banner" class="work-banner is-conflict" hidden>
+      <span id="conflict-msg">This file changed on disk while you have unsaved edits.</span>
+      <span class="banner-actions">
+        <button id="btn-conflict-reload" class="btn small" type="button">Reload from disk</button>
+        <button id="btn-conflict-saveas" class="btn small" type="button">Save As…</button>
+        <button id="btn-conflict-force" class="btn small danger" type="button">Overwrite disk</button>
+      </span>
+    </div>
+    <div id="slide-head">
+      <span id="slide-no" class="no"></span>
+      <span id="slide-id" class="mono"></span>
+      <select id="template" class="btn small" title="Template (⌥1…6)"></select>
+      <span id="slide-badges"></span>
+      <span class="grow"></span>
+      <button class="btn small" data-act="insert-text" title="Add a text box">+ text</button>
+      <button class="btn small" data-act="insert-takeaway" title="Add the takeaway bar (figure and free slides)">+ takeaway</button>
+      <button class="btn small" data-act="insert-bullet" title="Add a bullet at the current step" hidden>+ bullet</button>
+      <button class="btn small" data-act="insert-rect" title="Add a rectangle shape">+ shape</button>
+      <button class="btn small" data-act="insert-line" title="Add a line">+ line</button>
+      <button class="btn small" data-act="insert-arrow" title="Add an arrow">+ arrow</button>
+      <button class="btn small" data-act="insert-figure" title="Add a figure from the deck folder, or drop an image on the slide">+ figure</button>
+      <button class="btn small" data-act="duplicate" title="Duplicate this slide (⌘D with nothing selected)">Dup</button>
+      <button class="btn small" data-act="hide" title="Hide / show in present and export">Hide</button>
+      <button class="btn small danger" data-act="delete-slide" title="Delete this slide">Del</button>
+    </div>
+    <div id="stage-wrap">
+      <div id="stage-box">
+        <div class="stage" id="stage"></div>
+        <div id="overlay"></div>
+      </div>
+    </div>
+    <div id="steps">
+      <button class="btn small" data-act="prev-step" title="Previous step (,)">◀</button>
+      <span id="step-dots"></span>
+      <button class="btn small" data-act="next-step" title="Next step (.)">▶</button>
+      <span id="step-label" class="muted"></span>
+      <span class="grow"></span>
+      <button class="btn small" data-act="zoom-out" title="Zoom out">−</button><button class="btn small" data-act="zoom-in" title="Zoom in">+</button><button class="btn small" data-act="zoom-fit">Fit</button><button class="btn small" data-act="zoom-100">100%</button>
+      <span id="zoom" class="muted"></span>
+    </div>
+  </main>
+  <aside id="side">
+    <section class="panel" id="panel-inspector">
+      <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
+      <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
+    </section>
+    <section class="panel" id="panel-figure" hidden>
+      <div id="figpanel"></div>
+    </section>
+    <details class="panel" id="object-panel"><summary data-act="layers">Layers</summary><div id="layers-list"></div></details>
+    <section class="panel grow" id="panel-notes">
+      <h3>Speaker notes <span class="muted">never projected</span></h3>
+      <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
+      <div id="sources"></div>
+    </section>
+  </aside>
+  <aside id="agent-panel" aria-label="Agent chat" hidden>
+    <div class="agent-head">
+      <h3>Agent</h3>
+      <select id="agent-select" class="btn small" aria-label="Agent CLI"></select>
+      <button id="agent-new" class="btn small" type="button" title="Start a new chat">New</button>
+      <button id="agent-close" class="btn small ghost" type="button" aria-label="Close agent chat">×</button>
+    </div>
+    <div id="agent-sel" class="agent-sel">Sees: nothing selected</div>
+    <div id="agent-cfg-note" class="agent-cfg" hidden></div>
+    <div id="agent-messages" class="agent-messages"></div>
+    <div class="agent-compose">
+      <textarea id="agent-input" rows="2" placeholder="Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)"></textarea>
+      <div class="agent-actions">
+        <span class="muted">Edits appear live · ⌘Z undoes</span>
+        <span class="grow"></span>
+        <button id="agent-stop" class="btn small danger" type="button" hidden>Stop</button>
+        <button id="agent-send" class="btn small primary" type="button">Send</button>
+      </div>
+    </div>
+  </aside>
+</div>
+<div id="ctx-menu" role="menu" hidden></div>
+<dialog id="find-dialog" aria-label="Find and replace">
+  <button class="dialog-close" data-close aria-label="Close">×</button>
+  <label>Find <input id="find-input" type="search"></label>
+  <label>Replace with <input id="replace-input"></label>
+  <div class="dialog-actions"><output id="find-count"></output><button id="find-prev">Previous</button><button id="find-next">Next</button><button id="replace-one">Replace</button><button id="replace-all">Replace all</button></div>
+</dialog>
+<dialog id="slide-grid" aria-label="Slide grid"><button class="dialog-close" data-close aria-label="Close">×</button><div class="grid-content"></div></dialog>
+<dialog id="palette" aria-label="Commands"><button class="dialog-close" data-close aria-label="Close">×</button><input id="palette-input" placeholder="Find a command" aria-label="Find a command"><div id="palette-list"></div></dialog>
+<dialog id="path-dialog" aria-label="File path">
+  <button class="dialog-close" data-close aria-label="Close">×</button>
+  <form id="path-dialog-form">
+    <h3 id="path-dialog-title">File path</h3>
+    <p id="path-dialog-desc" class="muted"></p>
+    <label class="path-field">Path
+      <input id="path-dialog-input" type="text" required autocomplete="off" spellcheck="false">
+    </label>
+    <div id="path-dialog-opts" class="dialog-options" hidden>
+      <label class="chk"><input id="path-dialog-strip-notes" type="checkbox"> Strip speaker notes and sources</label>
+      <label class="chk"><input id="path-dialog-compact" type="checkbox"> Compact images as WebP</label>
+    </div>
+    <div class="dialog-actions">
+      <span class="grow"></span>
+      <button type="button" id="path-dialog-cancel" class="btn">Cancel</button>
+      <button type="submit" id="path-dialog-ok" class="btn primary">OK</button>
+    </div>
+  </form>
+</dialog>
+<div id="toasts"></div>
+<div id="lint-pop" role="dialog" aria-label="Lint findings" hidden></div>
+<div id="back-row" hidden><div class="stage" id="back-stage"></div><div class="cap">Back-row preview (Z to close)</div></div>
+<div id="help-box" hidden>
+  <h3>Keys</h3>
+  <table>
+    <tr><td>Double-click text</td><td>edit (or click it again when selected) · Enter new line (in a bullet: a new bullet, typed at once; This week: a new point), ⇧Enter line break in a bullet · Esc, ⌘Enter or click outside: done, kept · ⌃Z or ⌘Z: back it out</td></tr>
+    <tr><td>Click in a selected box</td><td>edit all its bullets · Enter new bullet, ⇧Enter line break in it, ⌫ at a line's start joins it up, Tab ⇧Tab in / out, Esc, ⌘Enter or click outside: done · ⌃Z or ⌘Z: back it out</td></tr>
+    <tr><td>Arrows / ⇧</td><td>nudge 1 pt / 10 pt · ⌘arrows resize</td></tr>
+    <tr><td>[ ]</td><td>font size −2 / +2 (floor 18)</td></tr>
+    <tr><td>0</td><td>reset the box to the template</td></tr>
+    <tr><td>1–9</td><td>show the element from this step</td></tr>
+    <tr><td>N · T · A</td><td>demote to notes · promote to takeaway · spill slide notes to an appendix</td></tr>
+    <tr><td>, .</td><td>previous / next step · ↑ ↓ or PgUp PgDn: slides</td></tr>
+    <tr><td>⌥1–6 · ⌥N</td><td>template: title figure agenda text appendix free (weekly decks: last week, this week, overview, point, summary, free) · add a slide (weekly: a point)</td></tr>
+    <tr><td>⇧S · ⌥-click</td><td>split body lines into steps · focus an agenda item</td></tr>
+    <tr><td>Double-click widget · Esc</td><td>enter Interact mode on a <code>type: html</code> widget (or click Interact in the inspector) to operate live sliders, buttons and canvases · Esc (or clicking outside) exits Interact mode</td></tr>
+    <tr><td>⌘Z (⌃Z) ⇧⌘Z</td><td>undo · redo</td></tr>
+    <tr><td>⌘S · ⇧⌘S · ⌘O · ⌘E · ⌘D</td><td>save (writes <code>.html</code> deck or commits git) · Save As… · Open… · export PDF · duplicate selected element(s), or duplicate slide when nothing is selected</td></tr>
+    <tr><td>⌘C ⌘X ⌘V · ⌘A</td><td>copy / cut / paste element(s) across slides · select all unlocked elements on the slide</td></tr>
+    <tr><td>⌘B ⌘I ⌘U · ⌥⌘C ⌥⌘V</td><td>bold / italic / underline · copy style / paste style</td></tr>
+    <tr><td>⌘G ⇧⌘G · ⌘L</td><td>group / ungroup elements · lock / unlock selected element(s)</td></tr>
+    <tr><td>⌘] ⌘[ · ⇧⌘] ⇧⌘[</td><td>bring forward / send backward · bring to front / send to back</td></tr>
+    <tr><td>⌘F · ⌘K · ⌘J · ⌘= ⌘− ⌘0</td><td>find &amp; replace across deck · command palette · agent chat panel · zoom in / out / fit (⌘+wheel zooms; Space+drag pans)</td></tr>
+    <tr><td>⌥-drag · ⇧-drag · right-click</td><td>duplicate on drag · constrain drag to axis (⇧-rotate snaps 15°, ⇧-line snaps 45°) · context menu on elements &amp; slides</td></tr>
+    <tr><td>P · R · Tab · Z</td><td>projector window (G goto, O overview, N presenter notes+timer, P laser, R phone remote, B black, W white) · phone remote status &amp; simulator · talk view · back-row preview</td></tr>
+    <tr><td>Tab ⇧Tab</td><td>weekly decks, a bullet selected or being edited: one level in / out (on This week: a point ↔ a section)</td></tr>
+    <tr><td>⌥↑ ⌥↓ · drag</td><td>a This week or Overview line up / down, or dragged to the bar: its slides move with it (a point slide dragged in the filmstrip takes its point)</td></tr>
+    <tr><td>B</td><td>selected figure: its drawing before the last redraw / after</td></tr>
+    <tr><td>⌫</td><td>remove the selected element (or all the selected ones)</td></tr>
+    <tr><td>drag on empty stage · ⇧-click</td><td>select every element with a part in the rectangle (⇧: add to the selection) · add or drop one; several selected: drag any of them or the arrows to move them all, ⌫ removes them, one undo each</td></tr>
+    <tr><td>red / amber dot · badge</td><td>click a lint dot on the slide, or the error / warning badge above it: the finding, why, and its fix (Esc closes)</td></tr>
+  </table>
+  <button class="btn" id="help-close">Close</button>
+</div>
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+<script id="liv-data" type="application/json">/*LIV_DATA*/null</script>
+<script type="module" src="/web/js/editor.js"></script>
+</body>
+</html>

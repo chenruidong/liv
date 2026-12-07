@@ -1,4 +1,4 @@
-"""`livedeck fill` (handoff.py): figure folders filled from a handoff folder's manifest.  A row is matched to one figure
+"""`liv fill` (handoff.py): figure folders filled from a handoff folder's manifest.  A row is matched to one figure
 by slide number and alt text exactly; code and tables are copied, the script's named options become settings, the card
 says where the tables came from; nothing that was handed over is run, and no path may leave the handoff folder."""
 import csv
@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import build, cache, cli, figs, handoff, ops
-from livedeck.model import Deck
+from liv import build, cache, cli, figs, handoff, ops
+from liv.model import Deck
 
 SCRIPT = '''open(__file__ + ".ran", "w").close()   # the first line of the handed-over script: a trace that it ran
 from pathlib import Path
@@ -63,7 +63,7 @@ def write_manifest(folder: Path, rows: list[dict]) -> None:
 
 @pytest.fixture()
 def handed(tmp_path: Path, capsys) -> tuple[Path, Path]:
-    """(a deck as `livedeck import` leaves it: pictures in figure folders with an alt text and no code; the handoff
+    """(a deck as `liv import` leaves it: pictures in figure folders with an alt text and no code; the handoff
     folder that came with it)."""
     deck_dir = tmp_path / "deck"
     cli.main(["new", str(deck_dir), "--title", "Imported"])
@@ -262,7 +262,7 @@ def test_fill_then_init_then_build_on_the_command_line(handed, capsys):
     files = {str(p.relative_to(deck_dir)): p.read_bytes() for p in sorted(deck_dir.rglob("*")) if p.is_file()}
     again = build.build(deck_dir, measure=False, export=False)
     assert again["ok"] and {str(p.relative_to(deck_dir)): p.read_bytes() for p in sorted(deck_dir.rglob("*")) if p.is_file()} == files
-    with pytest.raises(SystemExit, match="livedeck fill: no manifest.csv in"):
+    with pytest.raises(SystemExit, match="liv fill: no manifest.csv in"):
         cli.main(["fill", str(deck_dir), str(deck_dir)])
     assert json.loads((deck_dir / "slides.json").read_text())["slides"][1]["id"] == "plots"
 
@@ -270,7 +270,7 @@ def test_fill_then_init_then_build_on_the_command_line(handed, capsys):
 def post(base: str, path: str, body: dict):
     import urllib.error
     import urllib.request
-    req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"X-Livedeck": "1", "Content-Type": "application/json"})
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={"X-Liv": "1", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             return r.status, json.loads(r.read() or b"null")
@@ -282,7 +282,7 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     """A figure `fill` filled is not drawn by anything until a person gives the word: every path that would start its
     code refuses, and nothing of the script runs, not even its first line."""
     import sys
-    from livedeck import server
+    from liv import server
     deck_dir, hand = handed
     with pytest.raises(handoff.HandoffError, match="--python /no/such/python: no such python"):
         handoff.fill(deck_dir, hand, python="/no/such/python")
@@ -295,7 +295,7 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     assert all(cache.waits(f) for f in (folder, other, mock)) and "allowed" not in cache.read_card(folder)["handoff"]
     assert not cache.waits(deck_dir / "figures" / "image-3-2")                         # a picture nobody filled does not wait
     text = cache.wait_text(folder)
-    assert text == (f"image-2-1 waits for the user's word: its code was handed over with the deck (livedeck fill) and nothing of it "
+    assert text == (f"image-2-1 waits for the user's word: its code was handed over with the deck (liv fill) and nothing of it "
                     f"has been run. The word is the user's to give, after reading figures/image-2-1/draw.py and "
                     f"figures/image-2-1/code/ (_helper.py, bars.py): {deck_dir}/ld allow {deck_dir} image-2-1 (an agent never runs it)")
     here = Path.cwd()
@@ -304,8 +304,8 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
         assert cache.allow_command(Path("."), ["image-2-1"]) == f"{deck_dir.resolve()}/ld allow {deck_dir.resolve()} image-2-1"
     finally:
         os.chdir(here)
-    (deck_dir / "ld").rename(deck_dir / "ld.away")                                     # a deck without its ld: plain `livedeck`
-    assert cache.wait_text(folder).endswith(f": livedeck allow {deck_dir} image-2-1 (an agent never runs it)")
+    (deck_dir / "ld").rename(deck_dir / "ld.away")                                     # a deck without its ld: plain `liv`
+    assert cache.wait_text(folder).endswith(f": liv allow {deck_dir} image-2-1 (an agent never runs it)")
     (deck_dir / "ld.away").rename(deck_dir / "ld")
     pictures = {f.name: (f / "figure.png").read_bytes() for f in (folder, other)}
     settings = (folder / "settings.json").read_bytes()
@@ -314,21 +314,21 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     # every path that would start the script refuses with that text
     for redraw in (dict(settings_given={"width": 4}), dict(settings_given={"width": 4}, dry=True), dict()):
         with pytest.raises(figs.FigError) as refused:
-            figs.redraw(deck_dir, "image-2-1", **redraw)                               # `livedeck fig`, with --set and --dry
+            figs.redraw(deck_dir, "image-2-1", **redraw)                               # `liv fig`, with --set and --dry
         assert str(refused.value) == text
     with pytest.raises(cache.CacheError) as refused:
-        cache.check(deck_dir, "image-2-1")                                             # `livedeck cache check`
+        cache.check(deck_dir, "image-2-1")                                             # `liv cache check`
     assert str(refused.value) == text
     with pytest.raises(cache.CacheError, match="image-2-1 waits for the user's word"):
         cache.draw(folder, tmp_path / "out.png")                                       # where draw.py is run
     with pytest.raises(cache.CacheError, match="image-2-1 waits for the user's word"):
-        cache.run_python(deck_dir, "image-2-1", code="import bars")                    # `livedeck py`
+        cache.run_python(deck_dir, "image-2-1", code="import bars")                    # `liv py`
     with pytest.raises(SystemExit, match="image-2-1 waits for the user's word"):
         cli.main(["fig", str(deck_dir), "image-2-1", "--set", "width=4"])
     with server.Background(deck_dir) as bg:                                            # the editor's figure-settings control
         status, body = post(bg.base, "/api/figure/set", {"slide": "plots", "figure": "image-2-1", "set": {"width": 4}})
         assert status == 409 and body["error"] == text
-    report = build.build(deck_dir, measure=False, export=False)                        # `livedeck build`: goes through
+    report = build.build(deck_dir, measure=False, export=False)                        # `liv build`: goes through
     assert report["ok"] and report["failed"] == []
     assert {r["figure"]: r["status"] for r in report["figures"]}["image-2-1"] == "waits"
     assert [r["figure"] for r in report["figures"] if r["status"] == "waits"] == ["image-2-1", "image-2-2"]
@@ -336,13 +336,13 @@ def test_handed_over_code_waits_for_the_word(handed, tmp_path: Path, capsys):
     assert not list(deck_dir.rglob("*.ran")) and not list(hand.rglob("*.ran")) and not (tmp_path / "out.png").exists()
     assert {f.name: (f / "figure.png").read_bytes() for f in (folder, other)} == pictures
     assert (folder / "settings.json").read_bytes() == settings and (folder / "figure.yaml").read_bytes() == card
-    assert not (deck_dir / ".livedeck" / "figs").exists()
+    assert not (deck_dir / ".liv" / "figs").exists()
 
     # the word is not given by fill, again or with --python, nor by a pull; only by `allow`, for the figures named
     handoff.fill(deck_dir, hand, python=sys.executable)
     cache.pull(deck_dir, tmp_path / "kept")
     assert cache.waits(folder)
-    with pytest.raises(SystemExit, match="livedeck allow: name the figures \\(or --all\\): image-2-1 image-2-2 image-3-1"):
+    with pytest.raises(SystemExit, match="liv allow: name the figures \\(or --all\\): image-2-1 image-2-2 image-3-1"):
         cli.main(["allow", str(deck_dir)])
     assert "image-2-1 waits for the user's word" in capsys.readouterr().out and cache.waits(folder)
     with pytest.raises(cache.CacheError, match="image-3-2 was not filled from a handoff folder: it never waited"):
@@ -430,14 +430,14 @@ def test_after_the_word_a_pull_takes_plain_tables_only(handed, tmp_path: Path, c
         for name in ("table.csv", "panel.png"):                                # plain tables and pictures: as before
             assert (given / "data" / name).read_bytes() == new[name]
             assert record(given)[f"data/{name}"] == cache._sha256(hand / "data" / name) != before[f"data/{name}"]
-    kept = sorted((deck_dir / ".livedeck" / "build").glob("*/figures/image-2-1/data/*"))
+    kept = sorted((deck_dir / ".liv" / "build").glob("*/figures/image-2-1/data/*"))
     assert [p.name for p in kept] == ["panel.png", "table.csv"] and kept[1].read_bytes() == old["table.csv"]   # nothing kept: nothing replaced
     # a figure that still waits takes every file (nothing of it runs before the word, which is given for what is there
     # then), and so does a figure nobody handed over
     assert cache.waits(waiting) and {name: (waiting / "data" / name).read_bytes() for name in names} == new
     for name in names:
-        assert f"pull      image-2-2: data/{name} copied from {cache._home(hand / 'data' / name)} (the old one: .livedeck/build/" in outs[0]
-    assert f"pull      image-3-2: data/model.pkl copied from {cache._home(model)} (the old one: .livedeck/build/" in outs[0]
+        assert f"pull      image-2-2: data/{name} copied from {cache._home(hand / 'data' / name)} (the old one: .liv/build/" in outs[0]
+    assert f"pull      image-3-2: data/model.pkl copied from {cache._home(model)} (the old one: .liv/build/" in outs[0]
     assert "pull      image-2-1: data/table.csv copied from " in outs[0] and "pull      image-2-1: data/panel.png copied from " in outs[0]
     assert " copied from " not in outs[1] and "pull      8 table(s) unchanged\n" in outs[1]
     assert (plain / "data" / "model.pkl").read_bytes() == pickle.dumps([2]) and record(plain)["data/model.pkl"] == cache._sha256(model)
@@ -483,7 +483,7 @@ def test_the_editor_shows_the_wait_as_its_red_message(handed, chromium):
     """The figure-settings control of the editor on a waiting figure, in a browser: the change is refused, the refusal
     is the editor's red message, the control goes back to what the folder says and nothing of the script ran."""
     import sys
-    from livedeck import server
+    from liv import server
     deck_dir, hand = handed
     handoff.fill(deck_dir, hand, python=sys.executable)
     folder = deck_dir / "figures" / "image-2-1"
@@ -510,5 +510,5 @@ def test_the_editor_shows_the_wait_as_its_red_message(handed, chromium):
     finally:
         context.close()
     assert not list(deck_dir.rglob("*.ran")) and not list(hand.rglob("*.ran"))    # not even the script's first line
-    assert {name: (folder / name).read_bytes() for name in kept} == kept and not (deck_dir / ".livedeck" / "figs").exists()
+    assert {name: (folder / name).read_bytes() for name in kept} == kept and not (deck_dir / ".liv" / "figs").exists()
     assert cache.waits(folder)

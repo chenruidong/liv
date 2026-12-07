@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import agent as agent_mod
-from livedeck import htmldoc, importer
-from livedeck.server import Background, create_starter_html
+from liv import agent as agent_mod
+from liv import htmldoc, importer
+from liv.server import Background, create_starter_html
 
 
 def _http(base: str, path: str, body: dict | None = None, timeout: float = 15.0) -> tuple[int, dict]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"X-Livedeck": "1"}
+    headers = {"X-Liv": "1"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(base + path, data=data, headers=headers, method="POST" if data is not None else "GET")
@@ -45,7 +45,7 @@ def _wait_for(predicate, timeout: float = 25.0, interval: float = 0.1):
 
 
 def _make_foreign_deck_html(path: Path, slides: list[tuple[str, str]]) -> Path:
-    """Write a minimal standalone multi-slide JS presentation (no livedeck markers)."""
+    """Write a minimal standalone multi-slide JS presentation (no liv markers)."""
     slides_json = json.dumps(slides)
     html = f"""<!doctype html>
 <html lang="en">
@@ -78,43 +78,43 @@ render();
 
 
 # -------------------------------------------------------------------------------------- Feature 1: Auto-import ---
-def test_has_livedeck_marker(tmp_path: Path):
+def test_has_liv_marker(tmp_path: Path):
     native = tmp_path / "native.html"
     create_starter_html(native, title="Native")
-    assert htmldoc.has_livedeck_marker(native) is True
+    assert htmldoc.has_liv_marker(native) is True
 
     broken_native = tmp_path / "broken.html"
-    broken_native.write_text('<html><script id="livedeck-doc" type="application/json">{bad</script></html>', encoding="utf-8")
-    assert htmldoc.has_livedeck_marker(broken_native) is True
-    assert htmldoc.is_livedeck_html(broken_native) is False
+    broken_native.write_text('<html><script id="liv-doc" type="application/json">{bad</script></html>', encoding="utf-8")
+    assert htmldoc.has_liv_marker(broken_native) is True
+    assert htmldoc.is_liv_html(broken_native) is False
 
     foreign = tmp_path / "foreign.html"
     foreign.write_text("<!doctype html><html><body><h1>Hello</h1></body></html>", encoding="utf-8")
-    assert htmldoc.has_livedeck_marker(foreign) is False
+    assert htmldoc.has_liv_marker(foreign) is False
 
 
-def test_sibling_livedeck_html_path_strips_standalone_and_avoids_collisions(tmp_path: Path):
+def test_sibling_liv_html_path_strips_standalone_and_avoids_collisions(tmp_path: Path):
     src = tmp_path / "Making_slides.v12b.standalone.html"
     src.write_text("<html></html>", encoding="utf-8")
-    p1 = importer.sibling_livedeck_html_path(src)
-    assert p1 == tmp_path / "Making_slides.v12b.livedeck.html"
+    p1 = importer.sibling_liv_html_path(src)
+    assert p1 == tmp_path / "Making_slides.v12b.liv.html"
 
     p1.write_text("taken", encoding="utf-8")
-    p2 = importer.sibling_livedeck_html_path(src)
-    assert p2 == tmp_path / "Making_slides.v12b.livedeck-2.html"
+    p2 = importer.sibling_liv_html_path(src)
+    assert p2 == tmp_path / "Making_slides.v12b.liv-2.html"
 
     p2.write_text("taken", encoding="utf-8")
-    p3 = importer.sibling_livedeck_html_path(src)
-    assert p3 == tmp_path / "Making_slides.v12b.livedeck-3.html"
+    p3 = importer.sibling_liv_html_path(src)
+    assert p3 == tmp_path / "Making_slides.v12b.liv-3.html"
 
     plain = tmp_path / "my-talk.html"
     plain.write_text("<html></html>", encoding="utf-8")
-    assert importer.sibling_livedeck_html_path(plain) == tmp_path / "my-talk.livedeck.html"
+    assert importer.sibling_liv_html_path(plain) == tmp_path / "my-talk.liv.html"
 
 
 def test_auto_import_on_open_creates_sibling_and_switches_live_session(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     foreign = _make_foreign_deck_html(
         tmp_path / "demo.v1.standalone.html",
@@ -124,14 +124,14 @@ def test_auto_import_on_open_creates_sibling_and_switches_live_session(tmp_path:
             ("Third slide headline", "Body copy on slide three."),
         ],
     )
-    expected_out = tmp_path / "demo.v1.livedeck.html"
+    expected_out = tmp_path / "demo.v1.liv.html"
 
     with Background(foreign, port=8971, register=True, auto_import=True) as bg:
         done = _wait_for(lambda: bg.session.importing is None and bg.session.deck is not None, timeout=30.0)
         assert done, f"auto-import did not finish; error={bg.session.error!r}"
         assert bg.session.error is None
         assert expected_out.is_file()
-        assert htmldoc.is_livedeck_html(expected_out)
+        assert htmldoc.is_liv_html(expected_out)
         assert bg.session.path.resolve() == expected_out.resolve()
         assert len(bg.session.deck.plain()["slides"]) == 3
 
@@ -144,8 +144,8 @@ def test_auto_import_on_open_creates_sibling_and_switches_live_session(tmp_path:
 
 
 def test_auto_import_via_api_open_and_rejects_single_slide_non_deck(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     starter = tmp_path / "start.html"
     create_starter_html(starter, title="Start")
@@ -166,24 +166,24 @@ def test_auto_import_via_api_open_and_rejects_single_slide_non_deck(tmp_path: Pa
         finished = _wait_for(lambda: bg.session.importing is None, timeout=30.0)
         assert finished
         assert bg.session.error and "multi-slide HTML presentation" in bg.session.error
-        assert not (tmp_path / "compare.livedeck.html").exists()
+        assert not (tmp_path / "compare.liv.html").exists()
 
         # 2. Opening an eligible multi-slide HTML deck via /api/open imports and switches directly into it
         st2, res2 = _http(bg.base, "/api/open", {"path": str(foreign_deck), "discard": True})
         assert st2 == 200 and res2.get("importing") is True
         switched = _wait_for(
-            lambda: bg.session.importing is None and bg.session.path.name == "slides.livedeck.html",
+            lambda: bg.session.importing is None and bg.session.path.name == "slides.liv.html",
             timeout=30.0,
         )
         assert switched, f"did not switch; error={bg.session.error!r}"
-        assert (tmp_path / "slides.livedeck.html").is_file()
+        assert (tmp_path / "slides.liv.html").is_file()
         assert len(bg.session.deck.plain()["slides"]) == 2
 
 
 # ------------------------------------------------------------------------------------ Feature 2: Agent harness ---
 def test_agent_config_defaults_and_overrides(tmp_path: Path, monkeypatch):
     cfg_file = tmp_path / "agent.json"
-    monkeypatch.setenv("LIVEDECK_AGENT_CONFIG", str(cfg_file))
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
 
     # Default (no file yet): agy is default, claude & codex also present
     cfg = agent_mod.load_config()
@@ -265,15 +265,15 @@ def test_agent_command_and_stream_parsers():
         json.dumps({"type": "thread.started", "thread_id": "t1"}),
     ) == {"session_id": "t1"}
 
-    # Direct livedeck-ops block extraction
-    extracted = agent_mod.extract_livedeck_ops(
-        '```livedeck-ops\n{"ops":[{"op":"set_theme","theme":{"page_number_format":"{i}/{n}"}}],"reply":"Updated page numbers."}\n```'
+    # Direct liv-ops block extraction
+    extracted = agent_mod.extract_liv_ops(
+        '```liv-ops\n{"ops":[{"op":"set_theme","theme":{"page_number_format":"{i}/{n}"}}],"reply":"Updated page numbers."}\n```'
     )
     assert extracted == ([{"op": "set_theme", "theme": {"page_number_format": "{i}/{n}"}}], "Updated page numbers.")
 
 
 def _write_fake_agy(script_path: Path, log_path: Path) -> Path:
-    """Create an executable fake `agy` script that logs args, runs a live `livedeck op`, and streams agy NDJSON."""
+    """Create an executable fake `agy` script that logs args, runs a live `liv op`, and streams agy NDJSON."""
     src_dir = Path(__file__).resolve().parents[1] / "src"
     code = f"""#!{sys.executable}
 import json, os, subprocess, sys, time
@@ -288,7 +288,7 @@ for i, tok in enumerate(argv):
         resume = argv[i + 1]
 
 with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({{"resume": resume, "prompt": prompt, "deck": os.environ.get("LIVEDECK_DECK")}}) + "\\n")
+    fh.write(json.dumps({{"resume": resume, "prompt": prompt, "deck": os.environ.get("LIV_DECK")}}) + "\\n")
 
 if "SLEEP_FOREVER" in prompt:
     print(json.dumps({{"event": "init", "conversation_id": "conv-slow"}}), flush=True)
@@ -300,11 +300,11 @@ print(json.dumps({{"event": "init", "conversation_id": cid}}), flush=True)
 print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_type": "run_command"}}}}), flush=True)
 
 if "RENAME_TITLE" in prompt:
-    deck = os.environ["LIVEDECK_DECK"]
+    deck = os.environ["LIV_DECK"]
     env = dict(os.environ)
     env["PYTHONPATH"] = {str(src_dir)!r}
     op_json = json.dumps({{"op": "set_text", "at": "title/title", "text": "Edited By Agent", "expect": "Original Title"}})
-    res = subprocess.run([{sys.executable!r}, "-m", "livedeck", "op", deck, op_json], capture_output=True, text=True, env=env)
+    res = subprocess.run([{sys.executable!r}, "-m", "liv", "op", deck, op_json], capture_output=True, text=True, env=env)
     assert res.returncode == 0, res.stderr + res.stdout
     reply = "Updated the slide title to 'Edited By Agent'."
 else:
@@ -319,8 +319,8 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "statu
 
 
 def test_agent_chat_live_edit_resume_cancel_and_undo(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     log_path = tmp_path / "agy_calls.jsonl"
     fake_agy = _write_fake_agy(tmp_path / "fake_agy.py", log_path)
@@ -334,7 +334,7 @@ def test_agent_chat_live_edit_resume_cancel_and_undo(tmp_path: Path, monkeypatch
         }),
         encoding="utf-8",
     )
-    monkeypatch.setenv("LIVEDECK_AGENT_CONFIG", str(cfg_file))
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
 
     deck_html = tmp_path / "talk.html"
     create_starter_html(deck_html, title="Original Title")
@@ -347,7 +347,7 @@ def test_agent_chat_live_edit_resume_cancel_and_undo(tmp_path: Path, monkeypatch
         st, cfg = _http(bg.base, "/api/agent/config")
         assert st == 200 and cfg["default"] == "agy" and cfg["agents"][0]["available"] is True
 
-        # Turn 1: agent edits the live deck via `livedeck op`
+        # Turn 1: agent edits the live deck via `liv op`
         st, resp = _http(bg.base, "/api/agent/send", {"prompt": "RENAME_TITLE please"})
         assert st == 200 and resp["ok"] is True
 
@@ -391,8 +391,8 @@ def test_agent_chat_live_edit_resume_cancel_and_undo(tmp_path: Path, monkeypatch
 
 
 def test_agent_chat_panel_ui_in_browser(chromium, tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     log_path = tmp_path / "agy_ui.jsonl"
     fake_agy = _write_fake_agy(tmp_path / "fake_agy_ui.py", log_path)
@@ -406,7 +406,7 @@ def test_agent_chat_panel_ui_in_browser(chromium, tmp_path: Path, monkeypatch):
         }),
         encoding="utf-8",
     )
-    monkeypatch.setenv("LIVEDECK_AGENT_CONFIG", str(cfg_file))
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
 
     deck_html = tmp_path / "ui_talk.html"
     create_starter_html(deck_html, title="Original Title")
@@ -440,8 +440,8 @@ def test_agent_chat_panel_ui_in_browser(chromium, tmp_path: Path, monkeypatch):
 
 
 def test_set_theme_page_number_format_and_wildcard_set_style(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     deck_html = tmp_path / "theme_test.html"
     create_starter_html(deck_html, title="Theme Test")
@@ -465,15 +465,15 @@ def test_set_theme_page_number_format_and_wildcard_set_style(tmp_path: Path, mon
         assert text_els and all(e["style"]["family"] == "mono" for e in text_els)
 
 
-def test_direct_livedeck_ops_fast_path(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+def test_direct_liv_ops_fast_path(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     script = tmp_path / "fast_ops_cli.py"
     script.write_text(
         f"""#!{sys.executable}
 import json
-reply_block = '```livedeck-ops\\n' + json.dumps({{"ops": [{{"op": "set_theme", "theme": {{"page_number_format": "{{i}}/{{n}}"}}}}], "reply": "Changed page numbers to i/N."}}) + '\\n```'
+reply_block = '```liv-ops\\n' + json.dumps({{"ops": [{{"op": "set_theme", "theme": {{"page_number_format": "{{i}}/{{n}}"}}}}], "reply": "Changed page numbers to i/N."}}) + '\\n```'
 print(json.dumps({{"event": "init", "conversation_id": "conv-fast"}}), flush=True)
 print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": "conv-fast", "step_type": "agent_response", "text_delta": reply_block}}}}), flush=True)
 print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-fast", "status": "SUCCESS", "response": reply_block}}}}), flush=True)
@@ -486,7 +486,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-fast"
         json.dumps({"default": "agy", "agents": {"agy": {"kind": "agy", "command": str(script), "args": [], "warm_stream": False}}}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("LIVEDECK_AGENT_CONFIG", str(cfg_file))
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
 
     deck_html = tmp_path / "fast.html"
     create_starter_html(deck_html, title="Fast Deck")
@@ -502,8 +502,8 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-fast"
 
 
 def test_free_page_number_move_hide_progress_dots_and_custom_html(chromium, tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "trusted.json"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
 
     deck_html = tmp_path / "pn_free.html"
     create_starter_html(deck_html, title="Free Numbers")
@@ -550,7 +550,7 @@ def test_free_page_number_move_hide_progress_dots_and_custom_html(chromium, tmp_
         assert all(e["id"] != "number" for s in bg.session.deck.resolved()["slides"] for e in s["elements"])
 
         # 5. Custom HTML page number design works and is included in trust digest
-        from livedeck import trust
+        from liv import trust
         st, _ = _http(bg.base, "/api/op", {"op": "set_theme", "theme": {
             "page_numbers": True,
             "page_number_style": "html",

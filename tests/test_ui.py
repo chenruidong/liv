@@ -1,6 +1,6 @@
 """End-to-end tests of the editor in headless Chromium (Playwright, sync API).
 
-Each test gets its own copy of a small fixture deck in ``tmp_path`` and its own server (``livedeck.server.Background``
+Each test gets its own copy of a small fixture deck in ``tmp_path`` and its own server (``liv.server.Background``
 on a free port), so a test may edit ``deck.yaml`` freely.  The browser itself is started once per session.  What is
 asserted is what lands on disk (``deck.yaml``) and what the page shows, polled with a timeout instead of slept on.
 
@@ -22,9 +22,9 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import Error as PlaywrightError, expect  # noqa: E402
 
-from livedeck import yamlio  # noqa: E402
-from livedeck.model import Deck  # noqa: E402
-from livedeck.server import Background  # noqa: E402
+from liv import yamlio  # noqa: E402
+from liv.model import Deck  # noqa: E402
+from liv.server import Background  # noqa: E402
 
 FIGURES = Path(__file__).resolve().parents[1] / "examples" / "talk" / "figures"
 IMAGES = ("monolithic_rl.png", "songbird_setup.png", "pluralistic_rl.png")   # hero, the figure, a spare
@@ -33,7 +33,7 @@ NEW_TITLE = "A brand new claim about the monkey"
 EXTRA_TEXT = "bias toward self"
 EXTRA_BOX = [600, 200, 220, 40]
 
-DECK_YAML = f"""livedeck: 1
+DECK_YAML = f"""liv: 1
 meta: {{title: Fixture deck, author: Test Author}}
 agenda:
   - {{id: one, text: First question}}
@@ -101,7 +101,7 @@ def poll(fn, timeout: float = 6.0, what: str = "condition", interval: float = 0.
 def http(fx, path: str, body=None, headers: dict | None = None):
     """(status, parsed JSON or text) of a GET, or of a POST when ``body`` is given (with the header the server requires)."""
     data = None if body is None else json.dumps(body).encode("utf-8")
-    request = urllib.request.Request(fx.base + path, data=data, headers={"Content-Type": "application/json", "X-Livedeck": "1", **(headers or {})})
+    request = urllib.request.Request(fx.base + path, data=data, headers={"Content-Type": "application/json", "X-Liv": "1", **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             status, raw = response.status, response.read().decode("utf-8")
@@ -177,7 +177,7 @@ def settle(pg, fx) -> None:
     event comes in (and, before the fix tested in test_first_layout_post_does_not_bump_the_revision, once more about
     half a second later).  A click that lands in between is lost, so the tests wait for the editor to post its measured
     layout and for the stage to be quiet."""
-    poll(lambda: (fx.dir / ".livedeck" / "layout.json").exists(), what="the editor to post its measured layout")
+    poll(lambda: (fx.dir / ".liv" / "layout.json").exists(), what="the editor to post its measured layout")
     time.sleep(0.2)                                     # the server's follow-up deck event
     pg.wait_for_function("performance.now() - window.__lastRender > 250")
 
@@ -390,7 +390,7 @@ def test_a_refused_edit_says_why(chromium, fx):
 def test_a_key_that_does_nothing_and_an_export_say_nothing(page, fx):
     """No status messages (the user's call): Cmd-Z with nothing to undo, N with no text selected and `[` at the floor
     do nothing quietly, and an export shows only on its button ("Exporting…") and as an "Open PDF" link to the file."""
-    from livedeck import chrome
+    from liv import chrome
     open_editor(page, fx)
     goto_slide(page, "fig")
     watch_toasts(page)
@@ -528,9 +528,9 @@ def test_present_follows_editor(page, fx):
     expect(slide).to_have_attribute("data-step", "2")
 
 
-# --- the selection record: what `livedeck sel` and the prompt hook give Claude Code for "this figure" ---
+# --- the selection record: what `liv sel` and the prompt hook give Claude Code for "this figure" ---
 def _state(fx) -> dict:
-    path = fx.dir / ".livedeck" / "state.json"
+    path = fx.dir / ".liv" / "state.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
@@ -674,7 +674,7 @@ def test_first_layout_post_does_not_bump_the_revision(page, fx):
     rev = fx.bg.session.rev.rev
     page.goto(fx.base + "/")
     page.wait_for_selector("#stage .slide")
-    poll(lambda: (fx.dir / ".livedeck" / "layout.json").exists(), what="the editor to post its measured layout")
+    poll(lambda: (fx.dir / ".liv" / "layout.json").exists(), what="the editor to post its measured layout")
     time.sleep(0.3)
     assert fx.bg.session.rev.rev == rev, "the lint did not change, so the page should not be told to redraw"
 
@@ -1121,7 +1121,7 @@ def test_enter_in_a_bullet_starts_a_new_bullet(page, fx):
 
 
 # ------------------------------------------------------------------------------------------------- weekly deck ---
-WEEKLY_YAML = """livedeck: 1
+WEEKLY_YAML = """liv: 1
 kind: weekly
 meta: {title: Weekly fixture}
 sections:

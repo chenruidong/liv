@@ -14,9 +14,9 @@ from PIL import Image
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import Error as PlaywrightError, expect  # noqa: E402
 
-from livedeck import bundle, export as export_mod, htmldoc, theme as theme_mod  # noqa: E402
-from livedeck.model import Deck, _to_ruamel  # noqa: E402
-from livedeck.server import Background  # noqa: E402
+from liv import bundle, export as export_mod, htmldoc, theme as theme_mod  # noqa: E402
+from liv.model import Deck, _to_ruamel  # noqa: E402
+from liv.server import Background  # noqa: E402
 
 
 STAGE_WATCH = """
@@ -66,9 +66,9 @@ def make_html_deck(path: Path, doc: dict, assets: dict[str, str] | None = None) 
 
 @pytest.fixture
 def m3_env(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_NO_NATIVE_DIALOG", "1")
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
+    monkeypatch.setenv("LIV_NO_NATIVE_DIALOG", "1")
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
     return tmp_path
 
 
@@ -124,7 +124,7 @@ export function mount(root, ctx) {
 }
 """
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Widget Test Deck"},
         "slides": [
             {
@@ -158,7 +158,7 @@ export function mount(root, ctx) {
     }
     html_path = make_html_deck(m3_env / "widget.html", doc)
     # Pre-trust via trust store so editor mounts widget live
-    from livedeck import trust
+    from liv import trust
     trust.allow_file(html_path, Deck.load(html_path))
 
     bg = Background(html_path, port=0)
@@ -258,7 +258,7 @@ export function mount(root, ctx) {
 
 def test_trust_gate_blocks_xss_until_allowed(chromium, m3_env: Path):
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Untrusted Deck"},
         "slides": [
             {
@@ -303,7 +303,7 @@ def test_trust_gate_blocks_xss_until_allowed(chromium, m3_env: Path):
         # If server implements POST /api/trust (M3-D), verify clicking Allow & Run Scripts mounts live
         import urllib.request
         import urllib.error
-        req = urllib.request.Request(bg.base + "/api/trust", data=b"{}", headers={"Content-Type": "application/json", "X-Livedeck": "1"})
+        req = urllib.request.Request(bg.base + "/api/trust", data=b"{}", headers={"Content-Type": "application/json", "X-Liv": "1"})
         try:
             with urllib.request.urlopen(req, timeout=2) as resp:
                 has_trust_api = resp.status == 200
@@ -371,7 +371,7 @@ export function mount(root, ctx) {
     widget_js = widget_js.replace("'sha256:' + 'a'.repeat(64)", json.dumps(real_sha))
 
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Present Remote Deck"},
         "slides": [
             {
@@ -400,7 +400,7 @@ export function mount(root, ctx) {
     }
     assets = {real_sha: poster_uri}
     html_path = make_html_deck(m3_env / "present_deck.html", doc, assets=assets)
-    from livedeck import trust
+    from liv import trust
     trust.allow_file(html_path, Deck.load(html_path))
 
     # Standalone file:// verification
@@ -416,7 +416,7 @@ export function mount(root, ctx) {
             if url.startswith("file://"):
                 # Verify stale localStorage slide id falls back to first slide instead of blank stage
                 pg.evaluate(
-                    "() => { localStorage.setItem('livedeck.present.at:' + location.pathname, JSON.stringify({ id: 'nonexistent-slide', step: 1 })); }"
+                    "() => { localStorage.setItem('liv.present.at:' + location.pathname, JSON.stringify({ id: 'nonexistent-slide', step: 1 })); }"
                 )
                 pg.reload()
             pg.wait_for_selector("#stage .slide")
@@ -469,7 +469,7 @@ export function mount(root, ctx) {
 
 def test_widget_error_reported_in_snapshot_and_measure(chromium, m3_env: Path):
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Broken Widget"},
         "slides": [
             {
@@ -489,7 +489,7 @@ def test_widget_error_reported_in_snapshot_and_measure(chromium, m3_env: Path):
         ],
     }
     html_path = make_html_deck(m3_env / "broken.html", doc)
-    from livedeck import trust
+    from liv import trust
     trust.allow_file(html_path, Deck.load(html_path))
 
     bg = Background(html_path, port=0)

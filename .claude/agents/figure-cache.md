@@ -1,1 +1,1 @@
-../../src/livedeck/web/agents/figure-cache.md
+../../src/liv/web/agents/figure-cache.md

@@ -1,4 +1,4 @@
-# Design brief: a standalone slide-deck editor for researchers (working name: livedeck)
+# Design brief: a standalone slide-deck editor for researchers (working name: liv)
 
 Date: 2026-10-06. Repo will live at /Users/rc/code/presentation (empty now). Author/user: Ruidong Chen (MIT McGovern, systems neuroscience; edits code with Claude Code).
 
@@ -41,7 +41,7 @@ The initial-neural-analysis deck (12-15 pages): Calibri-like sans, 27 pt title (
 - Slide = template (title | figure | agenda | text | free) producing named elements with stable ids; any element can be pinned (explicit box) or stay auto; free extra elements (text, image, rect, arrow).
 - Builds: elements carry step numbers; export expands to one page per step; agenda has a focus index.
 - Communication guardrails built into the editor: lint badges (words per slide, smallest font, title lines), big defaults (title 36-40, body 24-28, min 18), speaker notes with one-click "demote to notes", figure-first templates, takeaway bar as a first-class element.
-- Server: Python stdlib (as now), long-poll, file watcher, writes YAML atomically; CLI: livedeck serve|export|lint|new|import (pptx later).
+- Server: Python stdlib (as now), long-poll, file watcher, writes YAML atomically; CLI: liv serve|export|lint|new|import (pptx later).
 - Versions: git commits (Save = commit), timeline panel; PPTX export via python-pptx from the measured page model later.
 
 ## Hard constraints

@@ -1,4 +1,4 @@
-"""The HTML importer (``livedeck import FILE.html``): a deck made of HTML is run in a sandbox that reaches nothing, read
+"""The HTML importer (``liv import FILE.html``): a deck made of HTML is run in a sandbox that reaches nothing, read
 by pressing its key, and written as a free-slide deck.  The fixture is a small deck of our own with its own engine (a
 frame inside a window-sized shell, three pages, three reveals, a picture, an SVG, a canvas, a live change, a dark last
 page); nothing here comes from a deck of the user's.
@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from livedeck import cli, chrome, html_build, html_read, htmlrender, importer
-from livedeck.model import Deck
+from liv import cli, chrome, html_build, html_read, htmlrender, importer
+from liv.model import Deck
 
 try:
     chrome.find_browser()
@@ -73,7 +73,7 @@ const tries = [
   () => {{ const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = U + '/style.css'; document.head.appendChild(l); }},
   () => {{ const f = document.createElement('iframe'); f.src = U + '/frame'; document.body.appendChild(f); }},
   () => window.open(U + '/window'),
-  () => fetch('https://deck.livedeck.invalid/other?token=secret'), () => {{ new Image().src = 'https://example.invalid/x.png?token=secret'; }},
+  () => fetch('https://deck.liv.invalid/other?token=secret'), () => {{ new Image().src = 'https://example.invalid/x.png?token=secret'; }},
 ];
 if ({'true' if leave else 'false'}) tries.push(
   () => {{ const a = document.createElement('a'); a.href = U + '/file'; a.download = 'x'; a.click(); }},
@@ -210,12 +210,12 @@ def test_the_sandbox_refuses_everything_but_the_page_itself():
 def test_a_folder_that_holds_a_deck_is_refused_before_the_page_is_run(tmp_path: Path):
     out = tmp_path / "deck"
     out.mkdir()
-    (out / "deck.yaml").write_text("livedeck: 1\nslides: []\n")
+    (out / "deck.yaml").write_text("liv: 1\nslides: []\n")
     page = tmp_path / "talk.html"
     page.write_text("<!doctype html><title>x</title><script>throw new Error('must not run')</script>")
     with pytest.raises(importer.ImportFailed, match="holds a deck already"):
         importer.import_file(page, out)
-    assert (out / "deck.yaml").read_text() == "livedeck: 1\nslides: []\n" and sorted(p.name for p in out.iterdir()) == ["deck.yaml"]
+    assert (out / "deck.yaml").read_text() == "liv: 1\nslides: []\n" and sorted(p.name for p in out.iterdir()) == ["deck.yaml"]
 
 
 def test_an_unknown_kind_of_file_is_refused_and_the_message_names_html(tmp_path: Path):
@@ -228,7 +228,7 @@ def test_an_unknown_kind_of_file_is_refused_and_the_message_names_html(tmp_path:
 
 
 def test_without_a_browser_the_import_says_so(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LIVEDECK_CHROME", str(tmp_path / "no-such-browser"))
+    monkeypatch.setenv("LIV_CHROME", str(tmp_path / "no-such-browser"))
     page = tmp_path / "talk.html"
     page.write_text("<!doctype html><title>x</title>")
     with pytest.raises(importer.ImportFailed, match="needs Chrome"):
@@ -342,7 +342,7 @@ def test_a_monospace_stack_is_set_in_the_vendored_monospace_face(imported):
 
 
 def test_liberation_mono_is_vendored_with_its_licence_and_the_stage_loads_it():
-    from livedeck import guide
+    from liv import guide
     fonts = guide.WEB / "fonts"
     for face in ("Regular", "Bold", "Italic", "BoldItalic"):
         assert (fonts / f"LiberationMono-{face}.ttf").stat().st_size > 100_000

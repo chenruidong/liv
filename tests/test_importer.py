@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from livedeck import importer
-from livedeck.model import Deck
+from liv import importer
+from liv.model import Deck
 
 W, H = 400, 200
 GUTTER = (170, 230)                      # the true white gutter between the two panels: cut at 200 -> 0.5
@@ -114,7 +114,7 @@ def test_import_maps_the_three_kinds(old_deck: tuple[Path, Path], tmp_path: Path
     deck = Deck.load(out)
     assert deck.findings == []
     plain = deck.plain()
-    assert plain["livedeck"] == 1
+    assert plain["liv"] == 1
     assert plain["meta"]["title"] == "A small deck"
     assert plain["meta"]["imported_from"] == str(slides_py.resolve())
     assert isinstance(plain["meta"]["imported"], str) and len(plain["meta"]["imported"]) == 10
@@ -189,7 +189,7 @@ def test_import_resolves_figures_next_to_the_slides_py(old_deck: tuple[Path, Pat
 def test_import_refuses_a_folder_that_holds_a_deck(old_deck: tuple[Path, Path], tmp_path: Path, capsys):
     """A slides.py is never imported over a deck.yaml (the deck may have been edited since, or be another deck): it
     is refused as the .pptx import refuses, before anything in the slides.py runs and before a figure is copied."""
-    from livedeck import cli, ops
+    from liv import cli, ops
     slides_py, figures = old_deck
     out = tmp_path / "deck"
     importer.import_slides_py(slides_py, out, figures_dir=figures)
@@ -206,7 +206,7 @@ def test_import_refuses_a_folder_that_holds_a_deck(old_deck: tuple[Path, Path], 
         importer.import_slides_py(slides_py, out, figures_dir=figures)
     with pytest.raises(importer.ImportFailed, match="holds a deck already"):
         importer.import_file(slides_py, out, figures)
-    with pytest.raises(SystemExit, match="livedeck import: .* holds a deck already"):
+    with pytest.raises(SystemExit, match="liv import: .* holds a deck already"):
         cli.main(["import", str(slides_py), "-o", str(out), "--figures", str(figures)])
     assert (out / "deck.yaml").read_text(encoding="utf-8") == edited        # byte for byte what the user had
     assert [s["id"] for s in Deck.load(out).plain()["slides"]] == ["title", "panels", "nogap", "closing", "mine"]
@@ -216,7 +216,7 @@ def test_import_refuses_a_folder_that_holds_a_deck(old_deck: tuple[Path, Path], 
     # another deck altogether (not one this import made) is refused the same way; a new folder still works
     other = tmp_path / "other"
     other.mkdir()
-    (other / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: only, template: text, title: Another deck}\n", encoding="utf-8")
+    (other / "deck.yaml").write_text("liv: 1\nslides:\n  - {id: only, template: text, title: Another deck}\n", encoding="utf-8")
     with pytest.raises(importer.ImportFailed, match="holds a deck already"):
         importer.import_slides_py(slides_py, other, figures_dir=figures)
     assert Deck.load(other).plain()["slides"][0]["title"] == "Another deck" and not (other / "figures").exists()

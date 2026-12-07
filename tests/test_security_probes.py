@@ -18,9 +18,9 @@ import pytest
 playwright_sync = pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import expect  # noqa: E402
 
-from livedeck import bundle, export as export_mod, htmldoc, remote_cfg, theme as theme_mod, trust  # noqa: E402
-from livedeck.model import Deck, DeckError, _to_ruamel  # noqa: E402
-from livedeck.server import Background  # noqa: E402
+from liv import bundle, export as export_mod, htmldoc, remote_cfg, theme as theme_mod, trust  # noqa: E402
+from liv.model import Deck, DeckError, _to_ruamel  # noqa: E402
+from liv.server import Background  # noqa: E402
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 
@@ -28,11 +28,11 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 def _isolated_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(SRC_ROOT)
-    env["LIVEDECK_CACHE_DIR"] = str(tmp_path / "cache")
-    env["LIVEDECK_TRUST_FILE"] = str(tmp_path / "cfg" / "trusted.json")
-    env["LIVEDECK_REMOTE_CONFIG"] = str(tmp_path / "cfg" / "remote.json")
-    env["LIVEDECK_DISABLE_DOTENV_FALLBACK"] = "1"
-    env["LIVEDECK_NO_NATIVE_DIALOG"] = "1"
+    env["LIV_CACHE_DIR"] = str(tmp_path / "cache")
+    env["LIV_TRUST_FILE"] = str(tmp_path / "cfg" / "trusted.json")
+    env["LIV_REMOTE_CONFIG"] = str(tmp_path / "cfg" / "remote.json")
+    env["LIV_DISABLE_DOTENV_FALLBACK"] = "1"
+    env["LIV_NO_NATIVE_DIALOG"] = "1"
     for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         env.pop(var, None)
     if extra:
@@ -42,11 +42,11 @@ def _isolated_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[s
 
 @pytest.fixture
 def sec_env(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(tmp_path / "cfg" / "remote.json"))
-    monkeypatch.setenv("LIVEDECK_DISABLE_DOTENV_FALLBACK", "1")
-    monkeypatch.setenv("LIVEDECK_NO_NATIVE_DIALOG", "1")
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(tmp_path / "cfg" / "remote.json"))
+    monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
+    monkeypatch.setenv("LIV_NO_NATIVE_DIALOG", "1")
     for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         monkeypatch.delenv(var, raising=False)
     return tmp_path
@@ -68,7 +68,7 @@ def _make_html_deck(path: Path, doc: dict, assets: dict[str, str] | None = None)
 
 def _xss_doc() -> dict:
     return {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "XSS Probe Deck"},
         "slides": [
             {
@@ -182,7 +182,7 @@ def test_public_export_leak_probe(monkeypatch, sec_env: Path):
     deck_dir = sec_env / "deck"
     deck_dir.mkdir()
     (deck_dir / "deck.yaml").write_text(
-        "livedeck: 2\n"
+        "liv: 2\n"
         "meta:\n  title: Leak Probe\n"
         "slides:\n"
         "  - id: s1\n"
@@ -228,8 +228,8 @@ def test_public_export_leak_probe(monkeypatch, sec_env: Path):
     ):
         assert secret not in pub_html
 
-    outside_remote_js = pub_html.split('<script id="livedeck-remote-js">', 1)[0] + pub_html.split(
-        '<script id="livedeck-runtime-js">', 1
+    outside_remote_js = pub_html.split('<script id="liv-remote-js">', 1)[0] + pub_html.split(
+        '<script id="liv-runtime-js">', 1
     )[1]
     for cfg_key in ("relayBase", "backupRelay", "claimRelay"):
         assert cfg_key not in outside_remote_js
@@ -240,11 +240,11 @@ def test_public_export_leak_probe(monkeypatch, sec_env: Path):
 
 
 def test_public_export_strip_notes_removes_extra_source_and_recipe(sec_env: Path):
-    """Regression: --strip-notes must strip source/recipe from slide extras in #livedeck-doc too."""
+    """Regression: --strip-notes must strip source/recipe from slide extras in #liv-doc too."""
     deck_dir = sec_env / "extra_strip_deck"
     deck_dir.mkdir()
     (deck_dir / "deck.yaml").write_text(
-        "livedeck: 2\n"
+        "liv: 2\n"
         "slides:\n"
         "  - id: s1\n"
         "    template: free\n"
@@ -315,7 +315,7 @@ def test_import_sandbox_blocks_local_fetch_and_websocket(sec_env: Path):
         out_html = sec_env / "talk.html"
         env = _isolated_env(sec_env)
         res = subprocess.run(
-            [sys.executable, "-m", "livedeck", "import", str(adv_html), "-o", str(out_html)],
+            [sys.executable, "-m", "liv", "import", str(adv_html), "-o", str(out_html)],
             env=env,
             capture_output=True,
             text=True,
@@ -325,7 +325,7 @@ def test_import_sandbox_blocks_local_fetch_and_websocket(sec_env: Path):
         assert hits == []
         assert out_html.is_file()
         html_text = out_html.read_text(encoding="utf-8")
-        assert '<html lang="en" data-livedeck="2">' in html_text
+        assert '<html lang="en" data-liv="2">' in html_text
         doc, _ = htmldoc.parse_html(html_text)
         assert len(doc.get("slides") or []) >= 1
     finally:
@@ -342,7 +342,7 @@ def _http_post(url: str, body: dict) -> tuple[int, dict]:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Livedeck": "1"},
+        headers={"Content-Type": "application/json", "X-Liv": "1"},
     )
     try:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
@@ -351,31 +351,31 @@ def _http_post(url: str, body: dict) -> tuple[int, dict]:
         return e.code, json.loads(e.read().decode("utf-8"))
 
 
-def test_html_concurrency_cli_routing_no_livedeck_and_conflict(sec_env: Path):
+def test_html_concurrency_cli_routing_no_liv_and_conflict(sec_env: Path):
     env = _isolated_env(sec_env)
     deck_area = sec_env / "deck_area"
     deck_area.mkdir()
     talk_html = deck_area / "talk.html"
 
     subprocess.run(
-        [sys.executable, "-m", "livedeck", "new", str(talk_html), "--title", "Concurrency Probe"],
+        [sys.executable, "-m", "liv", "new", str(talk_html), "--title", "Concurrency Probe"],
         env=env,
         check=True,
         capture_output=True,
         text=True,
     )
-    assert not (deck_area / ".livedeck").exists()
+    assert not (deck_area / ".liv").exists()
     disk_sha = hashlib.sha256(talk_html.read_bytes()).hexdigest()
 
     srv = subprocess.Popen(
-        [sys.executable, "-m", "livedeck", "serve", str(talk_html), "--port", "0", "--no-open"],
+        [sys.executable, "-m", "liv", "serve", str(talk_html), "--port", "0", "--no-open"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
-        sdir = Path(env["LIVEDECK_CACHE_DIR"]) / "servers"
+        sdir = Path(env["LIV_CACHE_DIR"]) / "servers"
         port = None
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
@@ -402,14 +402,14 @@ def test_html_concurrency_cli_routing_no_livedeck_and_conflict(sec_env: Path):
         assert hashlib.sha256(talk_html.read_bytes()).hexdigest() == disk_sha
 
         op_res = subprocess.run(
-            [sys.executable, "-m", "livedeck", "op", str(talk_html), json.dumps({"op": "set_text", "at": "title/subtitle", "text": "CLI Sub"})],
+            [sys.executable, "-m", "liv", "op", str(talk_html), json.dumps({"op": "set_text", "at": "title/subtitle", "text": "CLI Sub"})],
             env=env, capture_output=True, text=True, check=True,
         )
         assert "CLI Sub" in op_res.stdout
         assert hashlib.sha256(talk_html.read_bytes()).hexdigest() == disk_sha
 
         show_res = subprocess.run(
-            [sys.executable, "-m", "livedeck", "show", str(talk_html), "title", "--json"],
+            [sys.executable, "-m", "liv", "show", str(talk_html), "title", "--json"],
             env=env, capture_output=True, text=True, check=True,
         )
         els = {e["id"]: e for e in json.loads(show_res.stdout)["elements"]}
@@ -419,17 +419,17 @@ def test_html_concurrency_cli_routing_no_livedeck_and_conflict(sec_env: Path):
         st_sel, _ = _http_post(base + "/api/state", {"slide": "title", "step": 1, "selection": "title", "tab": "t1", "ago": 10})
         assert st_sel == 200
         sel_res = subprocess.run(
-            [sys.executable, "-m", "livedeck", "sel", str(talk_html), "--json"],
+            [sys.executable, "-m", "liv", "sel", str(talk_html), "--json"],
             env=env, capture_output=True, text=True, check=True,
         )
         assert json.loads(sel_res.stdout)["element"]["id"] == "title"
 
         lint_res = subprocess.run(
-            [sys.executable, "-m", "livedeck", "lint", str(talk_html), "--json"],
+            [sys.executable, "-m", "liv", "lint", str(talk_html), "--json"],
             env=env, capture_output=True, text=True, check=True,
         )
         assert "findings" in json.loads(lint_res.stdout)
-        assert not (deck_area / ".livedeck").exists()
+        assert not (deck_area / ".liv").exists()
         assert hashlib.sha256(talk_html.read_bytes()).hexdigest() == disk_sha
 
         # External modification while dirty triggers DeckChanged 409 on /api/save
@@ -439,7 +439,7 @@ def test_html_concurrency_cli_routing_no_livedeck_and_conflict(sec_env: Path):
         assert save_status == 409
         assert save_resp.get("conflict") is True
         assert hashlib.sha256(talk_html.read_bytes()).hexdigest() == ext_sha
-        assert not (deck_area / ".livedeck").exists()
+        assert not (deck_area / ".liv").exists()
     finally:
         srv.terminate()
         try:

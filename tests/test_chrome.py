@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import chrome
+from liv import chrome
 
 HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
 @page { size: 960pt 540pt; margin: 0; } html, body { margin: 0; }

@@ -1,4 +1,4 @@
-"""`livedeck build --keep-edits` (writeback.py): the edits made in the editor are written into the file deck.py names
+"""`liv build --keep-edits` (writeback.py): the edits made in the editor are written into the file deck.py names
 as the fixed part of its slides, all of them or none, and deck.yaml from what deck.py then prints.  What is carried
 (a text, a box, notes, a style, an element or a slide added or removed, the slides in another order), what is refused
 by slide and element (computed by deck.py, made by it, a conflict with a changed source, a kind not supported), the
@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from livedeck import build, cli, ops, server, weekly, writeback
-from livedeck.model import Deck
+from liv import build, cli, ops, server, weekly, writeback
+from liv.model import Deck
 
-FIXED = {"livedeck": 1, "meta": {"title": "A deck with a source"}, "slides": [
+FIXED = {"liv": 1, "meta": {"title": "A deck with a source"}, "slides": [
     {"id": "cover", "template": "free", "title": "A deck with a source", "boxes": {"title": [64, 150, 800, 70]},
      "extras": [{"id": "who", "type": "text", "text": "typed by hand · in slides.json", "box": [64, 252, 600, 30], "style": {"size": 18}},
                 {"id": "rule", "type": "rect", "box": [64, 232, 120, 4], "fill": "accent"}],
@@ -242,11 +242,11 @@ def test_update_text_refuses_what_is_not_json_and_keeps_odd_files_readable():
 
 
 def test_edits_list_every_difference_and_give_the_deck_back():
-    base = {"livedeck": 1, "meta": {"title": "T", "built": {"by": "deck.py", "sha256": "x"}}, "slides": [
+    base = {"liv": 1, "meta": {"title": "T", "built": {"by": "deck.py", "sha256": "x"}}, "slides": [
         {"id": "a", "title": "A", "body": ["one", "two"], "extras": [{"id": "x", "type": "text", "text": "t", "box": [1, 2, 3, 4]},
                                                                      {"id": "y", "type": "rect", "box": [0, 0, 1, 1]}]},
         {"id": "b", "title": "B", "figures": [{"id": "f", "src": "f.png"}]}, {"id": "c", "title": "C"}]}
-    now = {"livedeck": 1, "meta": {"title": "T2"}, "slides": [
+    now = {"liv": 1, "meta": {"title": "T2"}, "slides": [
         {"id": "c", "title": "C"},
         {"id": "a", "title": "A", "body": ["one", "two", "three"], "notes": "n",
          "extras": [{"id": "z", "type": "text", "text": "new"}, {"id": "x", "type": "text", "text": "t!", "box": [1, 2.5, 3, 4.0]}]},
@@ -321,7 +321,7 @@ def test_all_the_edits_or_none(computed):
         "          All the edits are kept or none. Undo the ones that cannot be kept in the editor, or carry them into deck.py (and the "
         "files it reads) by hand, and build with --keep-edits again.",
         "          Or run the build with --discard-edits: it replaces deck.yaml and keeps the one that is there now under "
-        ".livedeck/build/<time>/deck.yaml.",
+        ".liv/build/<time>/deck.yaml.",
         "not done  nothing was changed"])
 
 
@@ -522,27 +522,27 @@ def test_what_a_stop_leaves_behind(computed, monkeypatch):
 
     monkeypatch.setattr(writeback, "run_source", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        writeback.keep(deck_dir, deck_dir / ".livedeck" / "build" / "a-run", generated=real(deck_dir))
+        writeback.keep(deck_dir, deck_dir / ".liv" / "build" / "a-run", generated=real(deck_dir))
     assert b"a remark, edited" in seen["fixed"] and seen["fixed"] != before["slides.json"]       # it was written
-    assert files(deck_dir) == before and not (deck_dir / ".livedeck" / "build" / "a-run").exists()
+    assert files(deck_dir) == before and not (deck_dir / ".liv" / "build" / "a-run").exists()
 
     # an error of the file system while deck.yaml is written
     monkeypatch.setattr(writeback, "run_source", real)
     monkeypatch.setattr(Deck, "save", lambda self: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(build.BuildError, match="the edits were not kept: disk full"):
-        writeback.keep(deck_dir, deck_dir / ".livedeck" / "build" / "a-run")
+        writeback.keep(deck_dir, deck_dir / ".liv" / "build" / "a-run")
     monkeypatch.undo()
-    assert files(deck_dir) == before and not (deck_dir / ".livedeck" / "build" / "a-run").exists()
+    assert files(deck_dir) == before and not (deck_dir / ".liv" / "build" / "a-run").exists()
 
     # a stop right after deck.yaml is written: the built deck, the changed source, the kept copies
     monkeypatch.setattr(writeback, "_remember", lambda deck_dir: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        writeback.keep(deck_dir, deck_dir / ".livedeck" / "build" / "a-run")
+        writeback.keep(deck_dir, deck_dir / ".liv" / "build" / "a-run")
     monkeypatch.undo()
     now = Deck.load(deck_dir).plain()
     assert build.fits(now) and extra(now, "result", "note")["text"] == "a remark, edited"
     assert extra(fixed(deck_dir), "result", "note")["text"] == "a remark, edited"
-    kept = deck_dir / ".livedeck" / "build" / "a-run"
+    kept = deck_dir / ".liv" / "build" / "a-run"
     assert (kept / "slides.json").read_bytes() == before["slides.json"] and (kept / "deck.yaml").read_bytes() == before["deck.yaml"]
     built = files(deck_dir)
     report = run(deck_dir)                                                     # and the next build has nothing to write
@@ -600,7 +600,7 @@ def test_an_op_that_lands_while_the_edits_are_kept_is_refused(computed, monkeypa
     assert (deck_dir / "slides.json").read_bytes() == source                                     # put back, byte for byte
     now = Deck.load(deck_dir).plain()
     assert not build.fits(now) and extra(now, "cover", "who")["text"] == "typed meanwhile" and extra(now, "result", "note")["text"] == "a remark, edited"
-    assert not [p for p in (deck_dir / ".livedeck" / "build").iterdir() if p.name != "last.yaml" and (p / "slides.json").exists()]
+    assert not [p for p in (deck_dir / ".liv" / "build").iterdir() if p.name != "last.yaml" and (p / "slides.json").exists()]
     # the next plain build lists both edits; the next keep writes both
     plain = run(deck_dir)
     assert plain["slides"]["differs"] == ["p1 cover/who: text 'typed by hand · in slides.json' -> 'typed meanwhile'",
@@ -612,7 +612,7 @@ def test_an_op_that_lands_while_the_edits_are_kept_is_refused(computed, monkeypa
 
 def call(base: str, path: str, body=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(base + path, data=data, headers={"X-Livedeck": "1", "Content-Type": "application/json"} if data else {})
+    req = urllib.request.Request(base + path, data=data, headers={"X-Liv": "1", "Content-Type": "application/json"} if data else {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, json.loads(r.read() or b"null")
@@ -683,7 +683,7 @@ def test_keep_needs_a_fixed_file_and_a_last_build(computed, tmp_path: Path):
     assert files(deck_dir) == before
 
     # no copy of the last build on this machine: the source still prints the deck it built, so that is the last build
-    last = deck_dir / ".livedeck" / "build" / "last.yaml"
+    last = deck_dir / ".liv" / "build" / "last.yaml"
     held = last.read_bytes()
     last.unlink()
     assert writeback.keep(deck_dir, tmp_path / "kept-1")["edits"] == ["p2 result/note: text 'a typed remark' -> 'a remark, edited'"]
@@ -703,7 +703,7 @@ def test_keep_needs_a_fixed_file_and_a_last_build(computed, tmp_path: Path):
 
 
 def test_a_fixed_file_in_a_protected_folder_is_not_written(tmp_path: Path):
-    """`protect` names folders livedeck never writes into: a fixed file there is refused, and stays as it is."""
+    """`protect` names folders liv never writes into: a fixed file there is refused, and stays as it is."""
     deck_dir = tmp_path / "deck"
     (deck_dir / "live").mkdir(parents=True)
     data = dict(FIXED, protect=["live"])
@@ -860,13 +860,13 @@ def test_the_plain_list_and_the_keep_list_read_the_same_and_leave_nothing_out(in
     # a deck.yaml no build made cannot be kept: only there the printed list is cut short, and it says so
     other = tmp_path / "other"
     other.mkdir()
-    (other / "deck.py").write_text('# fixed: slides.json\nimport json\nprint(json.dumps({"livedeck": 1, "slides": [{"id": "only", "template": "text", "title": "T"}]}))\n',
+    (other / "deck.py").write_text('# fixed: slides.json\nimport json\nprint(json.dumps({"liv": 1, "slides": [{"id": "only", "template": "text", "title": "T"}]}))\n',
                                    encoding="utf-8")
-    (other / "deck.yaml").write_text("livedeck: 1\nslides:\n" + "".join(f"  - {{id: s{k}, template: text, title: Slide {k}}}\n" for k in range(60)),
+    (other / "deck.yaml").write_text("liv: 1\nslides:\n" + "".join(f"  - {{id: s{k}, template: text, title: Slide {k}}}\n" for k in range(60)),
                                      encoding="utf-8")
     report = run(other)
     assert not report["ok"] and len(report["slides"]["differs"]) == 61 and not report["slides"]["stamped"]
-    assert "            ... and 21 more, not shown: `livedeck build --json` lists every one (slides.differs)" in report["text"]
+    assert "            ... and 21 more, not shown: `liv build --json` lists every one (slides.differs)" in report["text"]
     assert report["text"].count(": slide added") == 40
 
 
@@ -883,7 +883,7 @@ def test_keep_runs_deck_py_with_the_python_given(computed, tmp_path: Path):
     (deck_dir / "deck.py").write_text(needs, encoding="utf-8")
     edit(deck_dir, {"op": "set_text", "at": "result/note", "text": "a remark, edited", "expect": "a typed remark"})
     before = files(deck_dir)
-    report = run(deck_dir, keep_edits=True)                                    # livedeck's own python: deck.py fails
+    report = run(deck_dir, keep_edits=True)                                    # liv's own python: deck.py fails
     assert not report["ok"] and report["failed"] == ["deck.py failed"] and "this deck.py needs its own python" in report["text"]
     report = run(deck_dir, keep_edits=True, python="/no/such/python")
     assert not report["ok"] and "python not found: /no/such/python" in report["text"]
@@ -936,7 +936,7 @@ def test_keep_edits_on_the_command_line(inited, capsys):
     deck_dir = inited
     with pytest.raises(SystemExit, match="--keep-edits and --discard-edits answer the same question in opposite ways: give one of them"):
         cli.main(["build", str(deck_dir), "--keep-edits", "--discard-edits"])
-    with pytest.raises(SystemExit, match="livedeck build --init only writes the deck's source"):
+    with pytest.raises(SystemExit, match="liv build --init only writes the deck's source"):
         cli.main(["build", str(deck_dir), "--init", "--keep-edits"])
     edit(deck_dir, {"op": "set_text", "at": "cover/who", "text": "typed in the editor", "expect": "typed by hand · in slides.json"})
     with pytest.raises(SystemExit) as done:
@@ -947,7 +947,7 @@ def test_keep_edits_on_the_command_line(inited, capsys):
         cli.main(["build", str(deck_dir), "--keep-edits", "--no-export", "--no-measure"])
     out = capsys.readouterr().out
     assert done.value.code == 0 and out.splitlines()[0] == "keep      1 edit written into slides.json; deck.py prints the deck with it:"
-    assert out.splitlines()[-1].startswith("built; what it replaced is kept in .livedeck/build/")
+    assert out.splitlines()[-1].startswith("built; what it replaced is kept in .liv/build/")
     with pytest.raises(SystemExit) as done:
         cli.main(["build", str(deck_dir), "--keep-edits", "--no-export", "--no-measure", "--json"])
     report = json.loads(capsys.readouterr().out)

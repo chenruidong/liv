@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import bundle, ops, theme as theme_mod
-from livedeck.model import Deck, DeckChanged, DeckError, cache_dir, deck_lock, state_dir_for
+from liv import bundle, ops, theme as theme_mod
+from liv.model import Deck, DeckChanged, DeckError, cache_dir, deck_lock, state_dir_for
 
 
 def _png_bytes(size=(400, 300), dpi=(144, 144), color="navy") -> bytes:
@@ -36,12 +36,12 @@ def _make_html_text(doc: dict, assets: dict[str, str] | None = None, remote_defa
     remote_tag = ""
     if remote_defaults is not None:
         rem_json = json.dumps(remote_defaults, ensure_ascii=False).replace("</", "<\\/")
-        remote_tag = f'\n<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={rem_json};</script>'
+        remote_tag = f'\n<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={rem_json};</script>'
     return (
-        '<!doctype html>\n<html lang="en" data-livedeck="2">\n<head><meta charset="utf-8"><title>Test</title></head>\n'
+        '<!doctype html>\n<html lang="en" data-liv="2">\n<head><meta charset="utf-8"><title>Test</title></head>\n'
         '<body>\n'
-        f'<script id="livedeck-doc" type="application/json">{doc_json}</script>\n'
-        f'<script id="livedeck-assets" type="application/json">{assets_json}</script>'
+        f'<script id="liv-doc" type="application/json">{doc_json}</script>\n'
+        f'<script id="liv-assets" type="application/json">{assets_json}</script>'
         f'{remote_tag}\n'
         '</body>\n</html>\n'
     )
@@ -50,45 +50,45 @@ def _make_html_text(doc: dict, assets: dict[str, str] | None = None, remote_defa
 def test_cache_dir_env_precedence(monkeypatch, tmp_path: Path):
     custom = tmp_path / "custom-cache"
     xdg = tmp_path / "xdg-cache"
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(custom))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(custom))
     monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
     assert cache_dir() == custom
 
-    monkeypatch.delenv("LIVEDECK_CACHE_DIR")
-    assert cache_dir() == xdg / "livedeck"
+    monkeypatch.delenv("LIV_CACHE_DIR")
+    assert cache_dir() == xdg / "liv"
 
 
-def test_deck_lock_no_livedeck_dir_beside_html(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+def test_deck_lock_no_liv_dir_beside_html(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
     downloads = tmp_path / "Downloads"
     downloads.mkdir()
     html_file = downloads / "talk.html"
-    html_file.write_text(_make_html_text({"livedeck": 2, "slides": []}), encoding="utf-8")
+    html_file.write_text(_make_html_text({"liv": 2, "slides": []}), encoding="utf-8")
 
     with deck_lock(html_file):
         # Re-entrant within same thread
         with deck_lock(html_file):
-            assert not (downloads / ".livedeck").exists()
+            assert not (downloads / ".liv").exists()
             locks = list((cache_dir() / "locks").glob("*.lock"))
             assert len(locks) == 1
 
-    assert not (downloads / ".livedeck").exists()
+    assert not (downloads / ".liv").exists()
     assert state_dir_for(html_file).parent == cache_dir() / "state"
 
     deck_dir = tmp_path / "folder-deck"
     deck_dir.mkdir()
     with deck_lock(deck_dir):
-        assert (deck_dir / ".livedeck" / "lock").exists()
-    assert state_dir_for(deck_dir) == deck_dir / ".livedeck"
+        assert (deck_dir / ".liv" / "lock").exists()
+    assert state_dir_for(deck_dir) == deck_dir / ".liv"
 
 
 def test_html_load_save_preserves_unknown_keys_and_ops(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
 
     png = _png_bytes()
     sha = f"sha256:{hashlib.sha256(png).hexdigest()}"
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "kind": "talk",
         "meta": {"title": "HTML Talk", "author": "Tester"},
         "custom_top": {"keep": [1, 2, 3]},
@@ -132,7 +132,7 @@ def test_html_load_save_preserves_unknown_keys_and_ops(monkeypatch, tmp_path: Pa
     ops.apply(deck, {"op": "set_box", "at": "intro/note", "box": [80, 380, 220, 45]})
     deck.save()
 
-    assert not (tmp_path / ".livedeck").exists()
+    assert not (tmp_path / ".liv").exists()
     reloaded = Deck.load(html_path)
     plain = reloaded.plain()
     assert plain["slides"][0]["title"] == "Updated Title"
@@ -143,10 +143,10 @@ def test_html_load_save_preserves_unknown_keys_and_ops(monkeypatch, tmp_path: Pa
 
 
 def test_html_deck_changed_and_commit_retry(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
 
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "slides": [{"id": "s1", "template": "text", "title": "Start", "body": ["One"]}],
     }
     html_path = tmp_path / "concurrent.html"
@@ -191,7 +191,7 @@ def test_sidecar_resolution_and_missing_html(tmp_path: Path):
     html_path = tmp_path / "built" / "talk.html"
     html_path.parent.mkdir()
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "sidecar": {"dir": "../source-folder"},
         "slides": [{"id": "s1", "template": "figure", "title": "Sidecar", "figure": "figures/disk.png"}],
     }
@@ -213,7 +213,7 @@ def test_assets_helpers_resolved_and_check(tmp_path: Path):
     webp = _webp_bytes((320, 240))
 
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "theme": {
             "font_faces": [{"family": "Custom", "src": "fonts/custom.woff2", "weight": 400, "style": "normal"}]
         },
@@ -297,11 +297,11 @@ def test_load_theme_dict_inline_and_font_faces(tmp_path: Path):
 
 
 def test_standalone_file_playback_via_playwright(chromium, monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
 
     png = _png_bytes((400, 300), dpi=(150, 150))
     doc = {
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "Offline Playback"},
         "slides": [
             {

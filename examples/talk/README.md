@@ -13,5 +13,5 @@ DROPBOX="/Users/rc/MIT Dropbox/Ruidong Chen"      # the Mac mini: "/Volumes/Driv
 ln -s "$DROPBOX/projects/presentation/figures/talk" examples/talk/figures
 ```
 
-Without the figures, `livedeck check` reports the missing files and the figure slides render empty frames; the tests
+Without the figures, `liv check` reports the missing files and the figure slides render empty frames; the tests
 that read this example skip themselves or draw stand-in images.

@@ -1,4 +1,4 @@
-"""The faithful import (`livedeck import`, the default; pptx_faithful.py): a synthetic presentation written with zipfile whose
+"""The faithful import (`liv import`, the default; pptx_faithful.py): a synthetic presentation written with zipfile whose
 master, layout and theme carry what real decks inherit (a background, a decoration, bullets, colours, typefaces), and
 slides with shapes, gradients, shadows, rotation, arrows, style references and an embedded typeface.  What is asserted is
 what lands in deck.yaml and theme.yaml, that the deck loads and resolves, and what the renderer draws in Chromium."""
@@ -10,15 +10,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cli, importer, yamlio
-from livedeck.model import Deck
+from liv import cli, importer, yamlio
+from liv.model import Deck
 
 EMU = 12700
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
       'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-CARLITO = Path(__file__).resolve().parents[1] / "src" / "livedeck" / "web" / "fonts" / "Carlito-Regular.ttf"
+CARLITO = Path(__file__).resolve().parents[1] / "src" / "liv" / "web" / "fonts" / "Carlito-Regular.ttf"
 
 
 def e(v: float) -> int:
@@ -315,13 +315,13 @@ def test_the_map_flag_keeps_the_old_import(tmp_path: Path):
 
 
 def test_a_path_without_data_is_an_error(tmp_path: Path):
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: a\n    template: free\n    extras:\n      - {id: p, type: path, box: [0, 0, 10, 10]}\n", encoding="utf-8")
+    (tmp_path / "deck.yaml").write_text("liv: 1\nslides:\n  - id: a\n    template: free\n    extras:\n      - {id: p, type: path, box: [0, 0, 10, 10]}\n", encoding="utf-8")
     assert any("path needs" in f.message for f in Deck.load(tmp_path).findings)
 
 
 def test_text_with_lines_resolves_and_keeps_its_text(tmp_path: Path):
     (tmp_path / "deck.yaml").write_text(
-        "livedeck: 1\nslides:\n  - id: a\n    template: free\n    background: '#112233'\n    extras:\n"
+        "liv: 1\nslides:\n  - id: a\n    template: free\n    background: '#112233'\n    extras:\n"
         "      - {id: t, type: text, text: \"one\\ntwo\", box: [10, 10, 300, 100], style: {size: 20}, fill: '#fff', radius: [6, 6, 0, 0], inset: [4, 4, 4, 4],\n"
         "         lines: [{bullet: '•', margin: 20, indent: -20}, {margin: 20}]}\n", encoding="utf-8")
     slide = Deck.load(tmp_path).resolved()["slides"][0]
@@ -333,7 +333,7 @@ def test_text_with_lines_resolves_and_keeps_its_text(tmp_path: Path):
 
 
 def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_clickable_element(imported, chromium):
-    from livedeck.server import Background
+    from liv.server import Background
     out, doc, theme, report = imported
     bg = Background(out)
     context = chromium.new_context(viewport={"width": 1600, "height": 1000})
@@ -423,9 +423,9 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
 
 def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path, chromium):
     """A deck whose theme says `floor: 12` steps 16 pt text down to 14 and 12, not up to 18; at the floor it stops."""
-    from livedeck.server import Background
+    from liv.server import Background
     (tmp_path / "deck.yaml").write_text(
-        "livedeck: 1\ntheme: {floor: 12}\nslides:\n  - id: a\n    template: free\n    extras:\n"
+        "liv: 1\ntheme: {floor: 12}\nslides:\n  - id: a\n    template: free\n    extras:\n"
         "      - {id: t, type: text, text: small caption, box: [100, 100, 300, 40], style: {size: 16}}\n", encoding="utf-8")
     bg = Background(tmp_path)
     context = chromium.new_context(viewport={"width": 1600, "height": 1000})
