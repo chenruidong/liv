@@ -170,6 +170,7 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   is how the server knows that page is open (a closed one is noticed within about 2 s); the projector names no tab.
 - Before each op on a folder deck, the server reads `deck.yaml` and reloads when it is not the deck in memory (`Session.catch_up`). On an HTML deck (`storage == "html"`), edits stay in memory + crash-recovery journal until explicit `⌘S` (`POST /api/save`) or `⇧⌘S` (`POST /api/save-as`); see §10.
 - `POST /api/op` (and `/api/ops`), `/api/undo`, `/api/redo`, `/api/layout {measured}` (→ `state_dir/layout.json`),
+  `/api/page-close {tab?, ops?}` (sent with `keepalive: true` on `pagehide`: flushes pending inline text/notes ops, saves dirty HTML decks to disk when the last editor tab closes, and arms server shutdown),
   `/api/save {message? | force?}`, `/api/save-as {path, public?, no_remote?, strip_notes?, compact?}`,
   `/api/recover {action: "apply"|"discard"}`, `/api/new {path, title?, discard?}`, `/api/open {path, discard?}`,
   `/api/dialog/open`, `/api/dialog/save`, `/api/export {final?, handout?, out?}`, `/api/export-html {out?, public?, no_remote?, strip_notes?, compact?, system_fonts?}`,
@@ -263,7 +264,7 @@ so widget HTML does not inflate prose word counts.
 
 ## 6. CLI (`cli.py`, entry point `liv`)
 
-`serve [TARGET] [--port 8781] [--no-open] [--present]`, `open [TARGET] [--port 8781] [--no-open] [--present]`,
+`serve [TARGET] [--port 8781] [--no-open] [--present] [--keep-alive]`, `open [TARGET] [--port 8781] [--no-open] [--present] [--keep-alive]`,
 `export [TARGET] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
 `export [TARGET] --html [-o OUT.html] [--public] [--no-remote] [--strip-notes] [--compact] [--system-fonts]`,
 `shot [TARGET] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [TARGET] SLIDE [--json] [--no-provider]`, `outline [TARGET] [--json]`,
@@ -890,6 +891,7 @@ Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-containe
   - Every mutation writes `<cache_dir>/recovery/<sha256[:16]>/draft.json` (plus `journal.jsonl` and pending blobs in `assets/`). Never creates `.liv/` beside standalone `.html` files (`state_dir_for` uses `<cache_dir>/state/<sha256[:16]>`).
   - Explicit Save (`⌘S` -> `POST /api/save`): flushes pending inline edits and notes, resolves remote credentials, runs `htmldoc.save_html` with round-trip verification + `deck_lock` + `disk_sha256` check (HTTP 409 `conflict: true` if changed on disk unless `force: true`), clears recovery draft, and auto-trusts the saved digest.
   - Save As (`⇧⌘S` -> `POST /api/save-as`): writes to target `.html` and switches the live session (`_switch_to`) in place.
+  - **Save & Shutdown on Editor Close (`server.run()`, `POST /api/page-close`):** on `pagehide`, `editor.js` closes its SSE stream and sends any pending inline text or speaker notes ops via `keepalive` `POST /api/page-close`. When the last editor tab closes, `server.run()` flushes pending ops, saves dirty `.html` decks atomically to disk (skipping and keeping the recovery draft on external conflict, and preserving `untrusted` state without auto-trusting untrusted widget scripts), and shuts down the server cleanly after a short reload grace period (`DEFAULT_CLOSE_GRACE = 3.0` s, overridable via `LIV_CLOSE_GRACE`, disabled with `--keep-alive` or on `Background` unless `close_grace` is passed) once all `/events` clients (editor and `/present`) are gone. A page load (`GET /` or `/present`) or new `/events` connection cancels the pending shutdown so browser reloads (`⌘R`) never stop the server. If the browser exits without firing `pagehide`, SSE disconnect triggers the same save-and-shutdown fallback after the grace period.
   - Crash recovery (`POST /api/recover {action: "apply"|"discard"}`) and external disk change handling (clean auto-reload when not dirty; `external_conflict` banner when dirty).
   - File menu (`#file-menu-btn`): `New…`, `Open…` (`⌘O`), `Save (⌘S)`, `Save As… (⇧⌘S)`, `Export Public HTML…`, `Export PDF (⌘E)` backed by macOS `osascript` file dialogs (`POST /api/dialog/open|save`, disabled with `LIV_NO_NATIVE_DIALOG=1`) and `#path-dialog` fallback.
 - **Running-Server Registry & CLI Routing:**
