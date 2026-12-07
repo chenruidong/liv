@@ -78,12 +78,25 @@ async function redo() {
   if (r && !r.ok) toast(r.error, "error");
 }
 
+let eventSource = null;
+let reconnectTimer = null;
+let pageClosing = false;
 function connect() {
+  if (pageClosing) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
   const es = new EventSource(`/events?tab=${TAB}`);
+  eventSource = es;
   es.addEventListener("deck", (ev) => { $("conn").className = ""; receive(JSON.parse(ev.data)); });
   es.addEventListener("state", (ev) => { const d = JSON.parse(ev.data); seeState(d.state, d.open, true); });
   es.addEventListener("agent", (ev) => { if (agentChat) agentChat.update(JSON.parse(ev.data)); });
-  es.onerror = () => { $("conn").className = "off"; es.close(); setTimeout(connect, 1500); };
+  es.onerror = () => {
+    if (pageClosing) return;
+    $("conn").className = "off";
+    es.close();
+    if (eventSource === es) eventSource = null;
+    reconnectTimer = setTimeout(connect, 1500);
+  };
 }
 
 function receive(payload) {
@@ -1757,6 +1770,72 @@ async function flushPendingEdits() {
   await flushNotes();
   if (S.commit) await S.commit;
 }
+function collectPendingCloseOps() {
+  const ops = [];
+  const ed = S.editing;
+  if (ed) {
+    S.editing = null;
+    if (ed.body) {
+      const blocks = [];
+      for (const c of ed.node.childNodes) {
+        const text = (c.nodeType === 3 ? c.textContent : c.innerText || "").replace(/\u00a0/g, " ").trim();
+        const d = c.nodeType === 1 ? c.dataset : {};
+        blocks.push({ text, k: d.k != null ? +d.k : null, level: +(d.level || 1), step: +(d.step || 1), until: d.until ? +d.until : null });
+      }
+      const seen = new Set();
+      const order = blocks.map((b, i) => i).sort((i, j) => (blocks[j].text === (ed.lines[blocks[j].k] || {}).text) - (blocks[i].text === (ed.lines[blocks[i].k] || {}).text));
+      for (const i of order) { const b = blocks[i]; if (b.k == null || !b.text || seen.has(b.k)) b.k = null; else seen.add(b.k); }
+      const lines = blocks.filter(b => b.text).map(b => ({ text: b.text, level: b.level, step: b.step, ...(b.until ? { until: b.until } : {}), ...(b.k != null ? { from: b.k } : {}) }));
+      const same = lines.length === ed.lines.length && lines.every((l, k) => l.from === k && l.text === ed.lines[k].text && l.level === (ed.lines[k].level || 1));
+      if (!same) ops.push({ op: "set_body", slide: ed.slide, lines, expect: ed.lines.map(l => l.text) });
+    } else {
+      const text = ed.txt.innerText.replace(/\u00a0/g, " ").replace(/\n+$/, "");
+      if (text !== ed.original) ops.push({ op: "set_text", at: `${ed.slide}/${ed.eid}`, text, expect: ed.original });
+    }
+  }
+  clearTimeout(notesTimer);
+  notesTimer = null;
+  const slide = current();
+  const notesEl = $("notes");
+  if (slide && notesEl) {
+    const text = notesEl.value;
+    const expectText = notesEl.dataset.expect || "";
+    if (text !== expectText) {
+      notesEl.dataset.expect = text;
+      ops.push({ op: "set_notes", slide: slide.id, text, expect: expectText });
+    }
+  }
+  return ops;
+}
+let closeSent = false;
+function notifyPageClose() {
+  if (closeSent) return;
+  closeSent = true;
+  pageClosing = true;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (eventSource) {
+    try { eventSource.close(); } catch {}
+    eventSource = null;
+  }
+  const ops = collectPendingCloseOps();
+  try {
+    fetch("/api/page-close", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Liv": "1" },
+      body: JSON.stringify({ tab: TAB, ops }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+window.addEventListener("pagehide", notifyPageClose);
+window.addEventListener("pageshow", (ev) => {
+  if (ev.persisted && pageClosing) {
+    closeSent = false;
+    pageClosing = false;
+    connect();
+  }
+});
 window.__livFlush = flushPendingEdits;
 $("notes").addEventListener("input", () => {
   clearTimeout(notesTimer);

@@ -253,9 +253,15 @@ $("wrap").onclick=e=>{
 // follow the editor's current slide/step through BroadcastChannel (same browser) and the server's state over SSE
 const chan = (!isStandalone && "BroadcastChannel" in window) ? new BroadcastChannel("liv") : null;
 if (chan) chan.onmessage = (m) => { if (!followEditor) return; const d = m.data || {}; if (d.type === "goto") goto(d.slide, d.step); };
+let activeEventSource = null;
+let reconnectTimer = null;
+let pageClosing = false;
 function connect() {
-  if (isStandalone) return;
+  if (isStandalone || pageClosing) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
   const es = new EventSource("/events");
+  activeEventSource = es;
   es.addEventListener("deck", (ev) => {
     const payload = JSON.parse(ev.data);
     const current = slides[at.slide];
@@ -267,7 +273,31 @@ function connect() {
     if (current) goto(current.id, at.step);
     if (followEditor && payload.state && payload.state.slide && !chan) goto(payload.state.slide, payload.state.step || 1);
   });
-  es.onerror = () => { const offEl = $("off"); if (offEl) offEl.classList.add("on"); es.close(); setTimeout(connect, 2000); };
+  es.onerror = () => {
+    if (pageClosing) return;
+    const offEl = $("off");
+    if (offEl) offEl.classList.add("on");
+    es.close();
+    if (activeEventSource === es) activeEventSource = null;
+    reconnectTimer = setTimeout(connect, 2000);
+  };
+}
+if (!isStandalone) {
+  window.addEventListener("pagehide", () => {
+    pageClosing = true;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    if (activeEventSource) {
+      try { activeEventSource.close(); } catch {}
+      activeEventSource = null;
+    }
+  });
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted && pageClosing) {
+      pageClosing = false;
+      connect();
+    }
+  });
 }
 fit();
 try { const saved = JSON.parse(localStorage.getItem(storageKey) || "null"); slides = visible(); if (saved && slides.some(s => s.id === saved.id)) goto(saved.id, saved.step); else show(); } catch { show(); }

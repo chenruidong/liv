@@ -97,7 +97,7 @@ def _base_for(deck_dir: Path):
 
 def cmd_serve(a):
     from . import server
-    server.run(Path(a.dir), port=a.port, open_browser=not a.no_open, present=a.present)
+    server.run(Path(a.dir), port=a.port, open_browser=not a.no_open, present=a.present, keep_alive=a.keep_alive)
 
 
 def cmd_open(a):
@@ -125,7 +125,7 @@ def cmd_open(a):
         if not a.no_open:
             webbrowser.open(url)
         return
-    server.run(target, port=a.port, open_browser=not a.no_open, present=a.present, auto_import=True)
+    server.run(target, port=a.port, open_browser=not a.no_open, present=a.present, auto_import=True, keep_alive=a.keep_alive)
 
 
 def cmd_export(a):
@@ -1699,10 +1699,12 @@ def main(argv=None) -> None:
     s.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="default %(default)s; when it is busy, the next free one, with a note on what holds it")
     s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
+    s.add_argument("--keep-alive", action="store_true", help="keep the server running after the editor browser closes")
     s = add("open", cmd_open, "open a .html file or deck folder in the editor (reusing a running server if any)")
     s.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="default %(default)s; when it is busy, the next free one")
     s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
+    s.add_argument("--keep-alive", action="store_true", help="keep the server running after the editor browser closes")
     s = add("export", cmd_export, "print the deck to PDF or export standalone HTML")
     s.add_argument("-o", "--out"); s.add_argument("--final", action="store_true", help="only the last step of each slide")
     s.add_argument("--no-appendix", action="store_true"); s.add_argument("--handout", action="store_true"); s.add_argument("--json", action="store_true")

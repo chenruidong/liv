@@ -49,12 +49,16 @@ from .watch import Watcher
 
 WEB = Path(__file__).resolve().parent / "web"
 STATE_DIR = ".liv"
+DEFAULT_CLOSE_GRACE = 3.0
+"""Seconds to wait after the last editor/projector page closes before shutting down (lets a reload reconnect)."""
+_UNSET = object()
 EARLIER_PORTS = range(8765, DEFAULT_PORT)
 """Where editors ran before 8781 was the default (8765 for ``serve``, 8780 in the weekly decks' launch.json)."""
 ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"), ("/print*", "page.print"),
           ("/snapshot*", "page.print"), ("/handout*", "page.handout"), ("/web", "static"), ("/web/*", "static"),
           ("/favicon.ico", "static"), ("/files/*", "files"), ("/events", "events"), ("/api/health", "health"),
-          ("/api/deck", "api.deck"), ("/api/state", "api.state"), ("/api/layout", "api.layout"), ("/api/op", "api.op"),
+          ("/api/deck", "api.deck"), ("/api/state", "api.state"), ("/api/page-close", "api.close"),
+          ("/api/layout", "api.layout"), ("/api/op", "api.op"),
           ("/api/ops", "api.op"), ("/api/undo", "api.undo"), ("/api/redo", "api.undo"), ("/api/save", "api.save"),
           ("/api/save-as", "api.save"), ("/api/recover", "api.recover"), ("/api/new", "api.new"),
           ("/api/open", "api.open"), ("/api/dialog/*", "api.dialog"), ("/api/export-html", "api.export"),
@@ -236,10 +240,31 @@ def _lint(resolved: dict, measured: dict | None) -> list[dict]:
                  "message": f"lint failed: {type(error).__name__}: {error}", "fix": None}]
 
 
+def _default_close_grace() -> float | None:
+    raw = os.environ.get("LIV_CLOSE_GRACE")
+    if raw is None or not raw.strip():
+        return DEFAULT_CLOSE_GRACE
+    low = raw.strip().lower()
+    if low in ("off", "none", "false", "disable", "disabled"):
+        return None
+    try:
+        return max(0.0, float(low))
+    except ValueError:
+        return DEFAULT_CLOSE_GRACE
+
+
 class Session:
     """One deck (folder or native ``.html``): the document, its file, the undo stacks, recovery draft, and revision counter."""
 
-    def __init__(self, deck_dir: Path, *, register: bool = False, auto_import: bool = False):
+    def __init__(
+        self,
+        deck_dir: Path,
+        *,
+        register: bool = False,
+        auto_import: bool = False,
+        save_on_close: bool = False,
+        close_grace: float | None = None,
+    ):
         raw_target = Path(deck_dir)
         self.lock = threading.RLock()
         self.fig_lock = threading.Lock()                 # one figure redraw at a time
@@ -251,6 +276,17 @@ class Session:
         self.written_sha: str | None = None
         self.bad_text: str | None = None                # the file text behind `error`, so catch_up reads it once
         self.pages: dict[str, int] = {}                 # editor pages with an open event stream, by their tab id
+        self._present_streams: int = 0                  # projector pages (/present) with an open event stream
+        self._had_client: bool = False                  # becomes True once any editor or projector page connects
+        self._closing_tabs: set[str] = set()            # tabs that sent POST /api/page-close
+        self._last_page_load: float = 0.0               # monotonic timestamp of most recent GET / or /present
+        self.save_on_close: bool = bool(save_on_close)
+        self.close_grace: float | None = None if close_grace is None else max(0.0, float(close_grace))
+        self._on_shutdown = None
+        self._shutdown_timer: threading.Timer | None = None
+        self._shutdown_triggered: bool = False
+        self._saved_on_close: bool = False
+        self._closed: bool = False
         self.state_seq = 0                              # moves when the record or its page's being open does (wait)
         self.agent_seq = 0                              # moves when the built-in agent chat streams or finishes
         self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply)
@@ -781,19 +817,170 @@ class Session:
             return {"state": self.state, "open": self.state_open(), "pages": len(self.pages), "rev": self.rev.rev,
                     "dir": str(self.dir), "file": str(self.path)}
 
+    def set_shutdown_callback(self, callback) -> None:
+        with self.lock:
+            self._on_shutdown = callback
+
+    def _wake_streams(self) -> None:
+        with self.rev.cond:
+            self.rev.cond.notify_all()
+
+    def _active_editor_count(self, *, exclude: str | None = None) -> int:
+        return sum(
+            1 for t, n in self.pages.items()
+            if n > 0 and t != exclude and t not in self._closing_tabs
+        )
+
+    def _cancel_shutdown_locked(self) -> None:
+        timer = self._shutdown_timer
+        if timer is not None:
+            timer.cancel()
+            self._shutdown_timer = None
+
+    def note_page_load(self) -> None:
+        """Record an interactive page load (``/`` or ``/present``) so a reload cancels any pending close shutdown."""
+        with self.lock:
+            self._last_page_load = time.monotonic()
+            self._cancel_shutdown_locked()
+
+    def _schedule_shutdown_locked(self, delay: float | None = None) -> bool:
+        if self._closed or self._shutdown_triggered or self.close_grace is None or self._on_shutdown is None:
+            return False
+        if self._shutdown_timer is not None:
+            return True
+        wait_s = self.close_grace if delay is None else max(0.0, float(delay))
+        timer = threading.Timer(wait_s, self._finish_shutdown)
+        timer.daemon = True
+        self._shutdown_timer = timer
+        timer.start()
+        return True
+
+    def _autosave_to_disk(self) -> bool:
+        """Persist any unsaved HTML edits to disk on editor close, preserving conflicts and untrusted state."""
+        with self.lock:
+            if not self.save_on_close or self.storage != "html":
+                return False
+            if not self.dirty or self.deck is None or self.error or self.importing is not None:
+                return False
+            if self.external_conflict:
+                sys.stderr.write(
+                    f"liv: {self.path.name} changed on disk outside the editor; "
+                    "skipped auto-save on close (recovery draft kept)\n"
+                )
+                return False
+            try:
+                self.save_html_file({}, auto_trust=not self.untrusted)
+                self._saved_on_close = True
+                return True
+            except HttpError as error:
+                if getattr(error, "extra", {}).get("conflict"):
+                    self.external_conflict = True
+                sys.stderr.write(
+                    f"liv: could not auto-save {self.path.name} on close ({error}); recovery draft kept\n"
+                )
+                return False
+            except Exception as error:                  # noqa: BLE001
+                sys.stderr.write(
+                    f"liv: could not auto-save {self.path.name} on close ({type(error).__name__}: {error}); "
+                    "recovery draft kept\n"
+                )
+                return False
+
+    def _finish_shutdown(self) -> None:
+        cb = None
+        with self.lock:
+            self._shutdown_timer = None
+            if self._closed or self._shutdown_triggered or self.close_grace is None:
+                return
+            if self._active_editor_count() > 0 or self._present_streams > 0:
+                return
+            if not self._had_client:
+                return
+            since_load = time.monotonic() - self._last_page_load
+            if self._last_page_load > 0 and since_load < self.close_grace:
+                self._schedule_shutdown_locked(delay=max(0.05, self.close_grace - since_load))
+                return
+            self._autosave_to_disk()
+            self._shutdown_triggered = True
+            cb = self._on_shutdown
+        if cb is not None:
+            try:
+                cb()
+            except Exception:                           # noqa: BLE001
+                pass
+
+    def close(self) -> None:
+        """Stop timers, background agent, and file watcher (idempotent)."""
+        with self.lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._cancel_shutdown_locked()
+        self._wake_streams()
+        self.agent.close()
+        self.watcher.stop()
+
+    def page_close(self, body: dict) -> dict:
+        """``POST /api/page-close``: flush pending browser edits, save latest changes to disk, and arm close shutdown."""
+        tab = str(body.get("tab") or "")[:40]
+        raw_ops = body.get("ops")
+        ops_list = [o for o in raw_ops if isinstance(o, dict)] if isinstance(raw_ops, list) else []
+        applied = 0
+        saved = False
+        scheduled = False
+        with self.lock:
+            if tab:
+                self._had_client = True
+                self._closing_tabs.add(tab)
+            if self.save_on_close and ops_list and self.deck is not None and not self.error and self.importing is None:
+                for op_item in ops_list:
+                    try:
+                        self.apply(op_item)
+                        applied += 1
+                    except HttpError:
+                        pass
+            remaining_editors = self._active_editor_count(exclude=tab or None)
+            if remaining_editors == 0:
+                if self.save_on_close:
+                    saved = self._autosave_to_disk()
+                if self._present_streams == 0 and self._had_client:
+                    scheduled = self._schedule_shutdown_locked()
+        if tab:
+            self._wake_streams()
+        return {"applied": applied, "saved": saved, "shutdown_scheduled": scheduled}
+
+    def present_stream(self, opened: bool) -> None:
+        """A projector page (``/present``) opened or closed its event stream."""
+        with self.lock:
+            if opened:
+                self._had_client = True
+                self._present_streams += 1
+                self._cancel_shutdown_locked()
+            else:
+                self._present_streams = max(0, self._present_streams - 1)
+                if self._had_client and self._active_editor_count() == 0 and self._present_streams == 0:
+                    self._schedule_shutdown_locked()
+
     def page_stream(self, tab: str, opened: bool) -> None:
         """An editor page opened or closed its event stream (a page that reconnects holds two for a moment)."""
         if not tab:
             return
         with self.lock:
             was = self.state_open()
+            if opened:
+                self._had_client = True
+                self._closing_tabs.discard(tab)
+                self._cancel_shutdown_locked()
             n = self.pages.get(tab, 0) + (1 if opened else -1)
             if n > 0:
                 self.pages[tab] = n
             else:
                 self.pages.pop(tab, None)
+                self._closing_tabs.discard(tab)
             if was != self.state_open():                       # the other pages hear that the record's page closed
                 self._state_moved()
+            if not opened and self._had_client and self._active_editor_count() == 0 and self._present_streams == 0:
+                self._schedule_shutdown_locked()
 
         if opened and self.register_server and self.deck is not None and self.importing is None:
             try:
@@ -825,6 +1012,22 @@ class Session:
                 timeout=timeout,
             )
             return self.rev.rev, self.state_seq, self.agent_seq
+
+    def wait_stream(self, rev: int, seq: int, agent_seq: int, tab: str = "", timeout: float = 2.0) -> tuple[int, int, int, bool]:
+        """Block until revision, selection state, agent state, or tab/server close occurs."""
+        with self.rev.cond:
+            self.rev.cond.wait_for(
+                lambda: (
+                    self.rev.rev != rev
+                    or self.state_seq != seq
+                    or self.agent_seq != agent_seq
+                    or self._closed
+                    or (bool(tab) and tab in self._closing_tabs)
+                ),
+                timeout=timeout,
+            )
+            closing = self._closed or (bool(tab) and tab in self._closing_tabs)
+            return self.rev.rev, self.state_seq, self.agent_seq, closing
 
     # ------------------------------------------------------------------------------------------- agent chat ---
     def agent_config(self) -> dict:
@@ -923,7 +1126,7 @@ class Session:
             return self.save_html_file(body)
         return self.save_git(str(body.get("message", "")))
 
-    def save_html_file(self, body: dict) -> dict:
+    def save_html_file(self, body: dict, *, auto_trust: bool = True) -> dict:
         with self.lock:
             if self.deck is None or self.error:
                 raise HttpError(409, f"cannot save {self.path.name}: {self.error}")
@@ -949,8 +1152,9 @@ class Session:
             self._draft_ops = 0
             self._pending_asset_refs.clear()
             self._clear_recovery_draft(clear_assets=True)
-            trust.allow_file(self.path, self.deck)
-            self.untrusted = False
+            if auto_trust:
+                trust.allow_file(self.path, self.deck)
+                self.untrusted = False
             self.watcher.resync()
             self.rev.bump(f"saved {self.path.name}")
             return {"file": str(self.path), "bytes": len(html_text.encode("utf-8")), "dirty": False}
@@ -1554,8 +1758,10 @@ def build_app(session: Session) -> App:
     app = App()
     app.static["/web/"] = WEB
 
-    def page(name: str, inline: bool, *, with_remote: bool = False):
+    def page(name: str, inline: bool, *, with_remote: bool = False, interactive: bool = False):
         def handler(rest: str, query: dict):
+            if interactive:
+                session.note_page_load()
             data = session.payload() if inline else {}
             rem = session.present_remote_defaults() if with_remote else None
             return 200, _inline_page(name, data, {"query": query}, remote_defaults=rem), "text/html; charset=utf-8", {}
@@ -1564,11 +1770,12 @@ def build_app(session: Session) -> App:
     app.raw["/print"] = page("print.html", inline=True)
     app.raw["/snapshot"] = page("print.html", inline=True)
     app.raw["/handout"] = page("handout.html", inline=True)
-    app.raw["/present"] = page("present.html", inline=True, with_remote=True)
+    app.raw["/present"] = page("present.html", inline=True, with_remote=True, interactive=True)
 
     def index(rest: str, query: dict):
         if rest not in ("", "/", "index.html"):
             return 404, b"not found", "text/plain", {}
+        session.note_page_load()
         return 200, _inline_page("index.html", session.payload(), {"query": query}), "text/html; charset=utf-8", {}
 
     def files(rest: str, query: dict):
@@ -1621,6 +1828,7 @@ def build_app(session: Session) -> App:
     app.post["/api/redo"] = _post_wrap(lambda b: session.step("redo"))
     app.post["/api/state"] = _post_wrap(session.set_state)
     app.get["/api/state"] = lambda q: session.state_info()
+    app.post["/api/page-close"] = _post_wrap(session.page_close)
     app.post["/api/layout"] = _post_wrap(session.set_layout)
     app.post["/api/save"] = _post_wrap(session.save)
     app.post["/api/save-as"] = _post_wrap(session.save_as)
@@ -1654,7 +1862,10 @@ def build_app(session: Session) -> App:
         handler.send_header("X-Accel-Buffering", "no")
         handler.end_headers()
         tab = str(query.get("tab") or "")[:40]            # an editor page names itself; the projector does not
-        session.page_stream(tab, True)
+        if tab:
+            session.page_stream(tab, True)
+        else:
+            session.present_stream(True)
 
         def closed() -> bool:                               # the page went away: its end of the stream reads as empty
             try:
@@ -1666,7 +1877,9 @@ def build_app(session: Session) -> App:
         rev, seq, aseq, quiet = -1, -1, session.agent_seq, 0.0
         try:
             while True:
-                new, moved, amoved = session.wait_all(rev, seq, aseq, timeout=2.0)
+                new, moved, amoved, closing = session.wait_stream(rev, seq, aseq, tab, timeout=2.0)
+                if closing:
+                    return
                 if new != rev:
                     rev, seq, quiet = new, moved, 0.0
                     body = json.dumps(session.payload(), ensure_ascii=False)   # carries the selection record too
@@ -1691,7 +1904,10 @@ def build_app(session: Session) -> App:
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         finally:
-            session.page_stream(tab, False)
+            if tab:
+                session.page_stream(tab, False)
+            else:
+                session.present_stream(False)
 
     app.stream["/events"] = events
     # the editor at the root must come last among raw prefixes: "/" matches everything
@@ -1810,8 +2026,9 @@ def log_access(server) -> bool:
 
 
 def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False,
-        *, auto_import: bool = False) -> None:
-    session = Session(deck_dir, register=True, auto_import=auto_import)
+        *, auto_import: bool = False, keep_alive: bool = False, close_grace=_UNSET) -> None:
+    grace = None if keep_alive else (_default_close_grace() if close_grace is _UNSET else close_grace)
+    session = Session(deck_dir, register=True, auto_import=auto_import, save_on_close=True, close_grace=grace)
     server, notes = bind_editor(session, port)
     for note in notes:
         print(f"liv: {note}", flush=True)
@@ -1819,16 +2036,18 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
         if open_browser:
             webbrowser.open(f"http://127.0.0.1:{port}/" + ("present" if present else ""))
         return
+    session.set_shutdown_callback(server.shutdown)
     log_access(server)                                  # the published editor only: one on another port logs nothing
     _register_server(session, server.server_port)
     url = f"http://127.0.0.1:{server.server_port}/"
     threading.Thread(target=session.watcher.run, daemon=True).start()
     n = len(session.deck.plain().get("slides") or []) if session.deck else 0
     label = session.path.name if session.storage == "html" else session.dir.name
+    stop_hint = "Ctrl-C stops" if grace is None else "closes with editor, or Ctrl-C"
     if session.importing:
-        print(f"liv: {url}  (importing {label}…; Ctrl-C stops)", flush=True)
+        print(f"liv: {url}  (importing {label}…; {stop_hint})", flush=True)
     else:
-        print(f"liv: {url}  ({label}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
+        print(f"liv: {url}  ({label}: {n} slides; projector at {url}present; {stop_hint})", flush=True)
     if session.error:
         print(f"  {session.path.name} does not load yet: {session.error}", flush=True)
     if open_browser:
@@ -1838,8 +2057,10 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
     except KeyboardInterrupt:
         pass
     finally:
-        session.agent.close()
-        session.watcher.stop()
+        if session._shutdown_triggered:
+            saved_note = f" (saved {session.path.name})" if session._saved_on_close else ""
+            print(f"liv: editor closed{saved_note} — server stopped", flush=True)
+        session.close()
         _unregister_server(session)
         server.server_close()
 
@@ -1847,24 +2068,51 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
 class Background:
     """A server on a free port in a daemon thread, for exports and tests without a running editor."""
 
-    def __init__(self, deck_dir: Path, port: int = 8900, *, register: bool = False, auto_import: bool = False):
-        self.session = Session(deck_dir, register=register, auto_import=auto_import)
+    def __init__(
+        self,
+        deck_dir: Path,
+        port: int = 8900,
+        *,
+        register: bool = False,
+        auto_import: bool = False,
+        save_on_close: bool | None = None,
+        close_grace: float | None = None,
+    ):
+        effective_save = (close_grace is not None) if save_on_close is None else bool(save_on_close)
+        self.session = Session(
+            deck_dir,
+            register=register,
+            auto_import=auto_import,
+            save_on_close=effective_save,
+            close_grace=close_grace,
+        )
         self.app = build_app(self.session)
         self.server = serve(self.app, port)
         _wrap_post_extras(self.server)
         self.session.port = self.server.server_port
+        if close_grace is not None:
+            self.session.set_shutdown_callback(self.server.shutdown)
         if register:
             _register_server(self.session, self.server.server_port)
         self.base = f"http://127.0.0.1:{self.server.server_port}"
-        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+
+        def _serve_loop() -> None:
+            try:
+                self.server.serve_forever(poll_interval=0.1)
+            finally:
+                self.session.close()
+                _unregister_server(self.session)
+                self.server.server_close()
+
+        self.thread = threading.Thread(target=_serve_loop, daemon=True)
         self.thread.start()
         threading.Thread(target=self.session.watcher.run, daemon=True).start()     # file edits reach the pages here too
 
     def close(self) -> None:
-        self.session.agent.close()
-        self.session.watcher.stop()
-        _unregister_server(self.session)
+        self.session.close()
         self.server.shutdown()
+        self.thread.join(timeout=5.0)
+        _unregister_server(self.session)
         self.server.server_close()
 
     def __enter__(self):
