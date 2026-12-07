@@ -1,5 +1,5 @@
 """The agent guides a deck carries (guide.py): CLAUDE.md, the orchestrator guide it imports, the subagents, and the
-hook that gives Claude Code and Codex the editor selection with each prompt."""
+hook that gives Claude Code, Codex and Antigravity the editor selection with each prompt."""
 import json
 import os
 import subprocess
@@ -82,8 +82,11 @@ def test_new_decks_get_the_selection_hook(tmp_path: Path):
             "type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/livedeck-selection.sh', "timeout": 10}]}]}}
         codex = json.loads((folder / ".codex" / "hooks.json").read_text())
         assert codex == {"hooks": {"UserPromptSubmit": [{"hooks": [guide.CODEX_HOOK_ENTRY]}]}}
+        agy = json.loads((folder / ".agents" / "hooks.json").read_text())
+        assert agy == {guide.AGY_HOOK_NAME: {"PreInvocation": [guide.AGY_HOOK_ENTRY]}}
         script = folder / ".claude" / "hooks" / "livedeck-selection.sh"
         assert os.access(script, os.X_OK) and '-m livedeck sel "$DECK" --hook' in script.read_text()
+        assert '-m livedeck sel "$DECK" --hook --antigravity' in script.read_text()
 
 
 @pytest.mark.parametrize(("settings", "entry"), [(guide.SETTINGS, guide.HOOK_ENTRY), (guide.CODEX_SETTINGS, guide.CODEX_HOOK_ENTRY)])
@@ -166,6 +169,75 @@ def test_the_hook_script_prints_the_selection_or_nothing_and_never_fails(tmp_pat
     stray.write_text(script.read_text())
     stray.chmod(0o755)
     assert run(stray) == (0, "", "")
+
+
+def test_antigravity_hook_merges_and_leaves_unmergeable_alone(tmp_path: Path, capsys):
+    folder = Path(weekly.new_deck(tmp_path / "2026-11-17")["dir"])
+    path = folder / guide.AGY_SETTINGS
+    mine = {
+        "lint-checker": {"PostToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "./lint.sh"}]}]},
+        "other": {"PreInvocation": [{"type": "command", "command": "./other.sh"}]},
+    }
+    before = json.dumps(mine, indent=4)
+    path.write_text(before)
+    cli.main(["guide", str(folder)])
+    out = capsys.readouterr().out
+    assert f"{guide.AGY_SETTINGS}: selection hook added, the rest kept" in out
+    merged = json.loads(path.read_text())
+    assert list(merged) == [*mine, guide.AGY_HOOK_NAME]
+    assert {k: merged[k] for k in mine} == mine
+    assert merged[guide.AGY_HOOK_NAME] == {"PreInvocation": [guide.AGY_HOOK_ENTRY]}
+    kept = list((folder / ".livedeck").glob(f"guide-*/{guide.AGY_SETTINGS}"))
+    assert len(kept) == 1 and kept[0].read_text() == before
+    # idempotent on re-run
+    text = path.read_text()
+    cli.main(["guide", str(folder)])
+    assert f"{guide.AGY_SETTINGS}: unchanged" in capsys.readouterr().out and path.read_text() == text
+    # preserves user keys on the named hook and updates our entry in place
+    merged[guide.AGY_HOOK_NAME]["enabled"] = False
+    merged[guide.AGY_HOOK_NAME]["PreInvocation"][0].update(timeout=99, note="mine")
+    path.write_text(json.dumps(merged))
+    guide.install(folder, weekly=True)
+    updated = json.loads(path.read_text())
+    assert updated[guide.AGY_HOOK_NAME] == {"enabled": False, "PreInvocation": [{**guide.AGY_HOOK_ENTRY, "note": "mine"}]}
+    # unmergeable files are left alone; empty file gets the hook
+    for bad in ("{ not json", '["a list"]', '{"livedeck-selection": []}', '{"livedeck-selection": {"PreInvocation": {}}}'):
+        path.write_text(bad)
+        result = dict(guide.install(folder, weekly=True))
+        assert result[guide.AGY_SETTINGS].startswith("kept as it is: ") and path.read_text() == bad
+    path.write_text("")
+    assert dict(guide.install(folder, weekly=True))[guide.AGY_SETTINGS].startswith("selection hook added")
+    assert json.loads(path.read_text()) == {guide.AGY_HOOK_NAME: {"PreInvocation": [guide.AGY_HOOK_ENTRY]}}
+
+
+def test_antigravity_hook_command_runs_from_agents_dir_and_emits_json(tmp_path: Path):
+    """Run the registered .agents/hooks.json command with cwd=.agents/ against a live editor."""
+    folder = Path(weekly.new_deck(tmp_path / "deck with spaces" / "2026-11-17")["dir"])
+    agents_dir = folder / ".agents"
+    command = json.loads((folder / guide.AGY_SETTINGS).read_text())[guide.AGY_HOOK_NAME]["PreInvocation"][0]["command"]
+
+    def run(invocation_num: int = 0) -> tuple[int, dict, str]:
+        stdin = json.dumps({"hookEventName": "PreInvocation", "invocationNum": invocation_num, "cwd": str(folder),
+                            "conversationId": "conv-1", "lastUserInput": "make this bigger"})
+        done = subprocess.run(["/bin/sh", "-c", command], input=stdin, capture_output=True, text=True,
+                              cwd=agents_dir, timeout=30)
+        return done.returncode, json.loads(done.stdout), done.stderr
+
+    assert run(0) == (0, {}, "")                                    # no editor running
+    with Background(folder, port=8951) as bg:
+        (folder / ".claude" / "launch.json").write_text(json.dumps({"configurations": [{"name": "t", "port": bg.server.server_port}]}))
+        assert run(0) == (0, {}, "")                                # editor running, nothing selected
+        bg.session.page_stream("A", True)
+        bg.session.set_state({"slide": "this-week", "step": 1, "selection": "title", "tab": "A", "ago": 90_000})
+        code, data, err = run(0)
+        expected = (f"livedeck selection: p2 this-week / title (title), selected 1 min ago; the editor page "
+                    f"is open. Details: '{folder}/ld' sel '{folder}'")
+        assert (code, err) == (0, "") and data == {"injectSteps": [{"systemMessage": {"systemMessage": expected}}]}
+        assert run(1) == (0, {}, "")                                # mid-turn invocation skipped
+        (folder / "deck.yaml").write_text("livedeck: 1\nslides: [")
+        assert run(0) == (0, {}, "")                                # broken deck still emits {}
+    (folder / guide.HOOK).unlink()
+    assert run(0) == (0, {}, "")                                    # missing script still emits {}
 
 
 def test_guide_print_needs_no_deck(tmp_path: Path, capsys, monkeypatch):

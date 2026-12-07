@@ -255,6 +255,25 @@ def test_the_hook_says_nothing_without_an_editor(deck: Path, capsys):
     record(deck, TWO, "auc", ago=5)
     assert sel(capsys, deck)[0] == 0                                       # `sel` reads the file ...
     assert sel(capsys, deck, "--hook") == (0, "")                          # ... the hook needs someone looking at an editor
+    assert sel(capsys, deck, "--hook", "--antigravity") == (0, "{}\n")
+
+
+def test_the_antigravity_hook_json(deck: Path, editor: Background, capsys, monkeypatch):
+    """`sel --hook --antigravity` emits valid PreInvocation JSON and skips mid-turn invocationNum != 0."""
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0})))
+    assert sel(capsys, deck, "--hook", "--antigravity") == (0, "{}\n")     # nothing recorded yet
+    select(editor, TWO, "auc", step=2, ago=90)
+    n = page(deck, TWO)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0})))
+    code, out = sel(capsys, deck, "--hook", "--antigravity")
+    assert code == 0 and json.loads(out) == {"injectSteps": [{"systemMessage": {"systemMessage": (
+        f"livedeck selection: p{n} {TWO} / auc (figure, figures/auc/figure.png), step 2 of 3, selected 1 min ago; "
+        f"the editor page is open. Details: {deck}/ld sel {deck}")}}]}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 1})))
+    assert sel(capsys, deck, "--hook", "--antigravity") == (0, "{}\n")     # mid-turn model call skipped
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"invocationNum": 0})))
+    assert sel(capsys, deck.parent / "no-such-deck", "--hook", "--antigravity") == (0, "{}\n")
 
 
 def test_the_printed_commands_run_as_they_stand_in_a_path_with_spaces(tmp_path: Path, capsys, monkeypatch):
