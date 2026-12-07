@@ -125,7 +125,7 @@ def cmd_open(a):
         if not a.no_open:
             webbrowser.open(url)
         return
-    server.run(target, port=a.port, open_browser=not a.no_open, present=a.present)
+    server.run(target, port=a.port, open_browser=not a.no_open, present=a.present, auto_import=True)
 
 
 def cmd_export(a):

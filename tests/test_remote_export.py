@@ -548,3 +548,111 @@ def test_standalone_html_assets_not_shadowed_by_sibling_files(tmp_path: Path):
     assert orig_key in assets_out
     assert decoy_key not in assets_out
     assert base64.b64decode(assets_out[orig_key].split(",", 1)[1]) == orig_png
+
+
+def test_remote_json_supports_prederived_room_and_token(monkeypatch, tmp_path: Path):
+    cfg_file = tmp_path / "remote.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "primary_relay": SYNTH_PRIMARY + "/",
+                "room": "pk_0123456789abcdef01234567",
+                "token": "0123456789abcdef0123456789abcdef",
+                "persistent": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(cfg_file))
+
+    assert remote_cfg.is_configured() is True
+    assert remote_cfg.load_defaults() == {
+        "relayBase": SYNTH_PRIMARY,
+        "room": "pk_0123456789abcdef01234567",
+        "token": "0123456789abcdef0123456789abcdef",
+        "persistent": True,
+    }
+    # Leak check catches pre-derived room/token from remote.json
+    with pytest.raises(DeckError, match="room"):
+        remote_cfg.assert_no_public_leaks("<html>pk_0123456789abcdef01234567</html>")
+    with pytest.raises(DeckError, match="token"):
+        remote_cfg.assert_no_public_leaks("<html>0123456789abcdef0123456789abcdef</html>")
+
+    # PRESENTER_KEY env override supersedes pre-derived room/token cleanly
+    monkeypatch.setenv("PRESENTER_KEY", SYNTH_KEY)
+    derived = remote_cfg.derive_key_credentials(SYNTH_KEY)
+    assert derived is not None
+    assert remote_cfg.load_defaults() == {
+        "relayBase": SYNTH_PRIMARY,
+        "room": derived["room"],
+        "token": derived["token"],
+        "persistent": True,
+    }
+
+
+def test_parse_remote_defaults_and_import_fallback(monkeypatch, tmp_path: Path):
+    from livedeck import importer
+
+    foreign_defaults = {
+        "relayBase": SYNTH_PRIMARY,
+        "room": "pk_abcdef0123456789abcdef01",
+        "token": "fedcba9876543210fedcba9876543210",
+        "persistent": True,
+    }
+    foreign_html = (
+        "<!doctype html><html><head><title>Foreign</title></head><body>"
+        '<script type="application/json">{"note":"window.SLIDE_REMOTE_DEFAULTS={\\"room\\":\\"ignore\\"}"}</script>'
+        f"<script>\nwindow.SLIDE_REMOTE_DEFAULTS={json.dumps(foreign_defaults)};\n/* remote.js */\n</script>"
+        "</body></html>"
+    )
+    assert htmldoc.parse_remote_defaults(foreign_html) == foreign_defaults
+
+    src = tmp_path / "foreign.standalone.html"
+    src.write_text(foreign_html, encoding="utf-8")
+    pub_src = tmp_path / "public.standalone.html"
+    pub_src.write_text(
+        '<!doctype html><html><body><script>window.SLIDE_REMOTE_DEFAULTS={"publicMode":true};</script></body></html>',
+        encoding="utf-8",
+    )
+
+    deck_dir = _make_folder_deck(tmp_path)
+    deck = Deck.load(deck_dir)
+
+    # Without local remote.json, import preserves foreign non-public defaults and ignores publicMode
+    assert importer._resolve_import_remote(deck, src) == foreign_defaults
+    assert importer._resolve_import_remote(deck, pub_src) is None
+
+    # With local remote config, local config takes precedence over foreign defaults
+    monkeypatch.setenv("PRIMARY_RELAY", SYNTH_BACKUP)
+    assert importer._resolve_import_remote(deck, src) == {"relayBase": SYNTH_BACKUP}
+
+
+def test_server_present_injects_remote_defaults_and_info_fallback(monkeypatch, tmp_path: Path):
+    import urllib.request
+    from livedeck import server
+
+    embedded = {
+        "relayBase": SYNTH_PRIMARY,
+        "room": "pk_111122223333444455556666",
+        "token": "aaaabbbbccccddddeeeeffff00001111",
+        "persistent": True,
+    }
+    deck_dir = _make_folder_deck(tmp_path)
+    talk_html = tmp_path / "embedded.html"
+    export.export_html(deck_dir, talk_html, remote_profile=embedded)
+
+    # Local remote.json is isolated/absent by autouse fixture: server falls back to embedded defaults
+    with server.Background(talk_html, port=0) as bg:
+        assert bg.session.payload()["remote_configured"] is True
+        info = json.loads(urllib.request.urlopen(bg.base + "/api/remote-info").read().decode("utf-8"))
+        assert info == {
+            "configured": True,
+            "room": embedded["room"],
+            "has_backup": False,
+            "persistent": True,
+        }
+        assert embedded["token"] not in json.dumps(info)
+
+        present_html = urllib.request.urlopen(bg.base + "/present").read().decode("utf-8")
+        assert htmldoc.parse_remote_defaults(present_html) == embedded
+

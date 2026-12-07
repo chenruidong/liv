@@ -129,6 +129,23 @@ class Finding:
         return {"level": self.level, "message": self.message, "slide": self.slide, "line": self.line}
 
 
+def _format_page_number(fmt: str | None, number: int, total: int) -> str:
+    if not fmt or not isinstance(fmt, str):
+        return str(number)
+    pct = round(100 * number / max(total, 1))
+    out = fmt
+    for token, val in (
+        ("{i}", str(number)),
+        ("{page}", str(number)),
+        ("{n}", str(total)),
+        ("{N}", str(total)),
+        ("{total}", str(total)),
+        ("{pct}", str(pct)),
+    ):
+        out = out.replace(token, val)
+    return out
+
+
 @dataclass
 class Deck:
     dir: Path
@@ -230,6 +247,21 @@ class Deck:
 
     def plain(self) -> dict:
         return yamlio.plain(self.doc)
+
+    def refresh_theme(self) -> dict:
+        """Re-resolve ``self.theme`` from ``self.doc['theme']`` (after ``set_theme`` or HTML undo/redo)."""
+        plain = self.plain()
+        kind = plain.get("kind")
+        raw_theme = plain.get("theme")
+        if self.storage == "html" and isinstance(raw_theme, dict):
+            self.theme = theme_mod.load_theme_dict(
+                raw_theme, self.dir, kind=str(kind) if kind else None, asset_index=self.asset_index
+            )
+        else:
+            self.theme = theme_mod.load_theme(
+                self.dir, raw_theme, str(kind) if kind else None, asset_index=self.asset_index
+            )
+        return self.theme
 
     def dumps(self) -> str:
         return yamlio.dumps(self.doc)
@@ -532,14 +564,15 @@ class Deck:
         by_id = {str(s.get("id")): s for s in slides_raw}
         agenda = [{"id": str(a["id"]), "text": str(a.get("text", ""))} for a in (plain.get("agenda") or []) if isinstance(a, dict) and "id" in a]
         sections = sections_of(plain)
+        slides_merged = [_extend(raw, by_id, set()) for raw in slides_raw]
+        total_pages = sum(1 for m in slides_merged if not m.get("hidden"))
         slides = []
         number = 0
-        for index, raw in enumerate(slides_raw):
-            merged = _extend(raw, by_id, set())
+        for index, merged in enumerate(slides_merged):
             hidden = bool(merged.get("hidden"))
             if not hidden:
                 number += 1
-            slides.append(self._resolve_slide(merged, index, number if not hidden else None, agenda, sections))
+            slides.append(self._resolve_slide(merged, index, number if not hidden else None, agenda, sections, total_pages=total_pages))
         theme_out = copy.deepcopy(self.theme)
         for face in theme_out.get("font_faces") or []:
             if isinstance(face, dict):
@@ -559,7 +592,7 @@ class Deck:
         }
 
     def _resolve_slide(self, s: dict, index: int, number: int | None, agenda: list[dict],
-                       sections: list[dict] | None = None) -> dict:
+                       sections: list[dict] | None = None, *, total_pages: int = 0) -> dict:
         th = self.theme
         template = s.get("template") or ("figure" if _figures(s) else "text" if s.get("body") else "free")
         styles = s.get("styles") or {}
@@ -698,8 +731,47 @@ class Deck:
                     stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3),
                     **{k: v for k, v in look.items() if k in ("dash", "shadow", "opacity")}, **common)
         elements.sort(key=lambda el: el.get("z", 0))  # stable among equal layers
-        if th.get("page_numbers") and number is not None and template != "title":
-            add("number", "number", text=str(number), box=layout.number_box(th), path=None, computed=True)
+        slide_pn = s.get("page_number")
+        show_pn = (
+            slide_pn is True
+            or (
+                slide_pn is not False
+                and th.get("page_numbers")
+                and (template != "title" or bool(th.get("page_number_on_title")))
+            )
+        )
+        if show_pn and number is not None:
+            total = total_pages or number
+            pn_style = str(th.get("page_number_style") or "text").lower()
+            num_text = _format_page_number(th.get("page_number_format"), number, total)
+            if pn_style == "html" and th.get("page_number_html"):
+                rendered_html = _format_page_number(str(th.get("page_number_html") or ""), number, total)
+                add(
+                    "number", "number", kind="html", box=layout.number_box(th),
+                    html=rendered_html, css=str(th.get("page_number_css") or ""), js="",
+                    path=None, computed=True,
+                )
+            elif pn_style in ("progress", "bar", "dots"):
+                num_style = theme_mod.role_style(th, "number", styles.get("number"))
+                bar_color = _color(colors, th.get("page_number_color")) or num_style.get("color") or _color(colors, "accent") or "#0b7285"
+                track_color = _color(colors, th.get("page_number_track")) or "rgba(0,0,0,0.12)"
+                add(
+                    "number", "number", kind="progress", box=layout.number_box(th),
+                    variant="dots" if pn_style == "dots" else "bar",
+                    progress=round(number / max(total, 1), 6),
+                    number=number, total=total, text=num_text,
+                    color=bar_color, track=track_color,
+                    radius=th.get("page_number_radius"),
+                    path=None, computed=True,
+                )
+            else:
+                deco_raw = th.get("page_number_deco")
+                deco_extra = {}
+                if isinstance(deco_raw, dict):
+                    for dk in ("fill", "stroke", "width", "radius", "shadow", "rotate", "opacity", "inset"):
+                        if dk in deco_raw and deco_raw[dk] is not None:
+                            deco_extra[dk] = _color(colors, deco_raw[dk]) if dk in ("fill", "stroke") else deco_raw[dk]
+                add("number", "number", text=num_text, box=layout.number_box(th), path=None, computed=True, **deco_extra)
         for el in elements:
             if el.get("pinned") is None:
                 el["pinned"] = False

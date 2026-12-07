@@ -35,6 +35,7 @@ import urllib.parse
 import webbrowser
 from pathlib import Path
 
+from . import agent as agent_mod
 from . import export as export_mod
 from . import htmldoc
 from . import model
@@ -61,7 +62,8 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/api/exported-pdf", "api.export"), ("/api/export", "api.export"), ("/api/reload", "api.reload"),
           ("/api/files", "api.files"), ("/api/upload", "api.upload"), ("/api/fig-refresh", "api.figure.redraw"),
           ("/api/figure/set", "api.figure.redraw"),
-          ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"), ("/api/*", "api")]
+          ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"),
+          ("/api/agent*", "api.agent"), ("/api/*", "api")]
 """Route classes of the access log (exact paths, or prefixes ending in *; first match wins), never the path itself:
 ``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` the editor's posts of the
 selection and ``livedeck sel`` reading it, ``api.layout`` the editor's own posts after a render, ``health`` other
@@ -154,8 +156,20 @@ def _load_remote_profile(deck: Deck | None) -> dict | None:
     return None
 
 
-def _is_remote_configured() -> bool:
-    return remote_cfg.is_configured()
+def _is_remote_configured(deck: Deck | None = None) -> bool:
+    if deck is not None:
+        doc = getattr(deck, "doc", None)
+        if isinstance(doc, dict):
+            remote_opt = doc.get("remote")
+            if remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False):
+                return False
+    if remote_cfg.is_configured():
+        return True
+    if deck is not None:
+        existing = getattr(deck, "remote_defaults", None)
+        if isinstance(existing, dict) and existing and not existing.get("publicMode"):
+            return bool(remote_cfg.presenter_defaults(existing))
+    return False
 
 
 def _auto_trust(path: Path, deck: Deck | None) -> None:
@@ -225,7 +239,7 @@ def _lint(resolved: dict, measured: dict | None) -> list[dict]:
 class Session:
     """One deck (folder or native ``.html``): the document, its file, the undo stacks, recovery draft, and revision counter."""
 
-    def __init__(self, deck_dir: Path, *, register: bool = False):
+    def __init__(self, deck_dir: Path, *, register: bool = False, auto_import: bool = False):
         raw_target = Path(deck_dir)
         self.lock = threading.RLock()
         self.fig_lock = threading.Lock()                 # one figure redraw at a time
@@ -238,6 +252,8 @@ class Session:
         self.bad_text: str | None = None                # the file text behind `error`, so catch_up reads it once
         self.pages: dict[str, int] = {}                 # editor pages with an open event stream, by their tab id
         self.state_seq = 0                              # moves when the record or its page's being open does (wait)
+        self.agent_seq = 0                              # moves when the built-in agent chat streams or finishes
+        self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply)
         self.measured = None                            # a browser posts the measured layout after its first render
         self.last_lint: str | None = None
         self.port: int | None = None
@@ -253,6 +269,8 @@ class Session:
         self._draft_ops: int = 0
         self._pending_asset_refs: dict[str, dict] = {}
         self.sidecar: Path | None = None
+        self.importing: dict | None = None
+        self._import_thread: threading.Thread | None = None
 
         if raw_target.suffix.lower() in (".html", ".htm"):
             self.path = raw_target.resolve()
@@ -279,8 +297,12 @@ class Session:
             self.recovery_dir = None
 
         self.state = self._read_json("state.json") or {}   # what the editor has selected (set_state, `livedeck sel`)
-        self.reload("start")
         self.watcher = Watcher(self.roots, self.on_files_changed, interval=0.3)
+        if self.storage == "html" and auto_import and not htmldoc.has_livedeck_marker(self.path):
+            self._start_auto_import(self.path)
+        else:
+            self.reload("start")
+            self.watcher.resync()
 
     # ------------------------------------------------------------------------------------------------ files ---
     def _read_json(self, name: str):
@@ -469,6 +491,8 @@ class Session:
     def on_files_changed(self, changed: list[str]) -> None:
         names = [Path(p).name for p in changed]
         with self.lock:
+            if self.importing is not None:
+                return
             if self.storage == "html":
                 if str(self.path) in changed:
                     try:
@@ -543,8 +567,9 @@ class Session:
                 "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
                 "filename": self.path.name, "storage": self.storage, "dirty": self.dirty,
                 "external_conflict": self.external_conflict, "recovery": self._recovery_summary(),
-                "untrusted": self.untrusted, "remote_configured": _is_remote_configured(),
+                "untrusted": self.untrusted, "remote_configured": _is_remote_configured(self.deck),
                 "sidecar": str(self.sidecar) if self.sidecar else None,
+                "importing": dict(self.importing) if self.importing else None,
                 "journal": self._journal_tail(8),
             }
 
@@ -595,6 +620,7 @@ class Session:
                 except ops_mod.OpError as error:
                     self.deck.doc = _to_ruamel(json.loads(before_doc))
                     self.deck.assets = dict(before_assets)
+                    self.deck.refresh_theme()
                     raise HttpError(409, str(error)) from None
                 self.deck.findings = self.deck.check()
                 after_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
@@ -671,6 +697,7 @@ class Session:
                 self.deck.assets = dict(assets_dict)
                 raw_idx = self.deck.plain().get("asset_index")
                 self.deck.asset_index = {str(k): str(v) for k, v in raw_idx.items()} if isinstance(raw_idx, dict) else {}
+                self.deck.refresh_theme()
                 self.deck.findings = self.deck.check()
                 self.error = None
                 self._recompute_dirty()
@@ -768,9 +795,20 @@ class Session:
             if was != self.state_open():                       # the other pages hear that the record's page closed
                 self._state_moved()
 
+        if opened and self.register_server and self.deck is not None and self.importing is None:
+            try:
+                self.agent.prewarm(agent_mod.describe_live_context(self))
+            except Exception:                           # noqa: BLE001
+                pass
+
     def _state_moved(self) -> None:
         with self.rev.cond:                                  # every open page hears of it (`event: state`)
             self.state_seq += 1
+            self.rev.cond.notify_all()
+
+    def _agent_moved(self) -> None:
+        with self.rev.cond:                                  # every open page hears of it (`event: agent`)
+            self.agent_seq += 1
             self.rev.cond.notify_all()
 
     def wait(self, rev: int, seq: int, timeout: float = 15.0) -> tuple[int, int]:
@@ -778,6 +816,55 @@ class Session:
         with self.rev.cond:
             self.rev.cond.wait_for(lambda: self.rev.rev != rev or self.state_seq != seq, timeout=timeout)
             return self.rev.rev, self.state_seq
+
+    def wait_all(self, rev: int, seq: int, agent_seq: int, timeout: float = 15.0) -> tuple[int, int, int]:
+        """Block until revision, selection state, or agent chat state moves."""
+        with self.rev.cond:
+            self.rev.cond.wait_for(
+                lambda: self.rev.rev != rev or self.state_seq != seq or self.agent_seq != agent_seq,
+                timeout=timeout,
+            )
+            return self.rev.rev, self.state_seq, self.agent_seq
+
+    # ------------------------------------------------------------------------------------------- agent chat ---
+    def agent_config(self) -> dict:
+        return self.agent.config_info()
+
+    def agent_state(self) -> dict:
+        return self.agent.snapshot()
+
+    def agent_send(self, body: dict) -> dict:
+        with self.lock:
+            if self.importing is not None:
+                raise HttpError(409, "wait for the deck import to finish first")
+            if self.deck is None or self.error:
+                raise HttpError(409, f"cannot run agent: {self.error or 'no deck loaded'}")
+        ctx = agent_mod.describe_live_context(self)
+        prompt = str(body.get("prompt") or "")
+        chosen = body.get("agent")
+        chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
+        new_chat = bool(body.get("new_chat"))
+        try:
+            return self.agent.send(prompt, ctx=ctx, agent_name=chosen_str, new_chat=new_chat)
+        except RuntimeError as error:
+            raise HttpError(409, str(error)) from None
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+
+    def agent_cancel(self, body: dict) -> dict:
+        return self.agent.cancel()
+
+    def agent_reset(self, body: dict) -> dict:
+        return self.agent.reset()
+
+    def agent_warm(self, body: dict) -> dict:
+        with self.lock:
+            if self.deck is None or self.error or self.importing is not None:
+                return {"warmed": False}
+        ctx = agent_mod.describe_live_context(self)
+        chosen = body.get("agent")
+        chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
+        return {"warmed": self.agent.prewarm(ctx, agent_name=chosen_str)}
 
     def set_layout(self, measured: dict) -> dict:
         """Store the browser's measured page model; when it changes the lint, push the new findings to every page."""
@@ -798,14 +885,28 @@ class Session:
             return {"lint": findings}
 
     def remote_info(self) -> dict:
+        with self.lock:
+            deck = self.deck
+        profile = _load_remote_profile(deck)
+        if profile == {}:
+            return {"configured": False, "room": None, "has_backup": False, "persistent": False}
         cfg = remote_cfg.load_config()
-        defaults = remote_cfg.presenter_defaults(cfg)
+        defaults = remote_cfg.presenter_defaults(profile) if profile else remote_cfg.presenter_defaults(cfg)
+        configured = _is_remote_configured(deck)
         return {
-            "configured": remote_cfg.is_configured(),
+            "configured": configured,
             "room": defaults.get("room") or None,
-            "has_backup": bool(cfg.get("backup_relay")),
+            "has_backup": bool(cfg.get("backup_relay") or defaults.get("backupRelay")),
             "persistent": bool(defaults.get("persistent")),
         }
+
+    def present_remote_defaults(self) -> dict:
+        with self.lock:
+            deck = self.deck
+        profile = _load_remote_profile(deck)
+        if not profile:
+            return {}
+        return remote_cfg.presenter_defaults(profile)
 
     def trust_deck(self, body: dict | None = None) -> dict:
         with self.lock:
@@ -976,7 +1077,54 @@ class Session:
                 return {"recovered": True, "dirty": self.dirty}
             raise HttpError(400, "action must be 'apply' or 'discard'")
 
-    def _switch_to(self, target: Path, *, bump_reason: str | None = None) -> None:
+    def _start_auto_import(self, source: Path) -> None:
+        """Import an eligible foreign ``.html`` deck in the background and switch the live session to the new file."""
+        src = Path(source).expanduser().resolve()
+        with self.lock:
+            self.importing = {
+                "source": str(src),
+                "filename": src.name,
+                "status": f"Importing {src.name} into Livedeck format…",
+            }
+            self.error = None
+            self.rev.bump(f"importing {src.name}…")
+
+        def on_log(msg: str) -> None:
+            with self.lock:
+                if self.importing is None:
+                    return
+                self.importing["status"] = f"Importing {src.name} ({msg})…"
+                self.rev.bump()
+
+        def worker() -> None:
+            from . import importer
+            try:
+                out_path, report = importer.auto_import_html(src, log=on_log)
+            except Exception as error:                  # noqa: BLE001
+                with self.lock:
+                    self.importing = None
+                    self.error = str(error)
+                    self.rev.bump(f"import failed: {error}", kind="error")
+                return
+            with self.lock:
+                self.importing = None
+                n_slides = report.get("slides")
+                detail = f" ({n_slides} slides)" if n_slides else ""
+                try:
+                    self._switch_to(
+                        out_path,
+                        bump_reason=f"Imported {src.name} → {out_path.name}{detail}",
+                        bump_kind="notice",
+                    )
+                except HttpError as error:
+                    self.error = error.message
+                    self.rev.bump(f"import failed: {error.message}", kind="error")
+
+        thread = threading.Thread(target=worker, daemon=True)
+        self._import_thread = thread
+        thread.start()
+
+    def _switch_to(self, target: Path, *, bump_reason: str | None = None, bump_kind: str = "info") -> None:
         """Atomically switch this live session to ``target`` (a ``.html`` file or deck folder) under ``self.lock``."""
         target = Path(target).resolve()
         if target.is_file() and target.name == "deck.yaml":
@@ -988,9 +1136,12 @@ class Session:
         except DeckError as error:
             raise HttpError(400, str(error)) from None
 
+        prev_path = self.path.resolve() if getattr(self, "path", None) else None
         self.deck = new_deck
         self.storage = new_deck.storage
         self.path = new_deck.path.resolve()
+        if prev_path is not None and self.path != prev_path:
+            self.agent.reset()
         self.sidecar = new_deck.sidecar
         self.dir = (self.sidecar if self._has_sidecar() else self.path.parent) if self.storage == "html" else new_deck.dir.resolve()
         self.state_dir = state_dir_for(self.path if self.storage == "html" else self.dir)
@@ -1023,7 +1174,7 @@ class Session:
         self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
         self.watcher.resync()
         _update_registry(self)
-        self.rev.bump(bump_reason or f"opened {self.path.name}")
+        self.rev.bump(bump_reason or f"opened {self.path.name}", kind=bump_kind)
 
     def new_deck(self, body: dict) -> dict:
         with self.lock:
@@ -1077,6 +1228,15 @@ class Session:
                 raise _HttpErrorWithExtra(409, "unsaved edits in current deck; save or discard before opening another deck", conflict=True, dirty=True)
             if not target.exists():
                 raise HttpError(404, f"not found: {target}")
+            if self.importing is not None:
+                raise HttpError(409, "an import is already in progress")
+            if (
+                target.is_file()
+                and target.suffix.lower() in (".html", ".htm")
+                and not htmldoc.has_livedeck_marker(target)
+            ):
+                self._start_auto_import(target)
+                return {"importing": True, "source": str(target), "filename": target.name}
             self._switch_to(target, bump_reason=f"opened {target.name}")
             return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
 
@@ -1366,14 +1526,18 @@ class Session:
 
 
 # ---------------------------------------------------------------------------------------------------------- app ---
-def _inline_page(name: str, data: dict, extra: dict | None = None) -> bytes:
+def _inline_page(name: str, data: dict, extra: dict | None = None, *, remote_defaults: dict | None = None) -> bytes:
     html = (WEB / name).read_text(encoding="utf-8")
     payload = json.dumps({**data, **(extra or {})}, ensure_ascii=False).replace("</", "<\\/")
     faces = "\n".join(
         '@font-face{font-family:"%s";src:url("/files/%s");font-weight:%s;font-style:%s;font-display:block}'
         % (str(f.get("family", "")).replace('"', ""), urllib.parse.quote(str(f.get("src", ""))), f.get("weight", 400), f.get("style", "normal"))
         for f in (((data.get("deck") or {}).get("theme") or {}).get("font_faces") or []) if isinstance(f, dict))
-    return html.replace("/*LIVEDECK_FONTS*/", faces).replace("/*LIVEDECK_DATA*/null", payload).encode("utf-8")
+    out = html.replace("/*LIVEDECK_FONTS*/", faces).replace("/*LIVEDECK_DATA*/null", payload)
+    if "/*LIVEDECK_REMOTE_DEFAULTS*/{}" in out:
+        rem = json.dumps(remote_defaults or {}, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+        out = out.replace("/*LIVEDECK_REMOTE_DEFAULTS*/{}", rem)
+    return out.encode("utf-8")
 
 
 def _asset_mime(deck: Deck, key_or_rest: str, raw: bytes) -> str:
@@ -1390,16 +1554,17 @@ def build_app(session: Session) -> App:
     app = App()
     app.static["/web/"] = WEB
 
-    def page(name: str, inline: bool):
+    def page(name: str, inline: bool, *, with_remote: bool = False):
         def handler(rest: str, query: dict):
             data = session.payload() if inline else {}
-            return 200, _inline_page(name, data, {"query": query}), "text/html; charset=utf-8", {}
+            rem = session.present_remote_defaults() if with_remote else None
+            return 200, _inline_page(name, data, {"query": query}, remote_defaults=rem), "text/html; charset=utf-8", {}
         return handler
 
     app.raw["/print"] = page("print.html", inline=True)
     app.raw["/snapshot"] = page("print.html", inline=True)
     app.raw["/handout"] = page("handout.html", inline=True)
-    app.raw["/present"] = page("present.html", inline=True)
+    app.raw["/present"] = page("present.html", inline=True, with_remote=True)
 
     def index(rest: str, query: dict):
         if rest not in ("", "/", "index.html"):
@@ -1474,6 +1639,12 @@ def build_app(session: Session) -> App:
     app.post["/api/figure/set"] = _post_wrap(session.figure_set)
     app.post["/api/figure/undo"] = _post_wrap(session.figure_undo)
     app.raw["/api/figure/before"] = lambda rest, query: session.figure_before(query)
+    app.get["/api/agent/config"] = lambda q: session.agent_config()
+    app.get["/api/agent/state"] = lambda q: session.agent_state()
+    app.post["/api/agent/send"] = _post_wrap(session.agent_send)
+    app.post["/api/agent/cancel"] = _post_wrap(session.agent_cancel)
+    app.post["/api/agent/reset"] = _post_wrap(session.agent_reset)
+    app.post["/api/agent/warm"] = _post_wrap(session.agent_warm)
 
     def events(handler, query):
         handler.send_response(200)
@@ -1492,10 +1663,10 @@ def build_app(session: Session) -> App:
             except (OSError, ValueError):
                 return True
 
-        rev, seq, quiet = -1, -1, 0.0
+        rev, seq, aseq, quiet = -1, -1, session.agent_seq, 0.0
         try:
             while True:
-                new, moved = session.wait(rev, seq, timeout=2.0)
+                new, moved, amoved = session.wait_all(rev, seq, aseq, timeout=2.0)
                 if new != rev:
                     rev, seq, quiet = new, moved, 0.0
                     body = json.dumps(session.payload(), ensure_ascii=False)   # carries the selection record too
@@ -1504,6 +1675,10 @@ def build_app(session: Session) -> App:
                     seq, quiet = moved, 0.0
                     body = json.dumps({"state": session.state, "open": session.state_open()}, ensure_ascii=False)
                     handler.wfile.write(b"event: state\ndata: " + body.encode("utf-8") + b"\n\n")
+                elif amoved != aseq:
+                    aseq, quiet = amoved, 0.0
+                    body = json.dumps(session.agent_state(), ensure_ascii=False)
+                    handler.wfile.write(b"event: agent\ndata: " + body.encode("utf-8") + b"\n\n")
                 else:
                     quiet += 2.0
                     if closed():
@@ -1634,8 +1809,9 @@ def log_access(server) -> bool:
     return True
 
 
-def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False) -> None:
-    session = Session(deck_dir, register=True)
+def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False,
+        *, auto_import: bool = False) -> None:
+    session = Session(deck_dir, register=True, auto_import=auto_import)
     server, notes = bind_editor(session, port)
     for note in notes:
         print(f"livedeck: {note}", flush=True)
@@ -1649,7 +1825,10 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
     threading.Thread(target=session.watcher.run, daemon=True).start()
     n = len(session.deck.plain().get("slides") or []) if session.deck else 0
     label = session.path.name if session.storage == "html" else session.dir.name
-    print(f"livedeck: {url}  ({label}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
+    if session.importing:
+        print(f"livedeck: {url}  (importing {label}…; Ctrl-C stops)", flush=True)
+    else:
+        print(f"livedeck: {url}  ({label}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
     if session.error:
         print(f"  {session.path.name} does not load yet: {session.error}", flush=True)
     if open_browser:
@@ -1659,6 +1838,7 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
     except KeyboardInterrupt:
         pass
     finally:
+        session.agent.close()
         session.watcher.stop()
         _unregister_server(session)
         server.server_close()
@@ -1667,8 +1847,8 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
 class Background:
     """A server on a free port in a daemon thread, for exports and tests without a running editor."""
 
-    def __init__(self, deck_dir: Path, port: int = 8900, *, register: bool = False):
-        self.session = Session(deck_dir, register=register)
+    def __init__(self, deck_dir: Path, port: int = 8900, *, register: bool = False, auto_import: bool = False):
+        self.session = Session(deck_dir, register=register, auto_import=auto_import)
         self.app = build_app(self.session)
         self.server = serve(self.app, port)
         _wrap_post_extras(self.server)
@@ -1681,6 +1861,7 @@ class Background:
         threading.Thread(target=self.session.watcher.run, daemon=True).start()     # file edits reach the pages here too
 
     def close(self) -> None:
+        self.session.agent.close()
         self.session.watcher.stop()
         _unregister_server(self.session)
         self.server.shutdown()

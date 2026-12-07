@@ -72,7 +72,7 @@ export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,comm
     field(row(panel),"CSS gradient","gradient",bg?.includes("gradient(") ? bg : "",makeBackground,{type:"text",placeholder:"linear-gradient(…)"});
     button(panel,"Reset to theme paper",()=>makeBackground(null)); return;
   }
-  if (el.hint || el.id === "number") return;
+  if (el.hint) return;
   const object = els.every(editableObject), locked = els.some(e => e.locked);
   const tools = row(panel);
   if (object) {

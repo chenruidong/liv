@@ -15,7 +15,8 @@ from typing import Any
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from .model import EXTRA_TYPES, FIGURE_LOOK, OBJECT_KEYS, SHAPE_KEYS, Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
+from . import yamlio
+from .model import EXTRA_TYPES, FIGURE_LOOK, OBJECT_KEYS, SHAPE_KEYS, Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, _to_ruamel, sections_of, weekly_text_path
 
 TEXT_KEYS = ("title", "subtitle", "byline", "cite")
 DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
@@ -219,8 +220,6 @@ class Target:
         if (hit := self.extra()) is not None:
             hit[0][hit[1]]["box"] = _box(box)
             return
-        if self.eid == "number":
-            raise OpError("the page number cannot be moved")
         boxes = self.slide.get("boxes")
         if not isinstance(boxes, dict):
             boxes = CommentedMap()
@@ -308,6 +307,9 @@ class Target:
         if eid == "hint":                                       # the template's guidance (editor only): off for this slide
             _set_ordered(slide, "hint", False)
             return "hint removed"
+        if eid == "number":                                     # hide page number on this slide (or set_theme page_numbers: false for all)
+            _set_ordered(slide, "page_number", False)
+            return "page number hidden on this slide"
         if eid in ("subtitle", "byline", "cite", "hero", "takeaway"):
             slide.pop(eid, None)
             return f"{eid} removed"
@@ -614,10 +616,47 @@ def op_reset_box(deck, op):
     return f"{_page(deck, t.sid)}: {t.eid} box reset"
 
 
+def _expand_style_targets(deck, raw_at, role_filter: str | None = None) -> list[str]:
+    if isinstance(raw_at, list):
+        out: list[str] = []
+        for item in raw_at:
+            out.extend(_expand_style_targets(deck, item, role_filter=role_filter))
+        return out
+    at = str(raw_at or "")
+    if "/" not in at:
+        return [at]
+    sid_pat, eid_pat = at.split("/", 1)
+    if sid_pat != "*" and eid_pat != "*":
+        return [at]
+    resolved = deck.resolved()
+    matched: list[str] = []
+    for slide in resolved.get("slides") or []:
+        if sid_pat != "*" and slide["id"] != sid_pat:
+            continue
+        for el in slide.get("elements") or []:
+            if el.get("computed") or el.get("kind") != "text" or el.get("id") == "number":
+                continue
+            if role_filter and el.get("role") != role_filter:
+                continue
+            if eid_pat == "*" or el["id"] == eid_pat:
+                matched.append(f"{slide['id']}/{el['id']}")
+    if not matched:
+        raise OpError(f"no text elements matched {at!r}")
+    return matched
+
+
 def op_set_style(deck, op):
-    t = Target(deck, str(op.get("at", "")))
-    t.set_style(op.get("style") or {})
-    return f"{_page(deck, t.sid)}: {t.eid} style {_plain(op.get('style'))}"
+    style = op.get("style") or {}
+    raw_at = op.get("at", "")
+    role_filter = str(op["role"]) if op.get("role") else None
+    if isinstance(raw_at, list) or (isinstance(raw_at, str) and "*" in raw_at):
+        targets = _expand_style_targets(deck, raw_at, role_filter=role_filter)
+        for addr in targets:
+            Target(deck, addr).set_style(style)
+        return f"{len(targets)} elements style {_plain(style)}"
+    t = Target(deck, str(raw_at))
+    t.set_style(style)
+    return f"{_page(deck, t.sid)}: {t.eid} style {_plain(style)}"
 
 
 def _number(v):
@@ -1035,6 +1074,45 @@ def op_set_meta(deck, op):
         else:
             current[k] = v
     return f"meta {list(meta)}"
+
+
+def _merge_theme_map(target: CommentedMap, patch: dict) -> None:
+    for k, v in patch.items():
+        if v is None:
+            target.pop(k, None)
+        elif isinstance(v, dict):
+            existing = target.get(k)
+            if not isinstance(existing, dict):
+                existing = CommentedMap()
+                target[k] = existing
+            _merge_theme_map(existing, v)
+        else:
+            target[k] = _to_ruamel(v) if isinstance(v, list) else v
+
+
+def op_set_theme(deck, op):
+    patch = op.get("theme")
+    if not isinstance(patch, dict) or not patch:
+        raise OpError("theme must be a non-empty mapping")
+    current = deck.doc.get("theme")
+    if isinstance(current, str):
+        # Preserve existing theme.yaml overrides inline so deck.yaml undo/redo stays atomic
+        base_path = deck.dir / current
+        loaded = yamlio.plain(yamlio.load(base_path)) if base_path.is_file() else {}
+        current = _to_ruamel(loaded if isinstance(loaded, dict) else {})
+        deck.doc["theme"] = current
+    elif not isinstance(current, dict):
+        current = CommentedMap()
+        pos = 2 if "meta" in deck.doc else (1 if "livedeck" in deck.doc else 0)
+        deck.doc.insert(min(pos, len(deck.doc)), "theme", current)
+    if "expect" in op and isinstance(op["expect"], dict):
+        plain_cur = _plain(current)
+        for k, exp_v in op["expect"].items():
+            if plain_cur.get(k) != exp_v:
+                raise OpError(f"theme.{k} changed: expected {exp_v!r}, got {plain_cur.get(k)!r}")
+    _merge_theme_map(current, patch)
+    deck.refresh_theme()
+    return f"theme {list(patch)}"
 
 
 def op_set_hidden(deck, op):
@@ -1915,7 +1993,7 @@ OPS = {
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
     "set_figure": op_set_figure, "set_recipe": op_set_recipe, "add_figure": op_add_figure, "add_element": op_add_element,
     "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,
-    "set_agenda": op_set_agenda, "set_meta": op_set_meta, "set_hidden": op_set_hidden, "add_slide": op_add_slide,
+    "set_agenda": op_set_agenda, "set_meta": op_set_meta, "set_theme": op_set_theme, "set_hidden": op_set_hidden, "add_slide": op_add_slide,
     "duplicate_slide": op_duplicate_slide, "remove_slide": op_remove_slide, "move_slide": op_move_slide,
     "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,

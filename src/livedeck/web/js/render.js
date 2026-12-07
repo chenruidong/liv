@@ -134,6 +134,29 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   if (el.kind === "rect") {
     return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity};${decoStyle(el)}${el.stroke ? "" : ";border:0"}"></div>`;
   }
+  if (el.kind === "progress") {
+    const pct = Math.max(0, Math.min(100, (Number(el.progress) || 0) * 100));
+    const fillColor = esc(el.color || (el.style && el.style.color) || (theme && theme.colors && theme.colors.accent) || "#0b7285");
+    const trackColor = esc(el.track || "rgba(0,0,0,0.12)");
+    const rad = el.radius != null ? `border-radius:${pt(el.radius)}` : "";
+    if (el.variant === "dots") {
+      const total = Math.max(1, Math.min(60, Number(el.total) || 1));
+      const cur = Math.max(1, Number(el.number) || 1);
+      const align = (el.style && el.style.align) || "center";
+      const just = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
+      const dotH = Math.max(4, Math.min(12, Math.round(((el.box && el.box[3]) || 12) * 0.55)));
+      let dots = "";
+      for (let i = 1; i <= total; i++) {
+        const active = i === cur;
+        const bg = active ? fillColor : (i < cur ? fillColor : trackColor);
+        const op = active ? "1" : (i < cur ? "0.45" : "1");
+        const w = active ? dotH * 2.2 : dotH;
+        dots += `<span class="progress-dot${active ? " is-active" : ""}" style="width:${pt(w)};height:${pt(dotH)};background:${bg};opacity:${op}"></span>`;
+      }
+      return `<div class="el el-progress is-dots role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity};justify-content:${just}">${dots}</div>`;
+    }
+    return `<div class="el el-progress is-bar role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity};background:${trackColor};${rad}"><div class="progress-fill" style="width:${pct.toFixed(3)}%;background:${fillColor};${rad}"></div></div>`;
+  }
   if (el.kind === "html") {
     const deco = decoStyle(el);
     let inner = '<div class="widget-root"></div>';

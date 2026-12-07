@@ -95,9 +95,9 @@ last first: what cannot be removed from that slide stays.
 | op | fields | effect in deck.yaml |
 | --- | --- | --- |
 | set_text | at, text, expect? | the text at the element's `path` (title, subtitle, byline, cite, takeaway.text or scalar, label, body line, aside, extra text, agenda item text); a newline is a line break and stays (a body line with one is still one bullet); on a text with `lines` each entry stays with its line: a line added (Enter) or split off takes a copy of the entry of the line it came from (between two kept lines, the one above), joined lines keep the first one's, the same count changes nothing |
-| set_box | at, box, expect? | `boxes.<el>` (template elements) or the extra's `box` |
+| set_box | at, box, expect? | `boxes.<el>` (template elements, including `number` for per-slide placement) or the extra's `box` |
 | reset_box | at | removes `boxes.<el>` |
-| set_style | at, style | merges into `styles.<el>` (template elements) or the extra's `style`; `null` values delete keys (`size`, `weight`, `italic`, `underline`, `strike`, `color`, `align`, `valign`, `family`, `font`, `leading`, `tracking`) |
+| set_style | at, style, role? | merges into `styles.<el>` (template elements) or the extra's `style`; `at` may be `"<slide>/<el>"`, a list of addresses, `"<slide>/*"` (all non-computed text on one slide), or `"*/*"` (across all slides, optionally filtered by `role`); `null` values delete keys (`size`, `weight`, `italic`, `underline`, `strike`, `color`, `align`, `valign`, `family`, `font`, `leading`, `tracking`) |
 | set_deco | at, deco, expect? | sets or clears (`null`) appearance/object properties on an extra (`fill`, `stroke`, `width`, `dash`, `radius`, `shadow`, `rotate`, `opacity`, `inset`, `crop`, `type` line↔arrow, `z`, `group`, `locked`; `html` widgets support `SHAPE_KEYS + OBJECT_KEYS + ("width",)` and `null` clears) or figure (`radius`, `shadow`, `opacity`, `rotate`, `crop`, `z`, `group`, `locked`) |
 | set_html | at, html?, css?, js?, poster?, controls?, expect? | updates a `type: html` widget extra's `html`, scoped `css`, `js` (`mount(root, ctx)`), `poster`, and/or `controls`; `expect` is a string matching `html` or a mapping `{field: old_val}`; `null` clears optional keys (`html` becomes `""`) |
 | set_background | slide, background, expect? | sets or clears (`null`) the slide's `background` (colour/gradient string or `{color?, image?, fit?}`) |
@@ -110,11 +110,12 @@ last first: what cannot be removed from that slide stays.
 | set_recipe | at, recipe, expect? | the figure's `recipe` (a mapping, written on one line, or a free-text string kept as is; null or {} removes it); `expect` is the recipe the caller saw, null or {} for none |
 | add_figure | slide, src, id?, label?, source? | appends to `figures` (converting `figure:` shorthand) |
 | add_element | slide, element | appends to `extras` (`element` = `{id, type, text|src|html, box|from,to, style?, css?, js?, poster?, controls?, step?}`; `type: html` defaults `box` to `[48, 110, 864, 370]`; id made unique) |
-| remove_element | at | removes an extra, a figure (and its label), a body line, an aside; clears takeaway/cite/subtitle/byline/hero/label; sets title to '' |
+| remove_element | at | removes an extra, a figure (and its label), a body line, an aside; hides `number` on this slide (`page_number: false`); clears takeaway/cite/subtitle/byline/hero/label; sets title to '' |
 | set_template | slide, template | `template` |
 | set_focus | slide, focus | `focus` |
 | set_agenda | agenda | replaces the deck-level `agenda` list |
 | set_meta | meta | merges into `meta` |
+| set_theme | theme, expect? | deep-merges into `theme` (`page_numbers`, `page_number_format` supporting `{i}`/`{n}`/`{pct}`, `page_number_style` = `text` \| `progress` \| `dots` \| `html`, `page_number_color`/`track`/`radius`/`deco`/`html`/`css`/`on_title`, `boxes.number`, `colors`, `fonts`, `roles`, `floor`, …; `null` deletes a key) and refreshes the resolved theme (atomic undo/redo in both YAML and HTML storage) |
 | set_hidden | slide, hidden | `hidden` |
 | add_slide | after?, slide? | inserts a slide mapping after `after` (end when null); default `{template: figure, title: "Claim…", takeaway: "So what…"}`; id made unique |
 | duplicate_slide | slide, id? | copy after the original |
@@ -914,13 +915,28 @@ Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-containe
 ## 12. Native `slides-remote` Integration, Derived Credentials & Public Export (`remote_cfg.py`, `remote_sync.py`, `present.js`)
 
 - Vendored `src/livedeck/web/remote/{remote.js,LICENSE,VERSION}` from `/Users/rc/code/slides-remote` (`remote_sync.py` checks/syncs against sibling checkout).
-- Both `/present` and standalone `.html` initialize `window.SlideRemote.init({ stageSelector: "#frame", fullscreenSelector: "#wrap", bindKeyR: true, getState, onNav, onAction, onStatusChange })`, updating `#remote-dot` (`paired` / `relay`) and dispatching `onAction` to mounted widgets (`dispatchWidgetAction`).
+- Both `/present` and standalone `.html` inject `window.SLIDE_REMOTE_DEFAULTS` (derived credentials, never raw `PRESENTER_KEY`) before `remote.js` and initialize `window.SlideRemote.init({ stageSelector: "#frame", fullscreenSelector: "#wrap", bindKeyR: true, getState, onNav, onAction, onStatusChange })`, updating `#remote-dot` (`paired` / `relay`) and dispatching `onAction` to mounted widgets (`dispatchWidgetAction`).
 - Standalone `file://` playback skips `/events` SSE and `BroadcastChannel` (`#wrap` click-to-advance ignores `.el-html`, `#controls`, `#presenter-panel`, `dialog`).
-- **Credentials (`remote_cfg.py`):** resolves `PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY` from explicit overrides -> env vars -> `~/.config/livedeck/remote.json` (`LIVEDECK_REMOTE_CONFIG` / `XDG_CONFIG_HOME`) -> optional read-only `/Users/rc/code/slides-remote/.env`.
+- **Credentials (`remote_cfg.py`):** resolves `PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY` (plus optional pre-derived `room`/`token`/`persistent` in `remote.json` when no `presenter_key` is set) from explicit overrides -> env vars -> `~/.config/livedeck/remote.json` (`LIVEDECK_REMOTE_CONFIG` / `XDG_CONFIG_HOME`) -> optional read-only `/Users/rc/code/slides-remote/.env`. Importing a foreign `.html` deck (`import_file` / `auto_import_html`) prefers local `remote_cfg` and falls back to non-public `window.SLIDE_REMOTE_DEFAULTS` embedded in the source HTML (`htmldoc.parse_remote_defaults`). `/api/remote-info` and `remote_configured` likewise fall back to a deck's embedded non-public `remote_defaults`.
 - **Derived credentials (never raw `PRESENTER_KEY`):** `room = "pk_" + sha256("slides-remote:room:v1:" + key)[:24]`, `token = sha256("slides-remote:token:v1:" + key)[:32]`, `persistent: true`.
 - **Public export (`--public` / `Export Public HTML…`):** sets `SLIDE_REMOTE_DEFAULTS = { publicMode: true }`, optionally clears `notes`/`source`/`recipe` (`--strip-notes`), and runs `remote_cfg.assert_no_public_leaks(html, cfg)` before writing (rejecting any `relayBase`/`backupRelay`/`claimRelay`/`room`/`token`, `PRESENTER_KEY`, non-placeholder `*.workers.dev`, or `*.ts.net` URL).
 
-## 13. macOS `Livedeck.app` & Import-to-HTML (`macos.py`, `importer.py`)
+## 13. macOS `Livedeck.app`, Import-to-HTML & Auto-Import on Open (`macos.py`, `importer.py`, `server.py`)
 
 - `livedeck install-app [--out DIR] [--python PY] [--name Livedeck] [--no-compile]` builds `Livedeck.app` (default `~/Applications`) with an `osacompile` AppleScript droplet invoking `<python> -m livedeck open` on Finder `odoc` / launch, and `Info.plist` (`CFBundleIdentifier = "edu.mit.livedeck"`, `CFBundleDocumentTypes` for `.html`/`.htm`/`public.html` with `LSHandlerRank = "Alternate"` so double-click opens the browser to present while right-click **Open With → Livedeck** opens the editor).
 - `livedeck import FILE -o talk.html` refuses an existing `talk.html`, runs `.html` sources in `htmlrender.Sandbox` (or `.pptx` / `slides.py`), stages into a temp directory, bundles `<html data-livedeck="2">` atomically via `htmldoc.save_html`, and auto-trusts `talk.html`.
+- **Auto-import on open:** when `livedeck open FILE.html` (`Livedeck.app`, `Session(..., auto_import=True)`) or `POST /api/open` receives a foreign `.html`/`.htm` file without a livedeck marker (`htmldoc.has_livedeck_marker(path)` is False), the editor server opens immediately with `payload.importing = {source, filename, status}`, runs `importer.auto_import_html(path)` in a background thread strictly inside `htmlrender.Sandbox` (requiring `>= MIN_AUTO_IMPORT_SLIDES` = 2 extracted slides so non-deck pages such as side-by-side comparison viewers are refused cleanly), writes a non-colliding sibling `<stem>.livedeck.html` (stripping trailing `.standalone`/`.livedeck`, appending `-2`, `-3`, … if taken), auto-trusts it, switches the live session (`_switch_to`) to the new file, updates the server registry, and emits a `notice` message.
+
+## 14. Built-in Editor Agent Chat Harness (`agent.py`, `server.py`, `web/js/chat.js`)
+
+- **Configuration:** `~/.config/livedeck/agent.json` (overridable via `LIVEDECK_AGENT_CONFIG` or `$XDG_CONFIG_HOME/livedeck/agent.json`). Works out of the box with no config file, defaulting to `agy` (`model: "claude-sonnet-5-5-low"`, `--dangerously-skip-permissions --disable-slash-commands`, persistent warm `--input-format stream-json --output-format stream-json` worker pre-warmed on editor connect / `POST /api/agent/warm`, with automatic fallback to `-p` + `-r <conversation_id>`), with built-in adapters for `claude`, `codex`, and arbitrary `custom` CLI templates (`args`, `resume_args`, `stdin`, `cwd`, `env`).
+- **Fast direct ops & tool escalation:** Every prompt carries a compact live deck snapshot (theme, slide outline on change, active slide elements, selected element(s), and figure cache redraw info). Standard deck/slide/text/style/theme/notes edits return a single ```` ```livedeck-ops ```` JSON block applied atomically in-process (`session.apply`, 1 ms, one `⌘Z` undo, with automatic 1-turn self-repair on `OpError`); code-backed figure edits (`draw.py` / `livedeck fig`) seamlessly run CLI tools in the same warm session.
+- **Server routes & SSE:**
+  - `GET /api/agent/config` -> `{default, active, config_path, config_exists, config_error, agents: [{name, kind, label, command, available, model}]}`
+  - `GET /api/agent/state` -> `{running, active_agent, default_agent, config_path, config_exists, config_error, agents, sessions, messages}`
+  - `POST /api/agent/send` -> `{prompt, agent?, new_chat?}` (400 empty/unknown/unavailable, 409 already running or deck not loaded)
+  - `POST /api/agent/warm` -> pre-spawns the warm `agy` stream worker in the background
+  - `POST /api/agent/cancel` -> terminates active agent subprocess (`SIGTERM` -> `SIGKILL`)
+  - `POST /api/agent/reset` -> clears messages, closes warm worker, & resets CLI session IDs (also called automatically when switching to a different deck)
+  - SSE `event: agent` pushes live `agent_state()` snapshots on a dedicated `agent_seq` counter without triggering deck re-renders.
+- **UI (`web/js/chat.js`):** Collapsible right-hand `#agent-panel` toggled by `#agent-btn` or `⌘J` (`Ctrl+J`), showing provider selector, live `Sees:` selection chip, streaming assistant messages & tool activity, Stop button, and New chat button.
