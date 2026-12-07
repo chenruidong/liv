@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from livedeck import bundle, htmldoc, httpbase, yamlio
-from livedeck.model import Deck, DeckChanged, DeckError
+from liv import bundle, htmldoc, httpbase, yamlio
+from liv.model import Deck, DeckChanged, DeckError
 
-FONTS_DIR = Path(__file__).resolve().parents[1] / "src" / "livedeck" / "web" / "fonts"
+FONTS_DIR = Path(__file__).resolve().parents[1] / "src" / "liv" / "web" / "fonts"
 
 
 class _TagCollector(HTMLParser):
@@ -116,7 +116,7 @@ def test_htmldoc_load_verify_and_escaping(tmp_path: Path):
     deck = _make_deck(
         tmp_path,
         {
-            "livedeck": 1,
+            "liv": 1,
             "meta": {"title": "Escaping </script> Test"},
             "slides": [
                 {
@@ -130,17 +130,17 @@ def test_htmldoc_load_verify_and_escaping(tmp_path: Path):
         },
     )
     html_text = bundle.bundle_html(deck)
-    assert htmldoc.is_livedeck_html(html_text) is True
+    assert htmldoc.is_liv_html(html_text) is True
 
     out = tmp_path / "talk.html"
     htmldoc.save_html(deck, out)
     assert out.is_file()
-    assert not (tmp_path / ".livedeck").exists()
-    assert htmldoc.is_livedeck_html(out) is True
-    assert htmldoc.is_livedeck_html(str(out)) is True
+    assert not (tmp_path / ".liv").exists()
+    assert htmldoc.is_liv_html(out) is True
+    assert htmldoc.is_liv_html(str(out)) is True
 
     loaded_doc, loaded_assets, raw = htmldoc.load_html(out)
-    assert loaded_doc["livedeck"] == 2
+    assert loaded_doc["liv"] == 2
     assert loaded_doc["slides"][0]["title"] == "Code </script> & </STYLE>"
     assert loaded_doc["slides"][0]["body"] == "Line 1\u2028Line 2\u2029Line 3"
     assert loaded_assets == {}
@@ -156,8 +156,8 @@ def test_htmldoc_load_verify_and_escaping(tmp_path: Path):
 
 
 def test_htmldoc_errors_on_invalid_inputs(tmp_path: Path):
-    assert htmldoc.is_livedeck_html("<html><body>hello</body></html>") is False
-    assert htmldoc.is_livedeck_html(tmp_path / "missing.html") is False
+    assert htmldoc.is_liv_html("<html><body>hello</body></html>") is False
+    assert htmldoc.is_liv_html(tmp_path / "missing.html") is False
 
     bad1 = tmp_path / "no-doc.html"
     bad1.write_text("<html><body>plain</body></html>", encoding="utf-8")
@@ -165,12 +165,12 @@ def test_htmldoc_errors_on_invalid_inputs(tmp_path: Path):
         htmldoc.load_html(bad1)
 
     bad2 = tmp_path / "bad-json.html"
-    bad2.write_text('<html><script id="livedeck-doc" type="application/json">{broken</script></html>', encoding="utf-8")
+    bad2.write_text('<html><script id="liv-doc" type="application/json">{broken</script></html>', encoding="utf-8")
     with pytest.raises(DeckError):
         htmldoc.load_html(bad2)
 
     bad3 = tmp_path / "array-doc.html"
-    bad3.write_text('<html><script id="livedeck-doc" type="application/json">[1,2,3]</script></html>', encoding="utf-8")
+    bad3.write_text('<html><script id="liv-doc" type="application/json">[1,2,3]</script></html>', encoding="utf-8")
     with pytest.raises(DeckError):
         htmldoc.load_html(bad3)
 
@@ -181,7 +181,7 @@ def test_selective_woff2_embedding_excludes_unused_families(tmp_path: Path):
     deck = _make_deck(
         tmp_path,
         {
-            "livedeck": 2,
+            "liv": 2,
             "slides": [{"id": "s1", "template": "text", "title": "", "body": "Only sans body text"}],
         },
     )
@@ -192,7 +192,7 @@ def test_selective_woff2_embedding_excludes_unused_families(tmp_path: Path):
     html_text = bundle.bundle_html(deck)
     col = _TagCollector()
     col.feed(html_text)
-    fonts_css = col.styles["livedeck-fonts"]
+    fonts_css = col.styles["liv-fonts"]
     assert 'font-family:"Liberation Sans"' in fonts_css
     assert "font-weight:400" in fonts_css
     assert "font-weight:700" not in fonts_css
@@ -203,7 +203,7 @@ def test_selective_woff2_embedding_excludes_unused_families(tmp_path: Path):
     sys_html = bundle.bundle_html(deck, system_fonts=True)
     col2 = _TagCollector()
     col2.feed(sys_html)
-    assert col2.styles["livedeck-fonts"].strip() == ""
+    assert col2.styles["liv-fonts"].strip() == ""
 
 
 def test_selective_fonts_lines_variable_and_widget(tmp_path: Path):
@@ -260,7 +260,7 @@ def test_asset_deduplication_and_compact_webp(tmp_path: Path):
     deck = _make_deck(
         tmp_path,
         {
-            "livedeck": 2,
+            "liv": 2,
             "slides": [
                 {"id": "s1", "template": "figure", "title": "Fig 1", "figure": {"src": "figures/a.png"}},
                 {"id": "s2", "template": "figure", "title": "Fig 2", "figure": {"src": "figures/b.png"}},
@@ -306,7 +306,7 @@ def test_runtime_upgrade_and_external_conflict_check(tmp_path: Path):
     stale_key = "sha256:" + ("a" * 64)
 
     old_doc = {
-        "livedeck": 1,
+        "liv": 1,
         "custom_top": {"keep": True},
         "meta": {"title": "V1 Talk"},
         "asset_index": {"figures/keep.png": png_key},
@@ -322,10 +322,10 @@ def test_runtime_upgrade_and_external_conflict_check(tmp_path: Path):
     }
     old_assets = {png_key: png_uri, stale_key: "data:font/woff2;base64,AAAA"}
     old_html = (
-        '<!doctype html><html data-livedeck="1"><head></head><body>'
-        f'<script id="livedeck-doc" type="application/json">{json.dumps(old_doc)}</script>'
-        f'<script id="livedeck-assets" type="application/json">{json.dumps(old_assets)}</script>'
-        '<script id="livedeck-runtime-js">/* old v1 runtime */</script>'
+        '<!doctype html><html data-liv="1"><head></head><body>'
+        f'<script id="liv-doc" type="application/json">{json.dumps(old_doc)}</script>'
+        f'<script id="liv-assets" type="application/json">{json.dumps(old_assets)}</script>'
+        '<script id="liv-runtime-js">/* old v1 runtime */</script>'
         "</body></html>"
     )
     html_path = tmp_path / "talk.html"
@@ -344,11 +344,11 @@ def test_runtime_upgrade_and_external_conflict_check(tmp_path: Path):
     saved = htmldoc.save_html(deck)
     col = _TagCollector()
     col.feed(saved)
-    assert col.html_attrs.get("data-livedeck") == "2"
+    assert col.html_attrs.get("data-liv") == "2"
     assert "/* old v1 runtime */" not in saved
 
     new_doc, new_assets = htmldoc.parse_html(saved)
-    assert new_doc["livedeck"] == 2
+    assert new_doc["liv"] == 2
     assert new_doc["custom_top"] == {"keep": True}
     assert new_doc["slides"][0]["custom_slide"] == 42
     assert png_key in new_assets
@@ -364,7 +364,7 @@ def test_standalone_dom_widget_scoping_runtime_iife_and_public_export(tmp_path: 
     deck = _make_deck(
         tmp_path,
         {
-            "livedeck": 2,
+            "liv": 2,
             "meta": {"title": "Standalone DOM"},
             "slides": [
                 {
@@ -379,7 +379,7 @@ def test_standalone_dom_widget_scoping_runtime_iife_and_public_export(tmp_path: 
         },
         files={"fig.svg": _tiny_svg()},
     )
-    # Inject a widget into resolved() output to verify #livedeck-widget-css scoping
+    # Inject a widget into resolved() output to verify #liv-widget-css scoping
     orig_resolved = deck.resolved()
     orig_resolved["slides"][0]["elements"].append(
         {
@@ -396,9 +396,9 @@ def test_standalone_dom_widget_scoping_runtime_iife_and_public_export(tmp_path: 
     col.feed(html_text)
 
     required_ids = {
-        "livedeck-fonts",
-        "livedeck-stage-css",
-        "livedeck-widget-css",
+        "liv-fonts",
+        "liv-stage-css",
+        "liv-widget-css",
         "wrap",
         "frame",
         "stage",
@@ -419,29 +419,29 @@ def test_standalone_dom_widget_scoping_runtime_iife_and_public_export(tmp_path: 
         "white",
         "goto-dialog",
         "slide-overview",
-        "livedeck-doc",
-        "livedeck-resolved",
-        "livedeck-assets",
-        "livedeck-remote-js",
-        "livedeck-runtime-js",
+        "liv-doc",
+        "liv-resolved",
+        "liv-assets",
+        "liv-remote-js",
+        "liv-runtime-js",
     }
     assert required_ids.issubset(col.ids)
-    assert "/web/fonts/" not in col.styles["livedeck-stage-css"]
-    assert "</style" not in col.styles["livedeck-widget-css"].lower()
-    assert '@scope ([data-slide="s1"] [data-el="w1"] > .widget-root)' in col.styles["livedeck-widget-css"]
-    assert ":scope { color: red; }" in col.styles["livedeck-widget-css"]
-    assert ":scope { margin: 0; }" in col.styles["livedeck-widget-css"]
+    assert "/web/fonts/" not in col.styles["liv-stage-css"]
+    assert "</style" not in col.styles["liv-widget-css"].lower()
+    assert '@scope ([data-slide="s1"] [data-el="w1"] > .widget-root)' in col.styles["liv-widget-css"]
+    assert ":scope { color: red; }" in col.styles["liv-widget-css"]
+    assert ":scope { margin: 0; }" in col.styles["liv-widget-css"]
 
-    runtime_js = col.scripts["livedeck-runtime-js"]
-    assert "window.__LIVEDECK_STANDALONE__ = true" in runtime_js
+    runtime_js = col.scripts["liv-runtime-js"]
+    assert "window.__LIV_STANDALONE__ = true" in runtime_js
     assert not re.search(r"^[ \t]*(?:import|export)\s", runtime_js, re.MULTILINE)
     if shutil.which("node"):
         proc = subprocess.run(["node", "--check", "-"], input=runtime_js, text=True, capture_output=True, check=False)
         assert proc.returncode == 0, proc.stderr
 
-    # strip_notes removed notes/source/recipe in both #livedeck-doc and #livedeck-resolved
-    doc = json.loads(col.scripts["livedeck-doc"])
-    res = json.loads(col.scripts["livedeck-resolved"])
+    # strip_notes removed notes/source/recipe in both #liv-doc and #liv-resolved
+    doc = json.loads(col.scripts["liv-doc"])
+    res = json.loads(col.scripts["liv-resolved"])
     assert "notes" not in doc["slides"][0]
     assert "source" not in doc["slides"][0]["figure"]
     assert "recipe" not in doc["slides"][0]["figure"]
@@ -452,14 +452,14 @@ def test_standalone_dom_widget_scoping_runtime_iife_and_public_export(tmp_path: 
     # Public defaults & leak checks
     assert htmldoc.parse_remote_defaults(html_text) == {"publicMode": True}
     with pytest.raises(DeckError):
-        bundle.assert_no_public_leaks('<script id="livedeck-remote-js">window.SLIDE_REMOTE_DEFAULTS={"relayBase":"https://x.workers.dev"};</script>')
+        bundle.assert_no_public_leaks('<script id="liv-remote-js">window.SLIDE_REMOTE_DEFAULTS={"relayBase":"https://x.workers.dev"};</script>')
     with pytest.raises(DeckError):
         bundle.assert_no_public_leaks("<html>https://my-mac.tail123.ts.net/</html>")
     with pytest.raises(DeckError):
         bundle.assert_no_public_leaks("<html>secret-presenter-key</html>", {"presenter_key": "secret-presenter-key"})
 
-    # --no-remote omits #livedeck-remote-js completely
+    # --no-remote omits #liv-remote-js completely
     no_remote_html = bundle.bundle_html(deck, no_remote=True)
     col_nr = _TagCollector()
     col_nr.feed(no_remote_html)
-    assert "livedeck-remote-js" not in col_nr.scripts
+    assert "liv-remote-js" not in col_nr.scripts

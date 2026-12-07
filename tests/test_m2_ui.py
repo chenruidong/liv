@@ -10,11 +10,11 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import Error as PlaywrightError, expect  # noqa: E402
 
-from livedeck import htmldoc  # noqa: E402
-from livedeck.model import Deck  # noqa: E402
-from livedeck.server import Background  # noqa: E402
+from liv import htmldoc  # noqa: E402
+from liv.model import Deck  # noqa: E402
+from liv.server import Background  # noqa: E402
 
-STARTER_YAML = """livedeck: 2
+STARTER_YAML = """liv: 2
 meta: {title: HTML Fixture Deck, author: Test Author}
 slides:
   - id: title
@@ -82,8 +82,8 @@ class HtmlFixture:
 
 @pytest.fixture
 def m2_env(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_NO_NATIVE_DIALOG", "1")
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_NO_NATIVE_DIALOG", "1")
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
     return tmp_path
 
 
@@ -222,7 +222,7 @@ def test_file_menu_new_save_as_export_public_and_open(hpage, hfx, m2_env: Path):
 
     poll(lambda: public_path.exists() and public_path.stat().st_size > 0, what="public HTML exported")
     pub_text = public_path.read_text(encoding="utf-8")
-    assert 'data-livedeck="2"' in pub_text
+    assert 'data-liv="2"' in pub_text
     assert '"publicMode": true' in pub_text or '"publicMode":true' in pub_text
 
     # Open… back to original talk.html

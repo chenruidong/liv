@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import lint
-from livedeck.model import Deck
+from liv import lint
+from liv.model import Deck
 
 
 # ====================================================================================================== helpers ===
@@ -50,7 +50,7 @@ FINDING_KEYS = {"slide", "el", "rule", "level", "value", "message", "fix"}
 
 # ============================================================================================= calibration decks ===
 CALIBRATION = """\
-livedeck: 1
+liv: 1
 meta: {title: Learning by watching, author: Test Author, date: 2026-10-14}
 agenda:
   - {id: watch, text: Can a monkey learn by watching?}
@@ -139,7 +139,7 @@ def test_v0_pasted_deck_fails_the_word_budget(tmp_path: Path):
     folder = tmp_path / "v0"
     png(folder / "figures" / "grid.png", 1958, 582, 96)
     deck = resolve(folder, f"""\
-        livedeck: 1
+        liv: 1
         slides:
           - id: results
             template: figure
@@ -168,7 +168,7 @@ def test_words_warning_and_exemptions(tmp_path: Path):
     folder = tmp_path / "words"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, f"""\
-        livedeck: 1
+        liv: 1
         slides:
           - id: warn
             template: figure
@@ -210,7 +210,7 @@ def test_words_warning_and_exemptions(tmp_path: Path):
 def test_words_error_with_no_demotable_element_has_no_fix(tmp_path: Path):
     folder = tmp_path / "words_title"
     deck = resolve(folder, f"""\
-        livedeck: 1
+        liv: 1
         slides:
           - id: t
             template: title
@@ -225,7 +225,7 @@ def test_overflow_is_measured_only(tmp_path: Path):
     folder = tmp_path / "overflow"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         agenda:
           - {id: watch, text: Can a monkey learn by watching?}
           - {id: acc, text: How does ACC weigh self against other?}
@@ -279,7 +279,7 @@ def test_min_pt_floor_appendix_floor_and_exemptions(tmp_path: Path):
     folder = tmp_path / "minpt"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: fig
             template: figure
@@ -313,7 +313,7 @@ def test_min_pt_floor_appendix_floor_and_exemptions(tmp_path: Path):
 def test_min_pt_respects_theme_overrides(tmp_path: Path):
     folder = tmp_path / "minpt_theme"
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         theme: {floor: 20, floor_exempt: [cite, number, byline]}
         slides:
           - id: t
@@ -331,7 +331,7 @@ def test_min_pt_respects_theme_overrides(tmp_path: Path):
 
 def test_a_decks_own_floor_replaces_18_and_lowers_the_appendix_floor(tmp_path: Path):
     deck = resolve(tmp_path / "own_floor", """\
-        livedeck: 1
+        liv: 1
         theme: {floor: 12}
         slides:
           - id: fr
@@ -343,7 +343,7 @@ def test_a_decks_own_floor_replaces_18_and_lowers_the_appendix_floor(tmp_path: P
     assert deck["theme"]["floor"] == 12 and deck["theme"]["appendix_floor"] == 12            # never above the deck's own floor
     found = of(lint.lint(deck), "min_pt")
     assert [(f["slide"], f["el"]) for f in found] == [("fr", "small")] and "12 pt floor" in found[0]["message"]
-    plain = resolve(tmp_path / "default_floor", "livedeck: 1\nslides:\n  - id: fr\n    template: free\n    extras:\n      - {id: e, type: text, text: sixteen, box: [10, 10, 300, 40], style: {size: 16}}\n")
+    plain = resolve(tmp_path / "default_floor", "liv: 1\nslides:\n  - id: fr\n    template: free\n    extras:\n      - {id: e, type: text, text: sixteen, box: [10, 10, 300, 40], style: {size: 16}}\n")
     assert plain["theme"]["floor"] == 18 and [f["el"] for f in of(lint.lint(plain), "min_pt")] == ["e"]       # 18 unless a theme says
 
 
@@ -351,7 +351,7 @@ def test_a_decks_own_floor_replaces_18_and_lowers_the_appendix_floor(tmp_path: P
 def test_title_lines_word_heuristic_and_measurement(tmp_path: Path):
     folder = tmp_path / "title"
     deck = resolve(folder, f"""\
-        livedeck: 1
+        liv: 1
         slides:
           - id: long
             template: text
@@ -377,7 +377,7 @@ def test_label_not_claim_and_an_optional_takeaway(tmp_path: Path):
     folder = tmp_path / "claim"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: label
             template: figure
@@ -429,7 +429,7 @@ def test_figure_text_svg_recipe_min_font_crop_and_unknown(tmp_path: Path):
     (folder / "figures" / "plot.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400"></svg>', encoding="utf-8")
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: s
             template: figure
@@ -469,7 +469,7 @@ def test_figure_text_skips_the_hero_image(tmp_path: Path):
     folder = tmp_path / "hero"
     png(folder / "figures" / "hero.jpg", 3000, 1200)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: t
             template: title
@@ -484,7 +484,7 @@ def test_figure_area_small_pinned_figure(tmp_path: Path):
     folder = tmp_path / "area"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: small
             template: figure
@@ -524,7 +524,7 @@ def test_figure_area_without_a_takeaway_uses_the_taller_band(tmp_path: Path):
     folder = tmp_path / "area_band"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: s
             template: figure
@@ -542,7 +542,7 @@ def test_too_many_figures_and_agenda_items(tmp_path: Path):
     folder = tmp_path / "many"
     png(folder / "figures" / "a.png", 1200, 800, 150)
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         agenda:
           - {id: a, text: One}
           - {id: b, text: Two}
@@ -577,7 +577,7 @@ def test_too_many_body_lines_on_a_text_slide(tmp_path: Path):
     folder = tmp_path / "lines"
     lines = "\n".join(f"              - line {k}" for k in range(7))
     deck = resolve(folder, f"""\
-        livedeck: 1
+        liv: 1
         slides:
           - id: seven
             template: text
@@ -643,7 +643,7 @@ def test_missing_source_and_stale_figure(tmp_path: Path):
     folder = tmp_path / "prov"
     png(folder / "figures" / "a.png", 300, 200, 150)      # 2 in wide: 18.9 pt in a 272 pt box, so no figure_text
     deck = resolve(folder, """\
-        livedeck: 1
+        liv: 1
         slides:
           - id: s
             template: figure

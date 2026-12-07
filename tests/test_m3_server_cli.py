@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from livedeck import cache, cli, handoff, htmldoc, ops, remote_cfg, server, trust, yamlio
-from livedeck.model import Deck
+from liv import cache, cli, handoff, htmldoc, ops, remote_cfg, server, trust, yamlio
+from liv.model import Deck
 
 SYNTH_PRIMARY = "https://example-primary.invalid"
 SYNTH_BACKUP = "https://example-backup.invalid"
@@ -40,7 +40,7 @@ def _photo_png_bytes(size=(300, 200)) -> bytes:
 
 def _http(base: str, path: str, body=None, headers: dict | None = None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode("utf-8")
-    hdrs = {"X-Livedeck": "1", **({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})}
+    hdrs = {"X-Liv": "1", **({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})}
     req = urllib.request.Request(base + path, data=data, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -58,9 +58,9 @@ def _write_raw_html_deck(path: Path, doc: dict, assets: dict[str, str] | None = 
     doc_json = json.dumps(doc, ensure_ascii=False).replace("</", "<\\/")
     assets_json = json.dumps(assets or {}, ensure_ascii=False).replace("</", "<\\/")
     path.write_text(
-        '<!doctype html>\n<html lang="en" data-livedeck="2"><head><meta charset="utf-8"></head><body>\n'
-        f'<script id="livedeck-doc" type="application/json">{doc_json}</script>\n'
-        f'<script id="livedeck-assets" type="application/json">{assets_json}</script>\n'
+        '<!doctype html>\n<html lang="en" data-liv="2"><head><meta charset="utf-8"></head><body>\n'
+        f'<script id="liv-doc" type="application/json">{doc_json}</script>\n'
+        f'<script id="liv-assets" type="application/json">{assets_json}</script>\n'
         "</body></html>\n",
         encoding="utf-8",
     )
@@ -81,7 +81,7 @@ def _make_widget_html_deck(path: Path, *, js: str = "", html: str = "", css: str
     slide: dict = {"id": "s1", "template": "free", "title": "Widget Slide", "extras": [extra]}
     if notes:
         slide["notes"] = notes
-    doc: dict = {"livedeck": 2, "meta": {"title": "Widget Talk"}, "slides": [slide]}
+    doc: dict = {"liv": 2, "meta": {"title": "Widget Talk"}, "slides": [slide]}
     if remote is not None:
         doc["remote"] = remote
     return _write_raw_html_deck(path, doc)
@@ -89,10 +89,10 @@ def _make_widget_html_deck(path: Path, *, js: str = "", html: str = "", css: str
 
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setenv("LIVEDECK_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
-    monkeypatch.setenv("LIVEDECK_REMOTE_CONFIG", str(tmp_path / "cfg" / "remote.json"))
-    monkeypatch.setenv("LIVEDECK_DISABLE_DOTENV_FALLBACK", "1")
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "cfg" / "trusted.json"))
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(tmp_path / "cfg" / "remote.json"))
+    monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
     for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(var, raising=False)
 
@@ -158,7 +158,7 @@ def test_post_api_trust_requires_header_persists_and_bumps_sse(tmp_path: Path):
         assert bg.session.untrusted is True
         rev0 = bg.session.rev.rev
 
-        # Missing X-Livedeck header is rejected with 403
+        # Missing X-Liv header is rejected with 403
         req = urllib.request.Request(
             bg.base + "/api/trust",
             data=b"{}",
@@ -169,7 +169,7 @@ def test_post_api_trust_requires_header_persists_and_bumps_sse(tmp_path: Path):
         assert err.value.code == 403
         assert bg.session.untrusted is True
 
-        # Valid POST /api/trust persists in LIVEDECK_TRUST_FILE and bumps SSE
+        # Valid POST /api/trust persists in LIV_TRUST_FILE and bumps SSE
         st, resp = _http(bg.base, "/api/trust", {})
         assert st == 200
         assert resp == {"ok": True, "trusted": True}
@@ -201,7 +201,7 @@ def test_remote_info_never_leaks_presenter_key_and_tracks_config(monkeypatch, tm
         assert info1 == {"configured": True, "room": None, "has_backup": False, "persistent": False}
         assert bg.session.payload()["remote_configured"] is True
 
-        # 3. Full config via LIVEDECK_REMOTE_CONFIG (primary + backup + presenter_key)
+        # 3. Full config via LIV_REMOTE_CONFIG (primary + backup + presenter_key)
         monkeypatch.delenv("PRIMARY_RELAY")
         cfg_file = Path(str(tmp_path / "cfg" / "remote.json"))
         cfg_file.parent.mkdir(parents=True, exist_ok=True)
@@ -364,7 +364,7 @@ def test_cli_allow_html_file_and_folder_regression(tmp_path: Path, capsys):
     out3 = capsys.readouterr().out
     assert "no active widget" in out3
 
-    # 2. Folder regression: handed-over figure cache `livedeck allow DIR ...` still works
+    # 2. Folder regression: handed-over figure cache `liv allow DIR ...` still works
     deck_dir = tmp_path / "folder_deck"
     cli.main(["new", str(deck_dir), "--title", "Folder Allow"])
     capsys.readouterr()
@@ -427,7 +427,7 @@ def test_cli_export_html_flags_offline_and_while_running(monkeypatch, tmp_path: 
     png_raw = _photo_png_bytes((300, 200))
     (deck_dir / "figures" / "big.png").write_bytes(png_raw)
     yamlio.dump({
-        "livedeck": 2,
+        "liv": 2,
         "meta": {"title": "CLI Export Deck"},
         "slides": [
             {
@@ -460,7 +460,7 @@ def test_cli_export_html_flags_offline_and_while_running(monkeypatch, tmp_path: 
     assert htmldoc.parse_remote_defaults(pub_html) == {"publicMode": True}
     assert SYNTH_PRIMARY not in pub_html and SYNTH_KEY not in pub_html
     assert derived["room"] not in pub_html and derived["token"] not in pub_html
-    assert '<style id="livedeck-fonts"></style>' in pub_html  # --system-fonts omits WOFF2
+    assert '<style id="liv-fonts"></style>' in pub_html  # --system-fonts omits WOFF2
     doc_pub, assets_pub = htmldoc.parse_html(pub_html)
     assert "notes" not in doc_pub["slides"][0]
     assert "source" not in doc_pub["slides"][0]
@@ -471,10 +471,10 @@ def test_cli_export_html_flags_offline_and_while_running(monkeypatch, tmp_path: 
     cli.main(["export", str(deck_dir), "-o", str(norem_out), "--no-remote"])
     assert "wrote " in capsys.readouterr().out
     norem_html = norem_out.read_text(encoding="utf-8")
-    assert 'id="livedeck-remote-js"' not in norem_html
+    assert 'id="liv-remote-js"' not in norem_html
     assert 'id="btn-remote" title="Phone remote (R)" hidden' in norem_html
 
-    # 3. Online: HTML deck open in running editor with unsaved edits -> `livedeck export` routes via server!
+    # 3. Online: HTML deck open in running editor with unsaved edits -> `liv export` routes via server!
     live_html = tmp_path / "live.html"
     server.create_starter_html(live_html, title="Live Deck", slides=[
         {"id": "s1", "template": "text", "title": "On Disk", "body": ["A"], "notes": "Secret note"},

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>liv · present</title>
+<link rel="stylesheet" href="/web/css/stage.css">
+<style>/*LIV_FONTS*/</style>
+<style>
+* { box-sizing: border-box; }
+html,body { margin:0; height:100%; background:#080a0e; color:#edf0f5; overflow:hidden; font:14px system-ui,sans-serif; }
+#wrap { position:absolute; inset:0; display:grid; place-items:center; }
+#frame,.preview { overflow:hidden; position:relative; background:white; }
+#frame .stage,.preview .stage { position:absolute; inset:0 auto auto 0; transform-origin:top left; }
+body.presenter #wrap { right:32%; }
+#presenter-panel { position:absolute; inset:0 0 0 68%; overflow:auto; padding:22px; background:#18202a; }
+#presenter-panel h2 { font-size:13px; color:#b9c3cd; }
+.preview { aspect-ratio:16/9; }
+#pres-notes { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; min-height:3em; }
+#pres-timer { font-size:24px; font-variant-numeric:tabular-nums; }
+#controls { position:fixed; bottom:0; left:50%; transform:translateX(-50%); padding:20px 0 10px; opacity:0; transition:opacity .15s; z-index:4; }
+#controls:hover,#controls:focus-within,body.controls-awake #controls { opacity:1; }
+#controls nav { display:flex; align-items:center; gap:3px; padding:5px; background:#222a35f0; border-radius:12px; }
+button,input { font:inherit; }
+button { cursor:pointer; border:0; border-radius:6px; background:#303a47; color:white; padding:6px 9px; white-space:nowrap; }
+button:hover,button:focus-visible,button[aria-pressed=true] { background:#49647a; }
+#btn-remote { display:inline-flex; align-items:center; gap:5px; }
+#btn-remote[hidden] { display:none; }
+#remote-dot { width:7px; height:7px; border-radius:50%; background:#7b8794; display:inline-block; }
+#remote-dot[data-status="relay"], #remote-dot.is-relay, #remote-dot.relay { background:#3b82f6; }
+#remote-dot[data-status="paired"], #remote-dot.is-paired, #remote-dot.paired { background:#22c55e; }
+#hud { font-variant-numeric:tabular-nums; }
+#black,#white { position:fixed; inset:0; z-index:5; display:none; background:black; }
+#white { background:white; }
+#black.on,#white.on { display:block; }
+#laser,.laser-trail { position:fixed; width:10px; height:10px; border-radius:50%; background:#ff453a; box-shadow:0 0 8px 2px #ff342d; transform:translate(-50%,-50%); pointer-events:none; z-index:3; }
+#frame > #laser, #frame > .laser-trail { position:absolute; z-index:999; }
+.laser-trail { animation:trail .32s ease-out forwards; }
+@keyframes trail { to { opacity:0; scale:.4; } }
+#off { display:none; position:fixed; top:6px; left:8px; color:#f49393; } #off.on { display:block; }
+dialog { padding:20px; color:white; background:#1c2632; border:1px solid #546071; border-radius:10px; }
+dialog::backdrop { background:#080a0ec2; }
+#slide-overview { width:min(1000px,92vw); max-height:90vh; }
+#overview-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(175px,1fr)); gap:12px; }
+.ov-card { text-align:left; min-width:0; text-overflow:ellipsis; overflow:hidden; }
+.ov-card .preview { margin-bottom:5px; }
+@keyframes enter { from { opacity:.68; } to { opacity:1; } }
+.slide-enter { animation:enter .18s ease-out; }
+.step-enter { animation:enter .16s ease-out; }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } .laser-trail { display:none; } }
+</style>
+</head><body>
+<div id="wrap"><div id="frame"><div class="stage" id="stage"></div></div></div>
+<aside id="presenter-panel" hidden>
+  <h2>Next</h2><div id="pres-next" class="preview"></div>
+  <h2>Speaker notes</h2><div id="pres-notes"></div>
+  <h2>Elapsed</h2><output id="pres-timer"></output>
+  <button id="pause-timer">Pause</button> <button id="reset-timer">Reset</button>
+  <p>Local time <time id="pres-clock"></time></p>
+</aside>
+<div id="controls"><nav aria-label="Presentation controls">
+  <button id="btn-prev" aria-label="Previous">◀</button><button id="hud" title="Slide overview (O)"></button><button id="btn-next" aria-label="Next">▶</button>
+  <button id="btn-laser" title="Laser pointer (P)">Laser</button><button id="btn-presenter" title="Presenter display (N)">Presenter</button>
+  <button id="btn-remote" title="Phone remote (R)"><span id="remote-dot"></span>Remote</button>
+  <button id="btn-black">Black</button><button id="btn-white">White</button><button id="btn-full">Fullscreen</button>
+</nav></div>
+<div id="laser" hidden></div><div id="black"></div><div id="white"></div>
+<dialog id="goto-dialog"><form method="dialog"><label>Go to slide <input type="number" min="1" step="1" required id="goto-input"></label> <button>Go</button></form></dialog>
+<dialog id="slide-overview" aria-label="Slide overview"><div id="overview-cards"></div></dialog>
+<div id="off">Server unavailable · showing the last deck received</div>
+<script id="liv-data" type="application/json">/*LIV_DATA*/null</script>
+<script id="liv-remote-defaults">window.SLIDE_REMOTE_DEFAULTS=/*LIV_REMOTE_DEFAULTS*/{};</script>
+<script src="/web/remote/remote.js"></script>
+<script type="module" src="/web/js/present.js"></script>
+</body></html>

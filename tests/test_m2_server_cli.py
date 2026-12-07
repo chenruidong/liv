@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cli, htmldoc, selection, server
-from livedeck.httpbase import HttpError
-from livedeck.model import Deck, cache_dir, state_dir_for
+from liv import cli, htmldoc, selection, server
+from liv.httpbase import HttpError
+from liv.model import Deck, cache_dir, state_dir_for
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -31,7 +31,7 @@ def _png_bytes(color="navy", size=(320, 240)) -> bytes:
 
 def _http(base: str, path: str, body=None, headers: dict | None = None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode("utf-8")
-    hdrs = {"X-Livedeck": "1", **({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})}
+    hdrs = {"X-Liv": "1", **({"Content-Type": "application/json"} if data is not None else {}), **(headers or {})}
     req = urllib.request.Request(base + path, data=data, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -65,7 +65,7 @@ def _make_html_deck(path: Path, title: str = "Talk Title", *, with_image: bool =
 
 @pytest.fixture(autouse=True)
 def _isolated_cache(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
 
 
 # ---------------------------------------------------------------------------------- Session dirty & undo ---
@@ -77,7 +77,7 @@ def test_html_session_dirty_undo_and_no_side_dirs(tmp_path: Path):
 
     s = server.Session(talk)
     assert s.storage == "html"
-    assert not (downloads / ".livedeck").exists()
+    assert not (downloads / ".liv").exists()
     assert s.state_dir.parent == cache_dir() / "state"
 
     p0 = s.payload()
@@ -95,7 +95,7 @@ def test_html_session_dirty_undo_and_no_side_dirs(tmp_path: Path):
     assert res["dirty"] is True
     assert s.dirty is True
     assert talk.read_text(encoding="utf-8") == disk_before
-    assert not (downloads / ".livedeck").exists()
+    assert not (downloads / ".liv").exists()
     assert (s.recovery_dir / "draft.json").is_file()
     assert (s.recovery_dir / "journal.jsonl").is_file()
 
@@ -132,9 +132,9 @@ def test_html_upload_recovery_apply_and_discard(tmp_path: Path):
     key = up["asset_id"]
     assert key.startswith("sha256:")
     assert up["path"] == key
-    # Never creates ~/Downloads/figures/ or ~/Downloads/.livedeck/
+    # Never creates ~/Downloads/figures/ or ~/Downloads/.liv/
     assert not (downloads / "figures").exists()
-    assert not (downloads / ".livedeck").exists()
+    assert not (downloads / ".liv").exists()
     assert list((s.recovery_dir / "assets").glob("*.png"))
 
     s.apply({"op": "add_element", "slide": "s1", "element": {"id": "pic", "type": "image", "src": key, "box": [100, 150, 300, 200]}})
@@ -261,7 +261,7 @@ def test_html_save_as_export_html_and_files_route(tmp_path: Path):
 
 # ---------------------------------------------------------------------------------- new / open / dialog ---
 def test_api_new_open_dirty_guard_and_dialogs(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("LIVEDECK_NO_NATIVE_DIALOG", "1")
+    monkeypatch.setenv("LIV_NO_NATIVE_DIALOG", "1")
     a_html = _make_html_deck(tmp_path / "a.html", "Deck A")
     b_html = _make_html_deck(tmp_path / "b.html", "Deck B")
     c_html = tmp_path / "c.html"
@@ -340,10 +340,10 @@ def test_registry_isolation_same_dir_and_stale_pid_cleanup(tmp_path: Path):
 def test_cli_routes_through_running_server_while_dirty_and_direct_when_idle(tmp_path: Path, capsys):
     talk = _make_html_deck(tmp_path / "talk.html", "CLI Talk", with_image=True)
 
-    # 1. Idle (no running server): CLI edits talk.html directly under cache lock, no .livedeck/ beside talk.html
+    # 1. Idle (no running server): CLI edits talk.html directly under cache lock, no .liv/ beside talk.html
     cli.main(["op", str(talk), json.dumps({"op": "set_text", "at": "s1/title", "text": "Offline Edit"})])
     capsys.readouterr()
-    assert not (tmp_path / ".livedeck").exists()
+    assert not (tmp_path / ".liv").exists()
     assert Deck.load(talk).plain()["slides"][1]["title"] == "Offline Edit"
 
     # Reversed argument order & --dry-run
@@ -358,14 +358,14 @@ def test_cli_routes_through_running_server_while_dirty_and_direct_when_idle(tmp_
         bg.session.page_stream("tab1", True)
         bg.session.set_state({"slide": "s1", "step": 1, "selection": "title", "tab": "tab1", "ago": 100})
 
-        # `livedeck op` applies onto live in-memory working deck (and disk keeps "Offline Edit")
+        # `liv op` applies onto live in-memory working deck (and disk keeps "Offline Edit")
         cli.main(["op", str(talk), json.dumps({"op": "set_text", "at": "s1/title", "text": "Agent On Live", "expect": "Unsaved Browser"})])
         op_out = capsys.readouterr().out
         assert "Agent On Live" in op_out
         assert bg.session.dirty is True
         assert Deck.load(talk).plain()["slides"][1]["title"] == "Offline Edit"
 
-        # `livedeck show` and `livedeck outline` and `livedeck lint` see live unsaved state
+        # `liv show` and `liv outline` and `liv lint` see live unsaved state
         cli.main(["show", str(talk), "s1", "--json"])
         shown = json.loads(capsys.readouterr().out)
         assert shown["title"] == "Agent On Live"
@@ -386,16 +386,16 @@ def test_cli_routes_through_running_server_while_dirty_and_direct_when_idle(tmp_
         lint_out = json.loads(capsys.readouterr().out)
         assert "findings" in lint_out
 
-        # `livedeck sel` works on .html target and reads live state from server
+        # `liv sel` works on .html target and reads live state from server
         with pytest.raises(SystemExit) as sel_ex:
             cli.main(["sel", str(talk), "--json"])
         assert sel_ex.value.code == 0
         sel_info = json.loads(capsys.readouterr().out)
         assert sel_info["status"] == "selected"
         assert sel_info["element"]["text"] == "Live Title"
-        assert not (tmp_path / ".livedeck").exists()
+        assert not (tmp_path / ".liv").exists()
 
-        # `livedeck callout` routes through running server while dirty
+        # `liv callout` routes through running server while dirty
         cli.main(["callout", str(talk), "fig1", "--frac", "0.1", "0.1", "0.5", "0.5", "--text", "Peak"])
         call_out = capsys.readouterr().out
         assert "highlight" in call_out
@@ -404,7 +404,7 @@ def test_cli_routes_through_running_server_while_dirty_and_direct_when_idle(tmp_
         # Disk file still untouched
         assert len(Deck.load(talk).plain()["slides"][2].get("extras") or []) == 0
 
-        # `livedeck open` reuses running server without spawning a duplicate
+        # `liv open` reuses running server without spawning a duplicate
         cli.main(["open", str(talk), "--no-open"])
         open_out = capsys.readouterr().out
         assert bg.base in open_out
@@ -420,14 +420,14 @@ def test_cli_new_html_file_and_selection_read_state_dir(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert "created" in out
     assert out_html.is_file()
-    assert not (tmp_path / ".livedeck").exists()
+    assert not (tmp_path / ".liv").exists()
 
     deck = Deck.load(out_html)
     assert deck.storage == "html"
-    assert deck.plain()["livedeck"] == 2
+    assert deck.plain()["liv"] == 2
     assert deck.plain()["meta"]["title"] == "My Standalone Talk"
     assert len(deck.plain()["slides"]) == 2
-    assert deck.assets  # chart.png embedded in #livedeck-assets
+    assert deck.assets  # chart.png embedded in #liv-assets
 
     # Offline selection.read uses state_dir_for(out_html)
     sdir = state_dir_for(out_html)

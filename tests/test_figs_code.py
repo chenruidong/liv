@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cli, figs
-from livedeck.httpbase import HttpError
-from livedeck.server import Session
+from liv import cli, figs
+from liv.httpbase import HttpError
+from liv.server import Session
 
 # A provider whose "code" is code.json: draw reads it (and --set on top), set writes it and says what it held before.
 PROVIDER = '''\
@@ -42,7 +42,7 @@ elif cmd == "set":
 '''
 
 DECK = """\
-livedeck: 1
+liv: 1
 protect: [protected]
 figure_provider: {{python: {python}, script: provider.py, settings: code}}
 slides:

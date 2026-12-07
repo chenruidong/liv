@@ -4,11 +4,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import ops
-from livedeck.model import Deck
+from liv import ops
+from liv.model import Deck
 
 DECK = """\
-livedeck: 1
+liv: 1
 # the agenda drives every agenda slide
 agenda:
   - {id: a, text: First question}
@@ -190,7 +190,7 @@ def test_apply_all_is_atomic(deck: Deck):
 
 
 SEVERAL = """\
-livedeck: 1
+liv: 1
 slides:
   - id: s
     template: free
@@ -254,7 +254,7 @@ def test_figure1_is_still_an_extra_of_that_name(tmp_path: Path):
     `figure1` is that extra."""
     (tmp_path / "figures").mkdir()
     Image.new("RGB", (400, 300), "white").save(tmp_path / "figures" / "a.png")
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: s\n    template: free\n    figures: [{src: figures/a.png}]\n"
+    (tmp_path / "deck.yaml").write_text("liv: 1\nslides:\n  - id: s\n    template: free\n    figures: [{src: figures/a.png}]\n"
                                         "    extras:\n      - {id: figure1, type: text, text: a note, box: [600, 100, 200, 40]}\n", encoding="utf-8")
     deck = Deck.load(tmp_path)
     ops.apply(deck, {"op": "remove_element", "at": "s/figure1", "expect": "a note"})

@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cache, cli, figs
-from livedeck.model import Deck
-from livedeck.server import Session
+from liv import cache, cli, figs
+from liv.model import Deck
+from liv.server import Session
 
 # draw.py of a built cache: a flat image in the colour of its `color` setting
 DRAW = '''import argparse, json
@@ -26,7 +26,7 @@ Image.new("RGB", (120, 80), values["color"]).save(a.out)
 '''
 
 DECK = """\
-livedeck: 1
+liv: 1
 slides:
   - {id: title, template: title, title: A talk}
   - id: demo-auc                      # page 2: `new --from` names a slide after its file, and `add` a cache
@@ -162,8 +162,8 @@ def test_references_to_a_slide(deck_dir: Path, capsys):
                           ("refresher", "backup"), ("figures/plain.png", "demo-auc")):
         assert ref(deck_dir, key, want="slide") == expected
     assert run(capsys, "show", str(deck_dir), "learning/title", "--no-provider").startswith("learning  (figure, page 3")
-    assert "redraw    livedeck fig" in run(capsys, "show", str(deck_dir), "3")
-    assert f"livedeck fig {deck_dir} 4 --figure windows --set" in run(capsys, "show", str(deck_dir), "two")
+    assert "redraw    liv fig" in run(capsys, "show", str(deck_dir), "3")
+    assert f"liv fig {deck_dir} 4 --figure windows --set" in run(capsys, "show", str(deck_dir), "two")
 
 
 # ------------------------------------------------------------------------------------------ ambiguity ---
@@ -234,7 +234,7 @@ def test_a_cache_on_two_slides_is_one_cache_and_two_figures(deck_dir: Path):
 
 
 def test_a_slide_id_that_is_another_slides_page_number(tmp_path: Path):
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - {id: '3', template: text, title: A, body: [x]}\n"
+    (tmp_path / "deck.yaml").write_text("liv: 1\nslides:\n  - {id: '3', template: text, title: A, body: [x]}\n"
                                         "  - {id: b, template: text, title: B, body: [x]}\n"
                                         "  - {id: c, template: text, title: C, body: [x]}\n")
     resolved = Deck.load(tmp_path).resolved()

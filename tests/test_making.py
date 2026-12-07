@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import build, cache, cli, guide, handoff
-from livedeck.model import Deck
+from liv import build, cache, cli, guide, handoff
+from liv.model import Deck
 
 PLOT = '''"""Bars of accuracy by session: reads data/sessions.csv, saves output/accuracy.png."""
 import csv

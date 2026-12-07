@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck.model import Deck, DeckError
+from liv.model import Deck, DeckError
 
 
 def make(tmp_path: Path, text: str) -> Deck:
@@ -16,7 +16,7 @@ def make(tmp_path: Path, text: str) -> Deck:
 
 def test_templates_resolve_with_boxes(tmp_path: Path):
     deck = make(tmp_path, """\
-livedeck: 1
+liv: 1
 agenda:
   - {id: a, text: First}
   - {id: b, text: Second}
@@ -55,7 +55,7 @@ slides:
 
 
 TAKEAWAY_DECK = """\
-livedeck: 1
+liv: 1
 {theme}slides:
   - id: f
     template: figure
@@ -104,7 +104,7 @@ def test_takeaway_colour_follows_a_theme_and_an_explicit_colour_wins(tmp_path: P
 def test_weekly_theme_keeps_the_takeaway_on_the_bar(tmp_path: Path):
     """A weekly deck has no takeaway bar of its own, but a figure slide written by hand has one: the weekly colours
     (ink #000) must not turn its text dark either."""
-    from livedeck import theme as theme_mod
+    from liv import theme as theme_mod
     th = theme_mod.load_theme(tmp_path, None, "weekly")
     assert theme_mod.role_style(th, "takeaway")["color"] == th["colors"]["bar_ink"] == "#ffffff"
     assert theme_mod.role_style(th, "body")["color"] == th["colors"]["ink"] == "#000000"
@@ -112,7 +112,7 @@ def test_weekly_theme_keeps_the_takeaway_on_the_bar(tmp_path: Path):
 
 def test_check_reports_problems_with_lines(tmp_path: Path):
     deck = make(tmp_path, """\
-livedeck: 1
+liv: 1
 slides:
   - id: a
     template: figure
@@ -139,12 +139,12 @@ slides:
 
 def test_yaml_error_names_the_line(tmp_path: Path):
     with pytest.raises(DeckError) as info:
-        make(tmp_path, "livedeck: 1\nslides:\n  - {id: a, title: has: colon}\n")
+        make(tmp_path, "liv: 1\nslides:\n  - {id: a, title: has: colon}\n")
     assert "line 3" in str(info.value)
 
 
 def test_save_round_trips(tmp_path: Path):
-    deck = make(tmp_path, "livedeck: 1\n# comment\nslides:\n  - id: a\n    template: text\n    body: [x]\n")
+    deck = make(tmp_path, "liv: 1\n# comment\nslides:\n  - id: a\n    template: text\n    body: [x]\n")
     text = deck.save()
-    assert text.startswith("livedeck: 1\n# comment\n")
+    assert text.startswith("liv: 1\n# comment\n")
     assert Deck.load(tmp_path).plain() == deck.plain()

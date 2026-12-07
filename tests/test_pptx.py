@@ -1,4 +1,4 @@
-"""livedeck import of a .pptx: a synthetic presentation, written here with zipfile, read with the standard library and
+"""liv import of a .pptx: a synthetic presentation, written here with zipfile, read with the standard library and
 mapped onto the templates (order, hidden slides, notes word for word, levels, crops, pictures in the figure cache with
 nothing linked, sections, the template each slide gets); foreign files are refused and never executed; the written
 deck loads, lints, takes an op and round-trips through Deck.save()."""
@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cache, cli, figs, importer, ops, pptx, yamlio
-from livedeck.model import Deck
+from liv import cache, cli, figs, importer, ops, pptx, yamlio
+from liv.model import Deck
 
 EMU = 12700
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
@@ -22,7 +22,7 @@ K = 960 / 720                                   # the page is 720 x 405 pt: ever
 
 
 def import_mapped(source, out, figures_dir=None):
-    """The template-mapping import (``livedeck import --map``): these tests check how slides land on the templates."""
+    """The template-mapping import (``liv import --map``): these tests check how slides land on the templates."""
     return importer.import_file(source, out, figures_dir, mapping=True)
 
 
@@ -259,7 +259,7 @@ def test_free_slides_keep_boxes_sizes_tables_and_decorations(deck):
     images = [e for e in free["extras"] if e["type"] == "image"]
     assert [e["src"] for e in images] == ["figures/image2.png", "figures/image2.png"]       # a 4 pt line and a decorative logo
     assert report["dropped"] == {"a chart": 1, "a shape without text (a frame, fill or line)": 1,
-                                 "a linked picture (its file is outside the .pptx; livedeck follows no link)": 1}
+                                 "a linked picture (its file is outside the .pptx; liv follows no link)": 1}
 
 
 def test_pictures_are_figure_caches_with_nothing_linked(deck):
@@ -292,7 +292,7 @@ def test_the_imported_deck_lints_takes_an_op_and_round_trips(deck):
     assert [f for f in loaded.findings if f.level == "error"] == []
     text = (folder / "deck.yaml").read_text()
     assert yamlio.dumps(yamlio.loads(text)) == text
-    from livedeck import lint
+    from liv import lint
     assert isinstance(lint.lint(loaded.resolved()), list)
     ops.commit(loaded, [{"op": "set_text", "at": "roadmap/title", "text": "The plan", "expect": "Roadmap"}])
     again = Deck.load(folder)
@@ -313,7 +313,7 @@ Image.new("RGB", (400, 300), "purple").save(Path(sys.argv[1]))      # "the code 
 
 def test_editing_the_cache_folder_links_a_picture_and_fig_redraws_it(deck):
     """The manifest is the figure's cache folder: fill draw.py (and figure.yaml's code), and the existing redraw draws
-    the picture from code; nothing else in livedeck is involved."""
+    the picture from code; nothing else in liv is involved."""
     folder, _ = deck
     fig_dir = folder / "figures" / "image2"
     before = (fig_dir / "figure.png").read_bytes()
@@ -541,7 +541,7 @@ def test_a_cover_with_a_small_picture_is_a_title_slide_and_a_long_title_gets_roo
 
 
 def test_a_statement_keeps_its_box_and_type_instead_of_moving_to_the_top(tmp_path: Path):
-    """A title of 40 pt or more that does not fit livedeck's title band is the slide: on a free slide it stays where it
+    """A title of 40 pt or more that does not fit liv's title band is the slide: on a free slide it stays where it
     was, as large and as spaced, with the rest of the slide around it; an ordinary title still goes to the band."""
     big = (sp("T", para("How well you speak.|How well you write.", sz=56, spacing='<a:spcPts val="5880"/>'),
               (64, 146, 857, 120), '<p:ph type="title"/>', zero=True)
@@ -566,7 +566,7 @@ def test_show_says_a_picture_cannot_be_redrawn_until_it_is_linked(deck, capsys):
     folder, _ = deck
     cli.main(["show", str(folder), "3"])
     out = capsys.readouterr().out
-    assert "    entry " not in out and "livedeck fig" not in out
+    assert "    entry " not in out and "liv fig" not in out
     assert "redraw    not possible yet: " in out and "Linking a picture to its code" in out
     fig_dir = folder / "figures" / "image2"
     (fig_dir / "draw.py").write_text(LINKED_DRAW, encoding="utf-8")
@@ -574,5 +574,5 @@ def test_show_says_a_picture_cannot_be_redrawn_until_it_is_linked(deck, capsys):
                                      "files": [], "command": "python plot_curves.py"})
     cli.main(["show", str(folder), "3"])
     first, second = capsys.readouterr().out.split("\n  figure image2  ")           # image1 is still the skeleton
-    assert "redraw    not possible yet: " in first and "livedeck fig" not in first
-    assert "not possible yet" not in second and "draws     main " in second and "redraw    livedeck fig" in second
+    assert "redraw    not possible yet: " in first and "liv fig" not in first
+    assert "not possible yet" not in second and "draws     main " in second and "redraw    liv fig" in second

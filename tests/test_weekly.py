@@ -1,5 +1,5 @@
 """Weekly decks (`kind: weekly`): the template's look and slides, sections and points, their ops, the lint profile,
-and `livedeck new --weekly` with last week carried over."""
+and `liv new --weekly` with last week carried over."""
 import json
 import os
 import re
@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cli, lint, ops, theme, weekly, yamlio
-from livedeck.model import Deck
+from liv import cli, lint, ops, theme, weekly, yamlio
+from liv.model import Deck
 
-DECK = """livedeck: 1
+DECK = """liv: 1
 kind: weekly
 meta: {title: Weekly, date: '2026-10-15'}
 sections:
@@ -241,7 +241,7 @@ def test_new_weekly_deck_holds_only_the_template(tmp_path):
     assert (folder / "CLAUDE.md").read_text().startswith("# This folder is a weekly-meeting deck")
     assert os.access(folder / "ld", os.X_OK)
     launch = json.loads((folder / ".claude" / "launch.json").read_text())
-    assert launch["configurations"][0]["runtimeArgs"][:3] == ["-m", "livedeck", "serve"]
+    assert launch["configurations"][0]["runtimeArgs"][:3] == ["-m", "liv", "serve"]
     assert launch["configurations"][0]["port"] == 8781 and launch["configurations"][0]["runtimeArgs"][-3:] == ["--port", "8781", "--no-open"]
     with pytest.raises(weekly.WeeklyError):
         weekly.new_deck(folder)
@@ -273,7 +273,7 @@ def test_cli_new_weekly(tmp_path, capsys):
 
 
 def test_a_figure_drawn_for_another_slot_is_flagged():
-    from livedeck.lint import _Slide, _rule_figure_fit, figure_printed_pt
+    from liv.lint import _Slide, _rule_figure_fit, figure_printed_pt
     th = theme.merge(theme.DEFAULTS, theme.WEEKLY)
     fitted = {"id": "f", "kind": "image", "role": "figure", "natural": [1233, 1377, 200.0], "box": [508, 26, 444, 496],
               "cache": {"id": "f", "min_font": 20}}

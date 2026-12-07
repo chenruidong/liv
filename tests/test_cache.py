@@ -1,4 +1,4 @@
-"""The figure cache (cache.py): `livedeck add` and its leads, the check that a cache redraws its original, redraws
+"""The figure cache (cache.py): `liv add` and its leads, the check that a cache redraws its original, redraws
 through the built-in provider (settings kept in settings.json, undo), quick analyses, reuse in next week's deck, a
 refreshed or stale original, and callouts."""
 import json
@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cache, cli, figs, lint, ops, weekly
-from livedeck.model import Deck
-from livedeck.server import Session
+from liv import cache, cli, figs, lint, ops, weekly
+from liv.model import Deck
+from liv.server import Session
 
 PLOT = '''"""The analysis package's plotting code (stands in for imitation_phys)."""
 from PIL import Image, ImageDraw

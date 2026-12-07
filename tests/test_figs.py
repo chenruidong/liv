@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck import cli, figs
-from livedeck.httpbase import HttpError
-from livedeck.model import Deck
-from livedeck.server import Session
+from liv import cli, figs
+from liv.httpbase import HttpError
+from liv.model import Deck
+from liv.server import Session
 
 # A provider in the deck folder: draws a 200 x 100 white image with a black bar `w` px wide (setting `w`, default 10).
 PROVIDER = '''\
@@ -50,7 +50,7 @@ elif cmd == "edit":
 '''
 
 DECK = """\
-livedeck: 1
+liv: 1
 protect: [protected]
 figure_provider: {{python: {python}, script: provider.py}}
 slides:
@@ -112,7 +112,7 @@ def test_show_by_page_prints_file_link_and_provider(deck_dir: Path, capsys):
     assert out.startswith("bars  (figure, page 2, 1 step(s), deck.yaml line 13)")
     assert "file      link -> ../protected/bar.png (200x100 px" in out and "[protected" in out
     assert "draws     draw provider.py:5" in out and "settings  w=10" in out
-    assert "redraw    livedeck fig " in out
+    assert "redraw    liv fig " in out
     data = json.loads(run(capsys, "show", str(deck_dir), "bars", "--json", "--no-provider"))
     assert data["line"] == 13 and data["figures"][0]["file"]["link"] == "../protected/bar.png"
     assert "provider" not in data["figures"][0]
@@ -159,7 +159,7 @@ def test_fig_redraws_swaps_the_link_and_undo_restores_it(deck_dir: Path, capsys)
     assert fig["recipe"] == {"set": {"w": 30}} and fig["source"] == "provider.py"
     assert "recipe: {set: {w: 30}}" in (deck_dir / "deck.yaml").read_text()
     history = figs.history_dir(deck_dir, {"src": "figures/bar.png"})
-    assert history.parent == deck_dir / ".livedeck" / "figs" and history.name.startswith("bar-")
+    assert history.parent == deck_dir / ".liv" / "figs" and history.name.startswith("bar-")
     assert (history / "diff.png").exists() and (history / "001.json").exists()
     assert not list(history.glob(".*"))                                         # no temporary draws left
 
@@ -182,7 +182,7 @@ def test_fig_dry_run_and_settings(deck_dir: Path, capsys):
     before = (deck_dir / "deck.yaml").read_text()
     out = run(capsys, "fig", str(deck_dir), "bar", "--set", "w=12", "--dry")
     history = figs.history_dir(deck_dir, {"src": "figures/bar.png"})
-    assert "(dry run: nothing replaced)" in out and f"drawn file: .livedeck/figs/{history.name}/dry.png" in out
+    assert "(dry run: nothing replaced)" in out and f"drawn file: .liv/figs/{history.name}/dry.png" in out
     assert (deck_dir / "figures" / "bar.png").is_symlink() and (deck_dir / "deck.yaml").read_text() == before
     out = run(capsys, "fig", str(deck_dir), "2", "--set", "w=10")               # the same pixels as the file
     assert "the settings: no pixel changed" in out and "against the current file: no pixel changed" in out
@@ -196,7 +196,7 @@ def test_fig_dry_run_and_settings(deck_dir: Path, capsys):
 
 def test_fig_edit_asks_the_provider(deck_dir: Path, capsys):
     out = run(capsys, "fig", str(deck_dir), "2", "--edit")
-    assert out.startswith("edit code/bar.py:1 (copied from /elsewhere/bar.py)\nthen: livedeck fig ")
+    assert out.startswith("edit code/bar.py:1 (copied from /elsewhere/bar.py)\nthen: liv fig ")
     assert "(already in the overlay)" in run(capsys, "fig", str(deck_dir), "2", "--edit")
 
 
@@ -307,11 +307,11 @@ def test_fig_reports_provider_failures(deck_dir: Path):
 
 
 def test_check_reports_bad_protect_and_provider(tmp_path: Path):
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nprotect: [missing, 3]\nfigure_provider: {python: /no/python}\nslides: []\n")
+    (tmp_path / "deck.yaml").write_text("liv: 1\nprotect: [missing, 3]\nfigure_provider: {python: /no/python}\nslides: []\n")
     found = [(f.level, f.message, f.line) for f in Deck.load(tmp_path).findings]
     assert ("error", "`protect` must be a folder or a list of folders", 2) in found
     assert ("error", "`figure_provider` needs `script` (and usually `python`)", 3) in found
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nprotect: missing\nfigure_provider: {script: p.py, python: /no/python}\nslides: []\n")
+    (tmp_path / "deck.yaml").write_text("liv: 1\nprotect: missing\nfigure_provider: {script: p.py, python: /no/python}\nslides: []\n")
     found = [(f.level, f.message) for f in Deck.load(tmp_path).findings]
     assert ("warning", "protect: missing does not exist") in found
     assert ("warning", "figure_provider script p.py not found") in found

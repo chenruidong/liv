@@ -1,13 +1,13 @@
-# livedeck
+# Liv — Linked Interactive Visuals
 
-A fast browser editor and offline presentation format that turns figures and interactive HTML widgets into a
-presentation. A deck can be either a self-contained single-file `<html data-livedeck="2">` presentation (double-click to
-present offline in any browser with zero server, right-click **Open With → Livedeck** or run `livedeck open` to edit)
+A fast local-first browser editor and offline presentation format that turns figures and interactive HTML widgets into a
+presentation. A deck can be either a self-contained single-file `<html data-liv="2">` presentation (double-click to
+present offline in any browser with zero server, right-click **Open With → Liv** or run `liv open` to edit)
 or a plain-text `deck.yaml` folder for code-linked figures and weekly meetings.
 
 ## What it is
 
-You bring figures (and optional live `type: html` demos); livedeck gives you a presentation with one message per slide:
+You bring figures (and optional live `type: html` demos); liv gives you a presentation with one message per slide:
 a claim as the title, one big figure, a takeaway bar, and everything dense in the speaker notes. The browser is the
 layout engine: one renderer (`web/js/render.js`) draws the editor, the projector window, the standalone `.html` player,
 and the PDF, so what you edit is what you present. The PDF is printed by headless Chrome from that same page, in a
@@ -20,7 +20,7 @@ it was built for the author's own iteration rather than for an audience. The too
 
 - **One message per slide.** The title is a full-sentence claim; a figure slide has a takeaway ("So what...").
 - **A floor under the text.** The font stepper stops at the deck's floor: 18 pt (14 pt on appendix slides) unless the deck's
-  `theme.yaml` sets `floor`, which `livedeck import` does when the original has smaller text. A smaller size in `deck.yaml`
+  `theme.yaml` sets `floor`, which `liv import` does when the original has smaller text. A smaller size in `deck.yaml`
   is a lint error. Only the citation (16 pt) and the page number (12 pt) are exempt.
 - **Word budget.** The audience layer (everything projected) warns above 30 words and errors above 50.
 - **Speaker layer.** `notes`, `source` and `recipe` are never projected. They sit beside the slide in the editor and
@@ -34,42 +34,52 @@ The full rationale is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install
 
-Needs Python 3.11 or newer and a Chromium-family browser (Google Chrome, Chromium, Edge or Brave). Without one, run
-`playwright install chromium`; set `LIVEDECK_CHROME` to a browser binary to override the search.
+Needs macOS/Linux with Python 3.11+ and a Chromium-family browser (Google Chrome, Chromium, Edge, or Brave) for PDF export and HTML import. Set `LIV_CHROME` to override the browser binary search.
+
+### Homebrew (macOS)
 
 ```bash
-cd /Users/rc/code/presentation
-python3 -m venv .venv
-.venv/bin/pip install -e '.[test]'
-.venv/bin/livedeck --help          # or: source .venv/bin/activate
+brew install chenruidong/tap/liv
+liv --version
+liv install-app                # optional: installs ~/Applications/Liv.app (Open With -> Liv)
 ```
 
-Without installing, `PYTHONPATH=src .venv/bin/python -m livedeck ...` runs the same commands.
+### From source
+
+```bash
+git clone https://github.com/chenruidong/liv.git
+cd liv
+python3 -m venv .venv
+.venv/bin/pip install -e '.[test]'
+.venv/bin/liv --help           # or: source .venv/bin/activate
+```
+
+Without installing, `PYTHONPATH=src .venv/bin/python -m liv ...` runs the same commands.
 
 ## Quick start
 
 ```bash
 # Single-file HTML-first deck (double-click presents offline; `open` launches editor)
-livedeck new talk.html --from path/to/figures  # self-contained <html data-livedeck="2">
-livedeck open talk.html                         # opens editor (reusing running server if any)
-livedeck export talk.html --html --public -o talk-public.html  # zero-leak public HTML
-livedeck export talk.html                       # PDF beside talk.html
+liv new talk.html --from path/to/figures  # self-contained <html data-liv="2">
+liv open talk.html                         # opens editor (reusing running server if any)
+liv export talk.html --html --public -o talk-public.html  # zero-leak public HTML
+liv export talk.html                       # PDF beside talk.html
 
 # Folder deck (code-linked figures, weekly template, git history)
-livedeck new mydeck --from path/to/figures      # one figure slide per image, plus a title slide
-livedeck serve mydeck                           # editor at http://127.0.0.1:8781/ (opens your browser)
-livedeck export mydeck                          # PDF to mydeck/build/mydeck.pdf
-livedeck export mydeck --html -o talk.html      # export folder deck to self-contained .html
+liv new mydeck --from path/to/figures      # one figure slide per image, plus a title slide
+liv serve mydeck                           # editor at http://127.0.0.1:8781/ (opens your browser)
+liv export mydeck                          # PDF to mydeck/build/mydeck.pdf
+liv export mydeck --html -o talk.html      # export folder deck to self-contained .html
 
-# macOS Finder integration: double-click .html -> browser; right-click Open With -> Livedeck -> editor
-livedeck install-app                            # installs ~/Applications/Livedeck.app (LSHandlerRank = Alternate)
+# macOS Finder integration: double-click .html -> browser; right-click Open With -> Liv -> editor
+liv install-app                            # installs ~/Applications/Liv.app (LSHandlerRank = Alternate)
 ```
 
 ### From a PowerPoint, Google Slides, Keynote or Claude Slides deck
 
 ```bash
-livedeck import talk.pptx -o mydeck           # a new deck folder: deck.yaml, figures/, the agent guides
-livedeck lint mydeck --measure                # what does not fit livedeck's rules, measured in its own renderer
+liv import talk.pptx -o mydeck           # a new deck folder: deck.yaml, figures/, the agent guides
+liv lint mydeck --measure                # what does not fit liv's rules, measured in its own renderer
 ```
 
 Every app exports a `.pptx`:
@@ -91,25 +101,25 @@ off the slide, so too many words or too small a type shows up as lint findings. 
 table style chosen by name is not applied). Charts, SmartArt, animations and a style that changes inside one line do not
 come in. The import prints what it kept and what it left out. On a 22-slide Claude Slides talk the result differs from the
 original render by 0.7 % of the page's luminance (the earlier template mapping: 5.5 %, a blank page: 5.9 %).
-`livedeck import talk.pptx -o mydeck --map` maps the slides onto livedeck's templates instead (a cover becomes the title
+`liv import talk.pptx -o mydeck --map` maps the slides onto liv's templates instead (a cover becomes the title
 slide, a title with one to three pictures the figure slide, a title with bullets the text slide, the rest free slides).
 
 Every picture is a plain image in the figure cache, `figures/<id>/` (see Weekly decks), and the deck works without
-anything else: editor, lint, export. **Which code draws a picture is not something livedeck works out:** it never
+anything else: editor, lint, export. **Which code draws a picture is not something liv works out:** it never
 looks for, matches or hashes a figure against analysis code. A picture is linked by filling its folder: `figure.yaml`
 (`code`, `python`, `data`) and `draw.py`, by hand, by asking Claude to walk you through it (the deck's `CLAUDE.md`,
 "Linking a picture to its code"), or, when the deck came with a handoff folder whose manifest names each plot's
-script, with `livedeck fill` (see "A deck that came with its scripts"), which copies what the manifest names and
-searches nothing. `livedeck fig` then redraws it from code. A slides.py of the v0 deck
+script, with `liv fill` (see "A deck that came with its scripts"), which copies what the manifest names and
+searches nothing. `liv fig` then redraws it from code. A slides.py of the v0 deck
 still imports the same way. Either import makes a new deck: a folder that already holds a `deck.yaml` is refused, so an
 import never replaces a deck you have edited.
 
 ### From an HTML deck
 
 ```bash
-livedeck import external.html -o talk.html    # runs in sandbox and outputs a self-contained <html data-livedeck="2">
-livedeck import external.html -o mydeck       # runs the page, presses its key, writes a deck folder
-livedeck import external.html -o mydeck --stage '#frame' --key PageDown     # when it cannot tell which box or which key
+liv import external.html -o talk.html    # runs in sandbox and outputs a self-contained <html data-liv="2">
+liv import external.html -o mydeck       # runs the page, presses its key, writes a deck folder
+liv import external.html -o mydeck --stage '#frame' --key PageDown     # when it cannot tell which box or which key
 ```
 
 A deck made as one HTML file (a script draws the slides) is run to be read, so the page runs in a sandbox that reaches
@@ -120,15 +130,15 @@ text, shapes, gradients, pictures, inline SVG, a canvas as a picture, a dark pag
 the same free-slide deck a .pptx gives, checked in the same way. Importing twice gives the same deck. What is live (a demo
 that starts, a counter) is not a step: the slide shows how it opens and its notes name what changed. A monospace stack is
 drawn in the vendored Liberation Mono, a weight or colour that changes inside one line takes the largest part's, and
-the import prints each of these. It needs Chrome or Chromium (the same one `livedeck export` uses) on macOS or Linux.
+the import prints each of these. It needs Chrome or Chromium (the same one `liv export` uses) on macOS or Linux.
 
-**Auto-import on open:** opening an eligible multi-slide foreign `.html` deck (≥ 2 slides) directly via **Open With → Livedeck** (`Livedeck.app`), `livedeck open FILE.html`, or **File → Open…** automatically runs the sandboxed importer under the hood, saves a new native `<name>.livedeck.html` file in the same folder (without overwriting existing files), and switches the editor directly into that new file. Non-deck HTML pages are refused cleanly with an error banner.
+**Auto-import on open:** opening an eligible multi-slide foreign `.html` deck (≥ 2 slides) directly via **Open With → Liv** (`Liv.app`), `liv open FILE.html`, or **File → Open…** automatically runs the sandboxed importer under the hood, saves a new native `<name>.liv.html` file in the same folder (without overwriting existing files), and switches the editor directly into that new file. Non-deck HTML pages are refused cleanly with an error banner.
 
 ### Built-in Agent Chat (`⌘J`)
 
 Click **Agent** in the editor toolbar (or press `⌘J`) to open the built-in chat panel without opening a separate terminal or workspace folder. Every message automatically includes the live deck path, current slide, and selected element(s) (including figure cache / `draw.py` info), and routes edits straight into the running editor so changes appear live and stay undoable with `⌘Z`.
 
-By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast direct ops, ~2–3 s per edit, escalating to full CLI tools automatically for code-backed figures), with built-in adapters for `claude` and `codex`. Customize the default provider, flags, model, or add any custom CLI in `~/.config/livedeck/agent.json` (or `LIVEDECK_AGENT_CONFIG`):
+By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast direct ops, ~2–3 s per edit, escalating to full CLI tools automatically for code-backed figures), with built-in adapters for `claude` and `codex`. Customize the default provider, flags, model, or add any custom CLI in `~/.config/liv/agent.json` (or `LIV_AGENT_CONFIG`):
 
 ```json
 {
@@ -147,22 +157,22 @@ Slides can include first-class `type: html` widget boxes (`extras` with `type: "
 `css`, optional `js` exporting `mount(root, ctx)`, optional `poster`, and `controls`). In the editor, widgets have a
 selection shield by default for clicking/dragging/resizing; **double-click** (or click **Interact** in the inspector)
 to operate live sliders, buttons, and canvases, and press **Esc** (or click outside) to exit Interact mode. Edit
-widget code directly in the inspector (`HTML`, `CSS`, `JS` → **Apply Code**), or via `livedeck op ... set_html`.
+widget code directly in the inspector (`HTML`, `CSS`, `JS` → **Apply Code**), or via `liv op ... set_html`.
 Downloaded `.html` files containing widget scripts or markup start untrusted until approved via the editor trust
-banner (**Allow & Run Scripts**) or `livedeck allow FILE.html`.
+banner (**Allow & Run Scripts**) or `liv allow FILE.html`.
 
 Both `/present` and standalone `.html` decks wire [`slides-remote`](https://github.com/chenruidong/slides-remote)
 (`SlideRemote.init`) natively (`R` or **Remote** button + status dot `#remote-dot`, slide picker, speaker notes, timer,
 touchpad laser/spotlight, Phone Simulator drawer, and declarative widget `controls`). Configure local relay credentials
-via env (`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`) or `~/.config/livedeck/remote.json`; `⌘S` embeds only relay
-URLs and derived `room`/`token` (never raw `PRESENTER_KEY`), and `livedeck export ... --html --public` (or **File →
+via env (`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`) or `~/.config/liv/remote.json`; `⌘S` embeds only relay
+URLs and derived `room`/`token` (never raw `PRESENTER_KEY`), and `liv export ... --html --public` (or **File →
 Export Public HTML…**) strips remote secrets and enforces an automated zero-leak check before writing.
 
 ### The projector
 
 The projector window is at `http://127.0.0.1:8781/present` (or press `P` in the editor). If port 8781 is busy, the
 server says what holds it (another deck's editor, or another program) and takes the next free one (8782, ...); if
-this deck's own editor is already there, it says so and starts no second one. `livedeck serve --no-open` does not
+this deck's own editor is already there, it says so and starts no second one. `liv serve --no-open` does not
 open a browser; `--port P` asks for another port. `export` and the other commands work without a running editor (they
 use one that is running: on the port the deck's `.claude/launch.json` names, on 8781 to 8800, or on the earlier
 defaults 8765 to 8780). `export --final` prints only the last build step of each slide.
@@ -247,7 +257,7 @@ In the projector: Right, Space or click on the right half advance; Left or Backs
 ## The deck format
 
 ```yaml
-livedeck: 1
+liv: 1
 meta: {title: Learning by watching, author: Ruidong Chen}
 agenda: [{id: cost, text: Multiple cost functions}, {id: agency, text: Internal model of agency}]
 slides:
@@ -280,31 +290,31 @@ highlight with `focus`, build steps (`step: n` shows an element from step n; the
 
 `deck.yaml` is the source of truth, so Claude Code edits it directly and a running editor shows the change within a
 second. If the YAML does not parse, the editor shows a banner with the line number and keeps the last good deck on
-screen. `livedeck new` puts a `CLAUDE.md` in the deck folder, so a Claude Code session opened there already knows the
-format and the rules ([src/livedeck/web/CLAUDE_DECK.md](src/livedeck/web/CLAUDE_DECK.md)).
+screen. `liv new` puts a `CLAUDE.md` in the deck folder, so a Claude Code session opened there already knows the
+format and the rules ([src/liv/web/CLAUDE_DECK.md](src/liv/web/CLAUDE_DECK.md)).
 
 ```bash
-livedeck lint mydeck --json                 # findings: slide, element, rule, level, fix
-livedeck lint mydeck --measure              # also measure text overflow in headless Chrome
-livedeck outline mydeck                     # titles, takeaways and lint per slide
-livedeck show mydeck 8 [--json]             # page 8 (or a slide id): elements, boxes, lint, figure files and code
-livedeck sel mydeck [--json]                # what is selected in the editor: page, element, a figure's code and redraw command
-livedeck op mydeck '{"op": "set_text", "at": "songbird/title", "text": "...", "expect": "old title"}'
-livedeck shot mydeck 8 -o /tmp/p8.png       # look at one slide as a PNG
-livedeck fig mydeck 8 --set tick_w_scale=2  # redraw page 8's figure with one setting changed (needs a figure provider)
+liv lint mydeck --json                 # findings: slide, element, rule, level, fix
+liv lint mydeck --measure              # also measure text overflow in headless Chrome
+liv outline mydeck                     # titles, takeaways and lint per slide
+liv show mydeck 8 [--json]             # page 8 (or a slide id): elements, boxes, lint, figure files and code
+liv sel mydeck [--json]                # what is selected in the editor: page, element, a figure's code and redraw command
+liv op mydeck '{"op": "set_text", "at": "songbird/title", "text": "...", "expect": "old title"}'
+liv shot mydeck 8 -o /tmp/p8.png       # look at one slide as a PNG
+liv fig mydeck 8 --set tick_w_scale=2  # redraw page 8's figure with one setting changed (needs a figure provider)
 ```
 
 A figure tweak ("page 8: make the spike ticks twice as wide") is one command when the deck declares a figure provider,
 a small script of the deck's own that knows how its figures are drawn:
 
 ```yaml
-protect: [../live]                     # livedeck never writes here, not even through a link in figures/
+protect: [../live]                     # liv never writes here, not even through a link in figures/
 figure_provider: {python: ~/miniconda/envs/imitation-phys/bin/python, script: figure_provider.py}
 ```
 
-`livedeck show mydeck 8` then also prints the code that draws each figure (file:line), its data and its settings.
-`livedeck fig mydeck 8 --set KEY=VALUE` redraws the figure and checks what changed in pixels against a redraw with the
-old settings. It writes the changed region old | new to a `diff.png` under `.livedeck/figs/`, then replaces the figure
+`liv show mydeck 8` then also prints the code that draws each figure (file:line), its data and its settings.
+`liv fig mydeck 8 --set KEY=VALUE` redraws the figure and checks what changed in pixels against a redraw with the
+old settings. It writes the changed region old | new to a `diff.png` under `.liv/figs/`, then replaces the figure
 file (a link is replaced, its target is never written) and keeps the setting in the figure's `recipe.set`. `--dry`
 replaces nothing, `--undo` puts the previous file or link back, and `--edit` copies the drawing code into the
 deck's overlay when a setting does not exist yet. The protocol is in [docs/CONTRACT.md](docs/CONTRACT.md) §8.
@@ -319,10 +329,10 @@ list, each line starting with what to type instead.
 each other silently. Every write also checks that deck.yaml has not changed since it was read and otherwise applies
 its ops again to the newer file, so several agents can edit one deck at once. `--dry-run` prints the YAML diff first; `op mydeck -` reads one JSON op per line from stdin.
 **"This figure" is what you selected.** Click a plot in the editor and ask Claude Code, Codex or Antigravity to “make this line thicker.”
-LiveDeck includes the selected slide and element with each prompt, so you can leave out the slide number.
-For Codex or Antigravity, open the chat in the deck folder (in Codex, trust the project and review/enable the LiveDeck
-`UserPromptSubmit` hook with `/hooks`; Antigravity discovers `.agents/hooks.json` automatically). For an existing deck, run `livedeck guide mydeck` first.
-The editor’s top bar shows the selection. `livedeck sel mydeck` prints the same in full (for a figure: its cache folder,
+Liv includes the selected slide and element with each prompt, so you can leave out the slide number.
+For Codex or Antigravity, open the chat in the deck folder (in Codex, trust the project and review/enable the Liv
+`UserPromptSubmit` hook with `/hooks`; Antigravity discovers `.agents/hooks.json` automatically). For an existing deck, run `liv guide mydeck` first.
+The editor’s top bar shows the selection. `liv sel mydeck` prints the same in full (for a figure: its cache folder,
 the `draw.py` line, the data, the settings and the exact redraw command) for agents without the hook; several
 elements selected at once (a drag across the stage, Shift-click) are listed one by one, and “these” means all of them. It exits
 non-zero with the candidates when nothing is selected, when the element is gone, or when the record is stale (the
@@ -336,24 +346,24 @@ background subagent the moment you send it, so you can send the next request whi
 
 - `deck-edit` handles text, steps, slides and figure settings, and a weekly batch of figure paths.
 - `figure-cache` builds one figure's cache.
-- `livedeck-dev` makes a livedeck change in its own worktree on `task/<name>`.
+- `liv-dev` makes a liv change in its own worktree on `task/<name>`.
 
 The main conversation tracks what each agent is changing. A request about a slide an agent is already working on
 goes to that agent. Each agent reports back in a few lines, and its questions come back to you through the main
-conversation. The guide is [src/livedeck/web/CLAUDE_ORCHESTRATOR.md](src/livedeck/web/CLAUDE_ORCHESTRATOR.md); the
-agents are in [src/livedeck/web/agents/](src/livedeck/web/agents/). `livedeck new` puts both into the deck's
-`.claude/`. `livedeck guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
-`.livedeck/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json`, Codex’s
+conversation. The guide is [src/liv/web/CLAUDE_ORCHESTRATOR.md](src/liv/web/CLAUDE_ORCHESTRATOR.md); the
+agents are in [src/liv/web/agents/](src/liv/web/agents/). `liv new` puts both into the deck's
+`.claude/`. `liv guide mydeck` adds or updates them in a deck made earlier, and keeps any file it replaces under
+`.liv/`. It also installs the selection hook, merging it into Claude Code’s `.claude/settings.json`, Codex’s
 `.codex/hooks.json` and Antigravity’s `.agents/hooks.json` alongside any existing hooks.
 
 ## Making a deck from your analysis repository
 
-Ask Claude Code, in the repository that holds your analysis, for a deck. With the `livedeck` skill of your agent
-kit it reads livedeck's making guide ([src/livedeck/web/CLAUDE_MAKING.md](src/livedeck/web/CLAUDE_MAKING.md);
-`livedeck guide --print making` prints it anywhere, before any deck exists) and makes one folder that is the whole
+Ask Claude Code, in the repository that holds your analysis, for a deck. With the `liv` skill of your agent
+kit it reads liv's making guide ([src/liv/web/CLAUDE_MAKING.md](src/liv/web/CLAUDE_MAKING.md);
+`liv guide --print making` prints it anywhere, before any deck exists) and makes one folder that is the whole
 artifact: the plots your code saved, each as `figures/<id>/` with its copied plotting function, its tables and its
 settings; the slides, with every number that quotes the data computed in `deck.py`; and the PDF. It writes only into
-that folder, never into your repository. From then on the deck is yours: `livedeck build` makes it again with no
+that folder, never into your repository. From then on the deck is yours: `liv build` makes it again with no
 agent, `--pull` brings in new data, and what you change in the editor goes into its source with `--keep-edits` (all
 below). The same guide's part B brings in a deck that was made elsewhere, with the request to give the chat that
 makes it.
@@ -361,12 +371,12 @@ makes it.
 ## Building a deck without Claude
 
 ```bash
-livedeck build mydeck                 # deck.yaml from deck.py, every figure from its folder, check, lint, the PDF
-livedeck build mydeck --pull          # first copy again every table whose source file changed
-livedeck build mydeck --keep-edits    # first write the edits made in the editor into the deck's source
+liv build mydeck                 # deck.yaml from deck.py, every figure from its folder, check, lint, the PDF
+liv build mydeck --pull          # first copy again every table whose source file changed
+liv build mydeck --keep-edits    # first write the edits made in the editor into the deck's source
 ```
 
-A deck folder holds its own sources, and `livedeck build` makes again everything they derive, with no agent: each
+A deck folder holds its own sources, and `liv build` makes again everything they derive, with no agent: each
 figure from its folder (`figures/<id>/draw.py`, `code/`, `data/`, `settings.json`), the PDF, and, when the folder has a
 `deck.py`, the slides. `deck.py` is the deck's own script. It prints the deck as JSON in `deck.yaml`'s own format, so a
 title can quote a number it computes from a table and a loop can make one slide per session; it is run with the python
@@ -383,7 +393,7 @@ slides = [
     {"id": "learning", "template": "figure", "title": f"Accuracy reaches {acc[-1]:.2f} by trial {len(acc)}",
      "figures": [{"id": "learning-curve", "src": "figures/learning-curve/figure.png"}]},
 ]
-print(json.dumps({"livedeck": 1, "meta": {"title": "Learning"}, "theme": "theme.yaml", "slides": slides}))
+print(json.dumps({"liv": 1, "meta": {"title": "Learning"}, "theme": "theme.yaml", "slides": slides}))
 ```
 
 The script gives text and boxes and measures nothing: the browser lays the text out, and what does not fit is a lint
@@ -392,7 +402,7 @@ outputs (`figure.yaml`, `data`, rule `copied`) are copied again when their sourc
 for you to bring in. In a figure whose code was handed over and has your word (below), a pull takes only plain tables
 and pictures (`.csv`, `.tsv`, `.txt`, `.json`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`): a changed file of any other
 type could be loaded as code, so the build names it and leaves the copy you read; read the new one and copy it in
-yourself. Every file a build replaces is kept under `.livedeck/build/<time>/`, and the build says where.
+yourself. Every file a build replaces is kept under `.liv/build/<time>/`, and the build says where.
 
 **Edits made in the editor and a rebuild.** A rebuild writes what `deck.py` prints, so it would drop a slide edit made
 in the editor. It never does that silently: the build marks the `deck.yaml` it writes (`meta.built`, a hash of the
@@ -408,7 +418,7 @@ added or removed, and the slides in another order, all of them or none (not yet:
 moved, and in a weekly deck a point or a section added, removed or moved). An edit of a text `deck.py` computes, of a
 slide it makes in a loop, or of a value the source itself changed since the last build is not carried: the build
 names it with the reason and writes nothing, so you undo that one edit or put it into `deck.py` yourself. The file
-changes only in the edited values (its layout stays), and the one it replaces is kept under `.livedeck/build/<time>/`
+changes only in the edited values (its layout stays), and the one it replaces is kept under `.liv/build/<time>/`
 beside the edited `deck.yaml`. A plain build never writes your source. So: what `deck.py` computes belongs in
 `deck.py`; anything else you can change in the editor and keep with `--keep-edits`, or type into the fixed file; and
 figure settings live in the figure folder and survive every rebuild. A deck without a `deck.py` (a weekly deck, an
@@ -417,39 +427,39 @@ editor, selecting, undoing an edit, `fig --set`, `lint`, `export` and `shot` are
 the deck was not built (the script failed, an edited deck was refused, a figure did not draw, `check` found errors).
 Details: [docs/CONTRACT.md](docs/CONTRACT.md) §6.
 
-**A source for a deck that has none.** `livedeck build mydeck --init` turns a deck that has only a `deck.yaml` (an
+**A source for a deck that has none.** `liv build mydeck --init` turns a deck that has only a `deck.yaml` (an
 imported one, one made by hand) into a generated one: it writes `slides.json`, the slides exactly as they are, with
 their ids and every key, in a form you can edit, and a small `deck.py` that prints that file, and it marks `deck.yaml`
-as built. Nothing else changes, and the next `livedeck build` has nothing to write. From then on a slide change that
+as built. Nothing else changes, and the next `liv build` has nothing to write. From then on a slide change that
 should last goes into `slides.json`, and a text that quotes a number can be computed in `deck.py`. It refuses a deck
 that already has a `deck.py`.
 
-**A deck that came with its scripts.** A deck made elsewhere (a chat that cannot run livedeck) can arrive as a `.pptx`
+**A deck that came with its scripts.** A deck made elsewhere (a chat that cannot run liv) can arrive as a `.pptx`
 plus a handoff folder: the scripts that drew its plots, their tables, and a `manifest.csv` with one row per picture
-(`slide_number`, `alt_text`, `script_file`, `data_files`, `options`). After `livedeck import`, `livedeck fill mydeck
+(`slide_number`, `alt_text`, `script_file`, `data_files`, `options`). After `liv import`, `liv fill mydeck
 HANDOFF` puts each script and its tables into the folder of the figure the row names, by slide number and alt text
 exactly, with the script's named options as the figure's settings:
 
 ```bash
-livedeck import talk.pptx -o mydeck
-livedeck build mydeck --init
-livedeck fill mydeck handoff/ --python ~/miniconda/envs/x/bin/python   # 3 filled, 2 copied, 41 no script (of 46 rows)
-livedeck build mydeck                 # goes through: "3 wait for the user's word", their handed-over pictures are shown
+liv import talk.pptx -o mydeck
+liv build mydeck --init
+liv fill mydeck handoff/ --python ~/miniconda/envs/x/bin/python   # 3 filled, 2 copied, 41 no script (of 46 rows)
+liv build mydeck                 # goes through: "3 wait for the user's word", their handed-over pictures are shown
 # read mydeck/figures/<id>/draw.py and code/ for each figure that waits, then:
-livedeck allow mydeck image-13-1 image-13-4 image-23-1
-livedeck build mydeck                 # now their scripts run and the three figures are redrawn
+liv allow mydeck image-13-1 image-13-4 image-23-1
+liv build mydeck                 # now their scripts run and the three figures are redrawn
 ```
 
 `fill` only copies files and writes each figure's card: it runs none of the scripts, refuses a path that leaves the
 handoff folder, and leaves a folder that already has drawing code. `--python` names the python that has the scripts'
-packages in each card it fills. **Handed-over code waits for your word.** Until you give it with `livedeck allow`,
-nothing runs a filled figure's code: `livedeck fig`, the figure settings in the editor and `livedeck cache check`
-refuse and say where the code is to read, and a build goes through with the picture the figure came with. `livedeck
+packages in each card it fills. **Handed-over code waits for your word.** Until you give it with `liv allow`,
+nothing runs a filled figure's code: `liv fig`, the figure settings in the editor and `liv cache check`
+refuse and say where the code is to read, and a build goes through with the picture the figure came with. `liv
 allow mydeck` lists the figures that wait; `--all` takes them all. The word is recorded in the figure's card and
 stays; neither `fill` (with `--python` or run again) nor `--pull` gives it. The wait has three known limits: the
 refusal names `draw.py` and `code/` to read, but not the files in `data/` that a script could load as code (a pickle,
 a `.py`); it prints file names as they are, so a crafted name could reword the instruction; and your word is not tied
-to file contents, so a `--pull` between your reading and `livedeck allow` can still change a file of a figure that
+to file contents, so a `--pull` between your reading and `liv allow` can still change a file of a figure that
 waits. A script that has no `draw(data, out, *, options)` function is copied but its `draw.py` is left for you to
 write. A row that fits no figure, or several, is reported and nothing is guessed.
 
@@ -459,7 +469,7 @@ The lab's weekly-meeting template (`projects/presentation/reference/weekly_templ
 of its own, built in one Claude conversation from figure paths:
 
 ```bash
-livedeck new --weekly "$DROPBOX/projects/presentation/weekly/2026-10-15"   # only the template; Last week from last week's deck
+liv new --weekly "$DROPBOX/projects/presentation/weekly/2026-10-15"   # only the template; Last week from last week's deck
 cd "$DROPBOX/projects/presentation/weekly/2026-10-15" && ./ld serve .     # or the browser pane: .claude/launch.json
 ./ld add . PATH1 PATH2                    # each figure into figures/<id>/, with leads to its code, data and threads
 ./ld cache list .                         # every cached figure: its check, and the page and slide/element showing it
@@ -478,9 +488,9 @@ The deck looks like the template (Helvetica Neue on grey, Section / Point header
 the right, builds of one new thing each) and lints by it instead of the talk's rules. Its sections and points are one
 list in `deck.yaml` (`sections:`) that This week, the overviews and every point slide draw from. Each figure's
 folder holds the original, the drawing code and the data it reads (copied from the analysis repository at a recorded
-commit, which is never written), its settings, and what it shows; livedeck redraws it from there, so a tweak, a
+commit, which is never written), its settings, and what it shows; liv redraws it from there, so a tweak, a
 redraw for the slide, the numbers in a bullet and next week's refresher never go back to the analysis. The deck's
-`CLAUDE.md` (from `src/livedeck/web/CLAUDE_WEEKLY.md`) is the procedure a Claude session follows, with the brief for
+`CLAUDE.md` (from `src/liv/web/CLAUDE_WEEKLY.md`) is the procedure a Claude session follows, with the brief for
 the one subagent per figure that builds its cache. Slot redraws use the poster profile of
 [aidapiccato/figure-style](https://github.com/aidapiccato/figure-style) when it is installed in the figure's python,
 the same values otherwise.
@@ -489,16 +499,16 @@ the same values otherwise.
 
 - `examples/talk`: the conference style. Thirteen slides, an agenda that comes back three times with a different
   `focus` and asides (`extends` copies the first agenda), a four-step build (`timeline`), a three-line build
-  (`yardstick`), takeaway bars and citations. It exports to 18 pages (13 with `--final`). `livedeck lint` shows only
+  (`yardstick`), takeaway bars and citations. It exports to 18 pages (13 with `--final`). `liv lint` shows only
   notes about missing figure sources.
-- `examples/initial_neural_analysis`: the v0 deck, imported with `livedeck import` (the dense reading guides moved to
-  the notes). `livedeck lint examples/initial_neural_analysis` reports 14 errors and 11 warnings: figures whose text
+- `examples/initial_neural_analysis`: the v0 deck, imported with `liv import` (the dense reading guides moved to
+  the notes). `liv lint examples/initial_neural_analysis` reports 14 errors and 11 warnings: figures whose text
   would print at 7.5 to 12.5 pt and titles of 15 to 29 words. That list is the work left to turn it into a talk. A
   figure slide without a takeaway is fine: the takeaway is optional (a title of under four words without one is flagged).
 
 ```bash
-livedeck serve examples/talk
-livedeck lint examples/initial_neural_analysis
+liv serve examples/talk
+liv lint examples/initial_neural_analysis
 ```
 
 ## Tests
@@ -515,14 +525,14 @@ PDF test needs Chrome and `pypdf`.
 ## Layout of the repository
 
 ```
-src/livedeck/
+src/liv/
   model.py       loads deck.yaml or native .html (dual storage), checks it, resolves every slide into positioned elements
-  htmldoc.py     parses #livedeck-doc / #livedeck-assets, verifies round-trip equivalence, saves atomically
-  bundle.py      bundles <html data-livedeck="2"> (selective WOFF2, --compact WebP, scoped widget CSS, IIFE runtime)
-  trust.py       script trust store (~/.config/livedeck/trusted.json) for type: html widgets (`livedeck allow FILE.html`)
+  htmldoc.py     parses #liv-doc / #liv-assets, verifies round-trip equivalence, saves atomically
+  bundle.py      bundles <html data-liv="2"> (selective WOFF2, --compact WebP, scoped widget CSS, IIFE runtime)
+  trust.py       script trust store (~/.config/liv/trusted.json) for type: html widgets (`liv allow FILE.html`)
   remote_cfg.py  relay credential resolution, SHA-256 room/token derivation, and --public leak verification
   remote_sync.py compares/syncs vendored web/remote/ against sibling slides-remote checkout
-  macos.py       builds Livedeck.app droplet (`livedeck install-app`, LSHandlerRank = Alternate for .html)
+  macos.py       builds Liv.app droplet (`liv install-app`, LSHandlerRank = Alternate for .html)
   layout.py      template geometry: where each element sits, in pt on the 960 x 540 page
   theme.py       type scale, colours, bands, budgets and the other defaults
   ops.py         the edit operations (set_text, set_html, set_box, demote_to_notes, ...), each checked against `expect`
@@ -531,21 +541,21 @@ src/livedeck/
   httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, standalone HTML (`--public`, `--compact`, `--no-remote`), screenshots and measured layout
-  importer.py    `livedeck import`: a .pptx, an HTML deck, or a v0 slides.py into a folder or standalone .html
+  importer.py    `liv import`: a .pptx, an HTML deck, or a v0 slides.py into a folder or standalone .html
   htmlrender.py  the sandbox that runs an HTML deck (headless Chrome over a pipe, every request refused, its own clock); html_read.py
                  presses the deck's key and reads each press (web/import/extract.js, in the page); html_build.py writes the deck
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
-  cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
-  writeback.py   `livedeck build --keep-edits`: the edits of deck.yaml written into the file deck.py names as its fixed part
-  build.py       `livedeck build`: deck.yaml from deck.py, the figures, check, lint, PDF, and optional `--html OUT.html`;
+  cache.py       the figure cache: `liv add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
+  writeback.py   `liv build --keep-edits`: the edits of deck.yaml written into the file deck.py names as its fixed part
+  build.py       `liv build`: deck.yaml from deck.py, the figures, check, lint, PDF, and optional `--html OUT.html`;
                  `--init`: the source (slides.json, deck.py) of a deck that has none
-  handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
-  weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json (both also for a plain deck)
-  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`livedeck guide`; `--print making`: the making guide),
+  handoff.py     `liv fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
+  weekly.py      `liv new --weekly`: the template, last week carried over, ./ld, .claude/launch.json (both also for a plain deck)
+  guide.py       the agent guides a deck carries: CLAUDE.md, .claude/orchestrator.md, .claude/agents/ (`liv guide`; `--print making`: the making guide),
                  and the editor selection hook for Claude Code, Codex and Antigravity (.claude/settings.json, .codex/hooks.json, .agents/hooks.json)
-  selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
-  cli.py         the `livedeck` command
+  selection.py   `liv sel`: the editor's selection record, how current it is, the hook's one line
+  cli.py         the `liv` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
                  renderer), js/widgets.js, js/editor.js; remote/ (vendored remote.js); css/; fonts/ (WOFF2 + TTF, OFL);
                  CLAUDE_DECK.md; CLAUDE_ORCHESTRATOR.md and agents/ (the main conversation routes, subagents work)
@@ -555,10 +565,10 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
 
 ## Status and roadmap
 
-- **v2 HTML-first (2026-12-06):** self-contained `<html data-livedeck="2">` format with selective WOFF2 fonts & `--compact`
+- **v2 HTML-first (2026-12-06):** self-contained `<html data-liv="2">` format with selective WOFF2 fonts & `--compact`
   WebP, dual storage + sidecar builds, Keynote-style `⌘S` save & recovery + running-server CLI routing, first-class
-  `type: html` widgets + trust gate, native `slides-remote` integration + `--public` leak check, `livedeck open`,
-  `livedeck import ... -o talk.html`, and macOS `Livedeck.app` (`LSHandlerRank = Alternate`).
+  `type: html` widgets + trust gate, native `slides-remote` integration + `--public` leak check, `liv open`,
+  `liv import ... -o talk.html`, and macOS `Liv.app` (`LSHandlerRank = Alternate`).
 
 - **Phases 1 and 2, done:** model, theme, the one renderer, `/print` export and `/present`, file watcher, lint, the v0
   importer, both examples; the editing loop with ops and `expect`, inline text, N/T/A, build steps, agenda focus,
@@ -570,6 +580,6 @@ examples/        talk, initial_neural_analysis          tests/   pytest, includi
   between commits, and a GUI for figure recipes.
 - **Weekly decks (2026-10-08):** the weekly template as `kind: weekly`, `new --weekly`, the figure cache (`add`,
   `cache`, `py`, the built-in provider for `fig` and the editor's figure settings), `callout`, and the weekly lint.
-- **PowerPoint import (2026-11-17):** `livedeck import FILE.pptx` (DESIGN 24). Importing an edited .pptx again into
+- **PowerPoint import (2026-11-17):** `liv import FILE.pptx` (DESIGN 24). Importing an edited .pptx again into
   the same deck is not planned.
-- **HTML import (2026-12-05):** `livedeck import FILE.html` (DESIGN 31): the page is run in a sandbox and read press by press.
+- **HTML import (2026-12-05):** `liv import FILE.html` (DESIGN 31): the page is run in a sandbox and read press by press.

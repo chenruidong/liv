@@ -1,1 +1,1 @@
-../../src/livedeck/web/agents/deck-edit.md
+../../src/liv/web/agents/deck-edit.md

@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livedeck.httpbase import HttpError
-from livedeck.server import Session, build_app
+from liv.httpbase import HttpError
+from liv.server import Session, build_app
 
 
 @pytest.fixture
 def deck_dir(tmp_path: Path) -> Path:
     (tmp_path / "figures").mkdir()
     Image.new("RGB", (1200, 800), "white").save(tmp_path / "figures" / "a.png", dpi=(150, 150))
-    (tmp_path / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: f\n    template: figure\n    title: Claim\n    figure: figures/a.png\n", encoding="utf-8")
+    (tmp_path / "deck.yaml").write_text("liv: 1\nslides:\n  - id: f\n    template: figure\n    title: Claim\n    figure: figures/a.png\n", encoding="utf-8")
     return tmp_path
 
 
@@ -28,7 +28,7 @@ def test_apply_undo_redo_and_journal(deck_dir: Path):
     assert "title: Claim" in (deck_dir / "deck.yaml").read_text()
     s.step("redo")
     assert "Better" in (deck_dir / "deck.yaml").read_text()
-    lines = (deck_dir / ".livedeck" / "journal.jsonl").read_text().splitlines()
+    lines = (deck_dir / ".liv" / "journal.jsonl").read_text().splitlines()
     assert len(lines) == 3 and json.loads(lines[0])["op"]["op"] == "set_text"
 
 
@@ -55,7 +55,7 @@ def test_watcher_picks_up_disk_edits_and_errors(deck_dir: Path):
     path.write_text(path.read_text().replace("Claim", "From disk"))
     s.watcher.poll()
     assert s.payload()["deck"]["slides"][0]["title"] == "From disk" and s.payload()["error"] is None
-    path.write_text("livedeck: 1\nslides:\n  - {id: f, title: a: b}\n")
+    path.write_text("liv: 1\nslides:\n  - {id: f, title: a: b}\n")
     s.watcher.poll()
     p = s.payload()
     assert p["error"] and "line" in p["error"] and p["deck"]["slides"][0]["title"] == "From disk"   # last good deck stays
@@ -64,12 +64,12 @@ def test_watcher_picks_up_disk_edits_and_errors(deck_dir: Path):
 def test_state_and_layout_files(deck_dir: Path):
     s = Session(deck_dir)
     s.set_state({"slide": "f", "step": 1, "selection": "title"})
-    assert json.loads((deck_dir / ".livedeck" / "state.json").read_text())["slide"] == "f"
+    assert json.loads((deck_dir / ".liv" / "state.json").read_text())["slide"] == "f"
     rev = s.rev.rev
     result = s.set_layout({"slides": {"f": {"steps": 1, "elements": {"title": {"box": [48, 20, 864, 88], "content_h": 200, "lines": 5, "overflow": True}}}}})
     assert any(f["rule"] == "overflow" for f in result["lint"])
     assert s.rev.rev > rev                                   # the new lint was pushed
-    assert (deck_dir / ".livedeck" / "layout.json").exists() and (deck_dir / ".livedeck" / "lint.json").exists()
+    assert (deck_dir / ".liv" / "layout.json").exists() and (deck_dir / ".liv" / "lint.json").exists()
 
 
 def test_the_selection_record_is_the_users_action_in_the_page_they_use(deck_dir: Path):
@@ -79,7 +79,7 @@ def test_the_selection_record_is_the_users_action_in_the_page_they_use(deck_dir:
     s.page_stream("A", True)
     s.page_stream("B", True)
     out = s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "A", "ago": 30_000})
-    first = json.loads((deck_dir / ".livedeck" / "state.json").read_text())
+    first = json.loads((deck_dir / ".liv" / "state.json").read_text())
     assert out == {"state": first, "open": True}
     assert {k: first[k] for k in ("slide", "step", "selection", "tab", "n")} == {"slide": "f", "step": 1, "selection": "title", "tab": "A", "n": 1}
     age = (dt.datetime.now().astimezone() - dt.datetime.fromisoformat(first["at"])).total_seconds()
@@ -90,7 +90,7 @@ def test_the_selection_record_is_the_users_action_in_the_page_they_use(deck_dir:
     assert s.set_state({"slide": "f", "step": 1, "selection": None, "tab": "B", "ago": 300_000})["kept"]
     # B cannot take over while A is open
     assert s.set_state({"slide": "f", "step": 1, "selection": "title", "tab": "B", "adopt": True})["kept"]
-    assert json.loads((deck_dir / ".livedeck" / "state.json").read_text()) == first
+    assert json.loads((deck_dir / ".liv" / "state.json").read_text()) == first
     # A holds the record and corrects it without a user action (its element was removed): accepted, timed now
     fixed = s.set_state({"slide": "f", "step": 1, "selection": None, "tab": "A"})["state"]
     assert fixed["selection"] is None and fixed["tab"] == "A" and fixed["n"] == 2 and fixed["at"] > first["at"]
@@ -107,7 +107,7 @@ def test_several_selected_elements_are_selections(deck_dir: Path):
     s.page_stream("A", True)
     many = s.set_state({"slide": "f", "step": 1, "selection": "title", "selections": ["title", "number"], "tab": "A", "ago": 0})["state"]
     assert (many["selection"], many["selections"], many["n"]) == (None, ["title", "number"], 1)
-    assert json.loads((deck_dir / ".livedeck" / "state.json").read_text()) == many
+    assert json.loads((deck_dir / ".liv" / "state.json").read_text()) == many
     assert s.set_state({"slide": "f", "step": 1, "selections": ["title", "number"], "tab": "A"})["state"]["at"] == many["at"]   # the same: its time stays
     one = s.set_state({"slide": "f", "step": 1, "selection": "title", "selections": ["title"], "tab": "A", "ago": 0})["state"]
     assert (one["selection"], one["selections"]) == ("title", None)
@@ -134,17 +134,17 @@ def test_a_page_takes_over_the_record_of_a_closed_one(deck_dir: Path):
 
 
 def test_the_event_stream_carries_the_selection_record(deck_dir: Path):
-    """GET /api/state for `livedeck sel`; /events?tab= registers an editor page and sends `event: state`."""
+    """GET /api/state for `liv sel`; /events?tab= registers an editor page and sends `event: state`."""
     import urllib.request
 
-    from livedeck import server
+    from liv import server
     with server.Background(deck_dir, port=8930) as bg:
         stream = urllib.request.urlopen(bg.base + "/events?tab=A", timeout=5)
         assert stream.readline().startswith(b"event: deck")
         payload = json.loads(stream.readline()[len(b"data: "):])
         assert payload["state"] == {} and payload["state_open"] is False
         stream.readline()
-        req = urllib.request.Request(bg.base + "/api/state", headers={"X-Livedeck": "1", "Content-Type": "application/json"},
+        req = urllib.request.Request(bg.base + "/api/state", headers={"X-Liv": "1", "Content-Type": "application/json"},
                                      data=json.dumps({"slide": "f", "step": 1, "selection": "title", "tab": "A", "ago": 250}).encode())
         posted = json.loads(urllib.request.urlopen(req, timeout=5).read())
         assert posted["ok"] and posted["open"] is True
@@ -181,8 +181,8 @@ def test_tailnet_requests_need_this_nodes_name_and_its_owner(deck_dir: Path):
     import urllib.error
     import urllib.request
 
-    from livedeck.httpbase import Tailnet
-    from livedeck.server import Background
+    from liv.httpbase import Tailnet
+    from liv.server import Background
 
     with Background(deck_dir) as bg:
         bg.app.tailnet = Tailnet(owner="me@example.com", names=["node.tail1.ts.net."])
@@ -204,8 +204,8 @@ def test_tailnet_requests_need_this_nodes_name_and_its_owner(deck_dir: Path):
         assert status(**{"Host": "evil.example:8781", "Tailscale-User-Login": "me@example.com"}) == 403
         assert status(**{"Tailscale-User-Login": "someone@example.com"}) == 403   # loopback Host, foreign login
         op = {"op": "set_text", "at": "f/title", "text": "Remote", "expect": "Claim"}
-        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com"}) == 403   # no X-Livedeck
-        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com", "X-Livedeck": "1"}) == 200
+        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com"}) == 403   # no X-Liv
+        assert status("/api/op", op, **node, **{"Tailscale-User-Login": "me@example.com", "X-Liv": "1"}) == 200
         assert "Remote" in (deck_dir / "deck.yaml").read_text()
 
 
@@ -233,7 +233,7 @@ def test_a_dropped_connection_prints_nothing(deck_dir: Path, capfd):
     import threading
     import time
 
-    from livedeck.server import Background
+    from liv.server import Background
     with Background(deck_dir) as bg:
         ended, entered, release = _connections(bg), threading.Event(), threading.Event()
         bg.app.get["/slow"] = lambda q: (entered.set(), release.wait(5), {"pad": "x" * 2_000_000})[2]
@@ -257,7 +257,7 @@ def test_favicon_is_answered_quietly(deck_dir: Path, capfd):
     import urllib.error
     import urllib.request
 
-    from livedeck.server import ROUTES, Background
+    from liv.server import ROUTES, Background
     assert ("/favicon.ico", "static") in ROUTES                           # the access log's class for it, not `other`
     with Background(deck_dir) as bg:
         ended = _connections(bg)
@@ -280,7 +280,7 @@ def test_other_errors_in_a_request_still_print_their_traceback(deck_dir: Path, c
     import urllib.error
     import urllib.request
 
-    from livedeck.server import Background
+    from liv.server import Background
     with Background(deck_dir) as bg:
         ended = _connections(bg)
 
@@ -291,7 +291,7 @@ def test_other_errors_in_a_request_still_print_their_traceback(deck_dir: Path, c
             urllib.request.urlopen(bg.base + "/provider", timeout=5)
         assert answer.value.code == 500
         s = socket.create_connection(("127.0.0.1", bg.server.server_port))
-        s.sendall(b"POST /api/op HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Livedeck: 1\r\nContent-Length: abc\r\n\r\n")
+        s.sendall(b"POST /api/op HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Liv: 1\r\nContent-Length: abc\r\n\r\n")
         assert s.recv(100) == b""                                         # no answer: the request failed outside the routes
         s.close()
         assert all(ended.acquire(timeout=10) for _ in range(2))
@@ -303,7 +303,7 @@ def test_other_errors_in_a_request_still_print_their_traceback(deck_dir: Path, c
 # ------------------------------------------------------------------------------------------------- ports ---
 def _other_deck(root: Path) -> Path:
     root.mkdir()
-    (root / "deck.yaml").write_text("livedeck: 1\nslides:\n  - id: t\n    template: title\n    title: Other\n", encoding="utf-8")
+    (root / "deck.yaml").write_text("liv: 1\nslides:\n  - id: t\n    template: title\n    title: Other\n", encoding="utf-8")
     return root
 
 
@@ -311,7 +311,7 @@ def test_the_editor_defaults_to_8781(tmp_path: Path, capsys):
     """8781 is the port this Mac publishes on the tailnet: `serve` and the weekly launch.json default to it."""
     import inspect
 
-    from livedeck import cli, server, weekly
+    from liv import cli, server, weekly
     assert server.DEFAULT_PORT == 8781
     assert inspect.signature(server.run).parameters["port"].default == 8781
     assert inspect.signature(weekly.write_launch).parameters["port"].default == 8781
@@ -326,7 +326,7 @@ def test_the_editor_defaults_to_8781(tmp_path: Path, capsys):
 def test_a_busy_port_moves_the_editor_on_and_says_what_holds_it(deck_dir: Path, tmp_path_factory, monkeypatch):
     import socket
 
-    from livedeck import server
+    from liv import server
     other = _other_deck(tmp_path_factory.mktemp("o") / "other")
     with server.Background(other, port=8930) as bg:                    # another deck's editor holds the port
         port = bg.server.server_port
@@ -350,7 +350,7 @@ def test_a_busy_port_moves_the_editor_on_and_says_what_holds_it(deck_dir: Path, 
 
 
 def test_no_second_editor_where_this_deck_is_served(deck_dir: Path, capsys):
-    from livedeck import server
+    from liv import server
     with server.Background(deck_dir, port=8930) as bg:
         port = bg.server.server_port
         srv, notes = server.bind_editor(Session(deck_dir), port)
@@ -364,7 +364,7 @@ def test_no_second_editor_where_this_deck_is_served(deck_dir: Path, capsys):
 def test_find_running_asks_the_ports_launch_json_names_first(deck_dir: Path):
     """The CLI reuses a running editor: on the port the deck's .claude/launch.json names (8780 in earlier weekly
     decks), on 8781 and the ports serve moves on to, or on the earlier defaults."""
-    from livedeck import server
+    from liv import server
     with server.Background(deck_dir, port=8930) as bg:
         port = bg.server.server_port
         assert server.find_running(deck_dir) is None                    # 8930 is none of the editor ports
@@ -385,15 +385,15 @@ def test_the_access_log_is_attached_on_8781_only(deck_dir: Path, tmp_path_factor
     import urllib.error
     import urllib.request
 
-    from livedeck import server
-    from livedeck.httpbase import App, make_handler
+    from liv import server
+    from liv.httpbase import App, make_handler
     logs = tmp_path_factory.mktemp("tailnet-access")
     monkeypatch.setenv("TAILNET_ACCESS_LOG_DIR", str(logs))
     monkeypatch.delenv("TAILNET_ACCESS_LOG", raising=False)
     published = types.SimpleNamespace(server_port=8781, RequestHandlerClass=make_handler(App()))
     assert server.log_access(published)
     log = published.RequestHandlerClass._access_log
-    assert (log.app_id, log.root) == ("livedeck", logs)
+    assert (log.app_id, log.root) == ("liv", logs)
     with server.Background(deck_dir, port=8930) as bg:
         assert not server.log_access(bg.server)                          # any other port: no log
         assert getattr(bg.server.RequestHandlerClass, "_access_log", None) is None
@@ -402,7 +402,7 @@ def test_the_access_log_is_attached_on_8781_only(deck_dir: Path, tmp_path_factor
 
         def call(path, body=None):
             data = None if body is None else json.dumps(body).encode()
-            req = urllib.request.Request(bg.base + path, data=data, headers={"X-Livedeck": "1"} if data else {})
+            req = urllib.request.Request(bg.base + path, data=data, headers={"X-Liv": "1"} if data else {})
             try:
                 with urllib.request.urlopen(req, timeout=5) as r:
                     return r.status, r.read()
@@ -416,7 +416,7 @@ def test_the_access_log_is_attached_on_8781_only(deck_dir: Path, tmp_path_factor
         stats, deadline = bg.server.RequestHandlerClass._access_log.stats, time.monotonic() + 5
         while stats()["written"] < 4 and time.monotonic() < deadline:   # each line is written after its response
             time.sleep(0.05)
-    text = "".join(f.read_text() for f in (logs / "livedeck").glob("*.jsonl"))
+    text = "".join(f.read_text() for f in (logs / "liv").glob("*.jsonl"))
     events = [json.loads(line) for line in text.splitlines()]
     assert sorted((e["method"], e["route"], e["status"]) for e in events) == [
         ("GET", "health", 200), ("GET", "other", 404), ("GET", "page.present", 200), ("POST", "api.state", 200)]
