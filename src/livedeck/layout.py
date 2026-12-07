@@ -44,6 +44,11 @@ def cite_box(theme: dict) -> Box:
 def number_box(theme: dict) -> Box:
     if themed(theme, "number"):
         return themed(theme, "number")
+    style = str(theme.get("page_number_style") or "text").lower()
+    if style in ("progress", "bar"):
+        return [0, H - 5, W, 5]
+    if style == "dots":
+        return [0, H - 20, W, 14]
     return [0, theme["bands"]["number_top"], W, 18]
 
 

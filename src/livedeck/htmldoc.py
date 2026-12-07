@@ -36,6 +36,7 @@ class _LivedeckHTMLParser(HTMLParser):
         self.assets_text: str | None = None
         self.resolved_text: str | None = None
         self.remote_js_text: str | None = None
+        self.other_scripts: list[str] = []
         self._capture_id: str | None = None
         self._buf: list[str] = []
 
@@ -54,6 +55,9 @@ class _LivedeckHTMLParser(HTMLParser):
             elif sid == "livedeck-remote-js":
                 self._capture_id = sid
                 self._buf = []
+            elif stype in ("", "text/javascript", "application/javascript", "module") and "src" not in attr_map:
+                self._capture_id = "__other__"
+                self._buf = []
 
     def handle_data(self, data: str) -> None:
         if self._capture_id is not None:
@@ -70,6 +74,8 @@ class _LivedeckHTMLParser(HTMLParser):
                 self.resolved_text = text
             elif self._capture_id == "livedeck-remote-js" and self.remote_js_text is None:
                 self.remote_js_text = text
+            elif self._capture_id == "__other__" and "SLIDE_REMOTE_DEFAULTS" in text:
+                self.other_scripts.append(text)
             self._capture_id = None
             self._buf = []
 
@@ -107,12 +113,7 @@ def parse_html(html_text: str, name: str = "<html-deck>") -> tuple[dict, dict[st
     return doc, assets
 
 
-def parse_remote_defaults(html_text: str) -> dict | None:
-    """Extract ``window.SLIDE_REMOTE_DEFAULTS`` from ``#livedeck-remote-js`` if present."""
-    parser = _LivedeckHTMLParser()
-    parser.feed(html_text)
-    parser.close()
-    js = parser.remote_js_text
+def _extract_defaults_from_js(js: str | None) -> dict | None:
     if not js:
         return None
     m = re.search(r"window\.SLIDE_REMOTE_DEFAULTS\s*=\s*", js)
@@ -124,6 +125,20 @@ def parse_remote_defaults(html_text: str) -> dict | None:
     except ValueError:
         return None
     return obj if isinstance(obj, dict) else None
+
+
+def parse_remote_defaults(html_text: str) -> dict | None:
+    """Extract ``window.SLIDE_REMOTE_DEFAULTS`` from ``#livedeck-remote-js`` (or any inline JS ``<script>``)."""
+    parser = _LivedeckHTMLParser()
+    parser.feed(html_text)
+    parser.close()
+    if parser.remote_js_text is not None:
+        return _extract_defaults_from_js(parser.remote_js_text)
+    for js in parser.other_scripts:
+        found = _extract_defaults_from_js(js)
+        if found is not None:
+            return found
+    return None
 
 
 def is_livedeck_html(path_or_text: Path | str) -> bool:
@@ -161,6 +176,36 @@ def is_livedeck_html(path_or_text: Path | str) -> bool:
     except ValueError:
         return False
     return isinstance(doc, dict)
+
+
+def has_livedeck_marker(path_or_text: Path | str) -> bool:
+    """Return True when ``path_or_text`` carries a livedeck container marker (even if its JSON is broken)."""
+    if isinstance(path_or_text, Path):
+        if not path_or_text.is_file():
+            return False
+        try:
+            text = path_or_text.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return False
+    elif isinstance(path_or_text, str):
+        if "<" not in path_or_text and "\n" not in path_or_text:
+            candidate = Path(path_or_text)
+            if not candidate.is_file():
+                return False
+            try:
+                text = candidate.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return False
+        else:
+            text = path_or_text
+    else:
+        return False
+    if "livedeck-doc" not in text and "data-livedeck" not in text:
+        return False
+    parser = _LivedeckHTMLParser()
+    parser.feed(text)
+    parser.close()
+    return parser.data_livedeck is not None or parser.doc_text is not None
 
 
 def load_html(path: Path) -> tuple[dict, dict[str, str], str]:
@@ -222,8 +267,13 @@ def _resolve_remote_profile(deck, remote_profile: dict | None, public: bool, no_
         return None
     if remote_profile is not None:
         return remote_profile
+    doc = getattr(deck, "doc", None)
+    if isinstance(doc, dict):
+        remote_opt = doc.get("remote")
+        if remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False):
+            return {}
     existing = getattr(deck, "remote_defaults", None)
-    if isinstance(existing, dict) and existing:
+    if isinstance(existing, dict) and existing and not existing.get("publicMode"):
         return existing
     try:
         from . import remote_cfg

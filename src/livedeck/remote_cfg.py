@@ -24,7 +24,7 @@ def config_file_path() -> Path:
     return base / "livedeck" / "remote.json"
 
 
-def _read_json_config(path: Path) -> dict[str, str]:
+def _read_json_config(path: Path) -> dict[str, object]:
     if not path.is_file():
         return {}
     try:
@@ -33,11 +33,20 @@ def _read_json_config(path: Path) -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {
-        "primary_relay": str(data.get("primary_relay") or data.get("primaryRelay") or "").strip(),
+    out: dict[str, object] = {
+        "primary_relay": str(data.get("primary_relay") or data.get("primaryRelay") or data.get("relayBase") or "").strip(),
         "backup_relay": str(data.get("backup_relay") or data.get("backupRelay") or "").strip(),
         "presenter_key": str(data.get("presenter_key") or data.get("presenterKey") or "").strip(),
     }
+    room = str(data.get("room") or "").strip()
+    token = str(data.get("token") or "").strip()
+    if room:
+        out["room"] = room
+    if token:
+        out["token"] = token
+    if data.get("persistent") and (room or token):
+        out["persistent"] = True
+    return out
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -75,8 +84,9 @@ def load_config(
     key: str | None = None,
     config_path: Path | None = None,
     dotenv_path: Path | None = DEFAULT_DOTENV_PATH,
-) -> dict[str, str]:
-    """Resolve ``primary_relay``, ``backup_relay``, and ``presenter_key`` in strict precedence order:
+) -> dict:
+    """Resolve ``primary_relay``, ``backup_relay``, and ``presenter_key`` (plus optional pre-derived ``room``/``token``
+    from ``remote.json`` when no ``presenter_key`` is set) in strict precedence order:
 
     1. Explicit overrides (``primary``, ``backup``, ``key``)
     2. Environment variables (``PRIMARY_RELAY``, ``BACKUP_RELAY``, ``PRESENTER_KEY``)
@@ -93,7 +103,7 @@ def load_config(
         env_val = os.environ.get(env_name)
         if env_val is not None and env_val.strip():
             return _norm_url(env_val) if is_url else env_val.strip()
-        json_val = file_cfg.get(json_key)
+        json_val = str(file_cfg.get(json_key) or "").strip()
         if json_val:
             return _norm_url(json_val) if is_url else json_val.strip()
         dot_val = dotenv.get(env_name)
@@ -101,11 +111,19 @@ def load_config(
             return _norm_url(dot_val) if is_url else dot_val.strip()
         return ""
 
-    return {
+    out: dict = {
         "primary_relay": pick(primary, "PRIMARY_RELAY", "primary_relay", is_url=True),
         "backup_relay": pick(backup, "BACKUP_RELAY", "backup_relay", is_url=True),
         "presenter_key": pick(key, "PRESENTER_KEY", "presenter_key", is_url=False),
     }
+    if not out["presenter_key"]:
+        if file_cfg.get("room"):
+            out["room"] = str(file_cfg["room"])
+        if file_cfg.get("token"):
+            out["token"] = str(file_cfg["token"])
+        if file_cfg.get("persistent") and (out.get("room") or out.get("token")):
+            out["persistent"] = True
+    return out
 
 
 def derive_key_credentials(presenter_key: str) -> dict | None:
@@ -178,9 +196,14 @@ def defaults_for_deck(deck=None) -> dict:
 
 
 def is_configured() -> bool:
-    """Return True when a relay URL or valid presenter key is configured."""
+    """Return True when a relay URL, valid presenter key, or derived room/token is configured."""
     cfg = load_config()
-    return bool(cfg["primary_relay"] or cfg["backup_relay"] or derive_key_credentials(cfg["presenter_key"]))
+    return bool(
+        cfg["primary_relay"]
+        or cfg["backup_relay"]
+        or derive_key_credentials(cfg["presenter_key"])
+        or (cfg.get("room") and cfg.get("token"))
+    )
 
 
 def _extract_defaults_from_html(html: str) -> dict | None:

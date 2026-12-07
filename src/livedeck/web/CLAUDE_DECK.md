@@ -218,7 +218,7 @@ livedeck save . -m "message"        # git commit of the deck files (folder mode)
 Ops (each with its fields: `livedeck guide --print ops`): set_text, set_html, set_box, set_points, reset_box, set_style, set_deco,
 set_background, reorder_element, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
-set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
+set_meta, set_theme, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text, box, or widget HTML/CSS/JS you saw) so a stale edit is
 refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types

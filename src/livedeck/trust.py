@@ -76,6 +76,9 @@ def scripts_digest(deck) -> str | None:
             js = str(extra.get("js") or "")
             if js or html:
                 items.append([sid, eid, html, css, js])
+    th = plain.get("theme")
+    if isinstance(th, dict) and th.get("page_number_html"):
+        items.append(["__theme__", "number", str(th.get("page_number_html") or ""), str(th.get("page_number_css") or ""), ""])
     if not items:
         return None
     canonical = json.dumps(items, ensure_ascii=False, separators=(",", ":"))

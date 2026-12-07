@@ -6,6 +6,7 @@ import { objectHandles, editableObject, equalSpacing, hud, hideHud, isLine } fro
 import { navigation } from "./navigation.js";
 import { formatPanel } from "./format.js";
 import { objectCommands, layerMoves } from "./object-commands.js";
+import { initAgentChat } from "./chat.js";
 
 const initial = JSON.parse(document.getElementById("livedeck-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
@@ -81,6 +82,7 @@ function connect() {
   const es = new EventSource(`/events?tab=${TAB}`);
   es.addEventListener("deck", (ev) => { $("conn").className = ""; receive(JSON.parse(ev.data)); });
   es.addEventListener("state", (ev) => { const d = JSON.parse(ev.data); seeState(d.state, d.open, true); });
+  es.addEventListener("agent", (ev) => { if (agentChat) agentChat.update(JSON.parse(ev.data)); });
   es.onerror = () => { $("conn").className = "off"; es.close(); setTimeout(connect, 1500); };
 }
 
@@ -105,8 +107,11 @@ function receive(payload) {
     const iel = cur && elementMap(cur)[ieid];
     if (!cur || !iel || iel.kind !== "html" || iel.locked || payload.untrusted) S.interacting = null;
   }
-  // the server's log of changes (an op, an undo, a write by Claude or another editor, a save, an export) is not shown: only errors
-  for (const m of payload.messages || []) if (m.rev > S.seenMessages && m.kind === "error") toast(m.text, "error");
+  // the server's log of changes (an op, an undo, a write by Claude or another editor, a save, an export) is not shown: only errors and explicit notices (e.g. auto-import completion)
+  for (const m of payload.messages || []) {
+    if (m.rev > S.seenMessages && m.kind === "error") toast(m.text, "error");
+    else if (m.rev > S.seenMessages && m.kind === "notice") toast(m.text, "info");
+  }
   S.seenMessages = Math.max(S.seenMessages, payload.rev);
   if (!current()) {
     const vis = S.deck.slides || [];
@@ -142,7 +147,7 @@ const selected = () => { const s = current(); if (!s || !S.sel) return null; ret
 // slide's top-level elements in slide order, while S.sel is null (so the inspector and the one-element keys rest).
 // What can join: an element without a parent (a body line stands for its box), with a box or two end points; not the
 // page number and not the template's guidance.
-const groupable = (el) => !!el && !el.locked && !el.parent && el.id !== "number" && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
+const groupable = (el) => !!el && !el.locked && !el.parent && !el.hint && (!!el.box || el.kind === "line" || el.kind === "arrow");
 function multi() {                                        // the multi-selection's elements as the slide has them now
   const s = current(); if (!s || !S.multi || S.multi.slide !== s.id) return [];
   const map = elementMap(s); return S.multi.ids.map(id => map[id]).filter(Boolean);
@@ -191,7 +196,8 @@ function renderBar() {
   if (dirtyBadge) {
     dirtyBadge.hidden = !isHtml;
     if (isHtml) {
-      if (p.error) { dirtyBadge.textContent = "Error"; dirtyBadge.className = "pill is-conflict"; }
+      if (p.importing) { dirtyBadge.textContent = "Importing…"; dirtyBadge.className = "pill is-dirty"; }
+      else if (p.error) { dirtyBadge.textContent = "Error"; dirtyBadge.className = "pill is-conflict"; }
       else if (p.external_conflict) { dirtyBadge.textContent = "Changed on disk"; dirtyBadge.className = "pill is-conflict"; }
       else if (p.dirty) { dirtyBadge.textContent = "• Edited"; dirtyBadge.className = "pill is-dirty"; }
       else { dirtyBadge.textContent = "Saved"; dirtyBadge.className = "pill"; }
@@ -201,7 +207,8 @@ function renderBar() {
   const git = p.git;
   const status = $("status");
   if (isHtml) {
-    if (p.error) { status.textContent = "deck has an error"; status.className = "pill bad"; }
+    if (p.importing) { status.textContent = "importing…"; status.className = "pill warn"; }
+    else if (p.error) { status.textContent = "deck has an error"; status.className = "pill bad"; }
     else { status.textContent = p.filename || "HTML deck"; status.className = "pill quiet"; }
   } else if (p.error) { status.textContent = "deck.yaml has an error"; status.className = "pill bad"; }
   else if (git) { status.textContent = git.changed ? `unsaved · ${git.branch}` : `saved · ${git.branch} @ ${git.head}`; status.className = "pill " + (git.changed ? "warn" : "ok"); }
@@ -247,8 +254,13 @@ function renderBar() {
   if (trustBanner) {
     trustBanner.hidden = !p.untrusted;
   }
+  const importBanner = $("import-banner");
+  if (importBanner) {
+    importBanner.hidden = !p.importing;
+    if (p.importing) $("import-msg").textContent = p.importing.status || `Importing ${p.importing.filename || "presentation"}…`;
+  }
   const banner = $("banner");
-  banner.hidden = !p.error && !(p.findings || []).length;
+  banner.hidden = !!p.importing || (!p.error && !(p.findings || []).length);
   banner.textContent = p.error ? `${isHtml ? "deck" : "deck.yaml"} does not load: ${p.error}\nThe slides below are the last version that did; fix the file (or undo) and they follow.`
     : (p.findings || []).map(f => `${f.level}: ${f.slide ? f.slide + ": " : ""}${f.message}${f.line ? ` (line ${f.line})` : ""}`).join("\n");
 }
@@ -452,6 +464,10 @@ function renderChip() {
   if (chip.textContent !== text) chip.textContent = text;
   if (chip.className !== cls) chip.className = cls;
   if (chip.title !== title) chip.title = title;
+  if (agentChat) {
+    const shortSel = !slide ? "nothing selected" : `${slide.number != null ? "p" + slide.number + " " : ""}${slide.id}${what ? " / " + what : ""}`;
+    agentChat.setSelection(shortSel);
+  }
 }
 
 function pxBox(box) { const k = S.scale / PT; return { left: box[0] * k, top: box[1] * k, width: box[2] * k, height: box[3] * k }; }
@@ -518,7 +534,7 @@ function renderOverlay(slide) {
     ov.appendChild(sel);
     if (el.locked) return;
     if (editableObject(el)) extraHandles(slide,[el]);
-    if (!isCropping() && el.kind !== "line" && el.kind !== "arrow" && !el.parent && el.id !== "number" && !el.hint) {
+    if (!isCropping() && el.kind !== "line" && el.kind !== "arrow" && !el.parent && !el.hint) {
       for (const h of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
         const hd = document.createElement("div"); hd.className = "handle"; hd.dataset.h = h;
         const cx = h.includes("w") ? 0 : h.includes("e") ? 1 : 0.5, cy = h.includes("n") ? 0 : h.includes("s") ? 1 : 0.5;
@@ -742,12 +758,18 @@ function renderBasicInspector() {
   const img = el.kind === "image" ? `<div class="row"><span class="muted mono">${esc(el.src || "")}${el.natural ? ` · ${el.natural[0]}×${el.natural[1]} px` : ""}</span></div>
       <div class="row"><input type="text" class="wide" id="ins-source" placeholder="source (where this figure comes from; speaker layer)" value="${esc(el.source || "")}"></div>` : "";
   const text = el.kind === "text" ? `<div class="row"><span class="muted">${words(el.text)} words · ${esc(el.role)}${slide.template === "point" && el.id === "subtitle" && weekly() ? " · this slide only: a new point on This week, or the point beside it when the text is the same (rename a point for all its slides on This week)" : el.deck_level ? " · the deck's sections: every slide that shows it changes" : ""}</span></div>` : "";
+  const pnControls = el.id === "number" ? (() => {
+    const th = theme(), curStyle = (th.page_number_style || "text").toLowerCase(), curFmt = th.page_number_format || "{i}";
+    return `<div class="row"><label>style</label><select id="ins-pn-style" class="btn small"><option value="text"${curStyle === "text" ? " selected" : ""}>Text</option><option value="progress"${curStyle === "progress" || curStyle === "bar" ? " selected" : ""}>Progress bar</option><option value="dots"${curStyle === "dots" ? " selected" : ""}>Dots</option></select>` +
+      (curStyle === "text" ? `<label>fmt</label><input type="text" id="ins-pn-fmt" value="${esc(curFmt)}" title="Use {i} for slide number, {n} for total slides" style="width:76px">` : "") +
+      `</div><div class="actions"><button class="btn small" id="ins-pn-all" title="Apply this box &amp; style to every slide">Apply to all slides</button><button class="btn small danger" id="ins-pn-hide-all" title="Turn off page numbers across the whole deck">Hide on all</button></div>`;
+  })() : "";
   const figpanel = el.kind === "image" && el.role === "figure";
   $("panel-figure").hidden = !figpanel;
-  box.innerHTML = geo + font + stepRow + img + text + `<div class="actions">
+  box.innerHTML = geo + font + pnControls + stepRow + img + text + `<div class="actions">
       ${el.pinned ? `<button class="btn small" id="ins-reset">Reset box (0)</button>` : `<span class="muted">template box</span>`}
-      ${el.kind === "text" && el.role !== "takeaway" ? `<button class="btn small" id="ins-demote" title="N">To notes</button><button class="btn small" id="ins-promote" title="T">To takeaway</button>` : ""}
-      ${el.id !== "number" ? `<button class="btn small danger" id="ins-remove" title="⌫">Remove</button>` : ""}</div>`;
+      ${el.kind === "text" && el.role !== "takeaway" && el.id !== "number" ? `<button class="btn small" id="ins-demote" title="N">To notes</button><button class="btn small" id="ins-promote" title="T">To takeaway</button>` : ""}
+      <button class="btn small danger" id="ins-remove" title="⌫">${el.id === "number" ? "Hide on slide" : "Remove"}</button></div>`;
   box.querySelectorAll("input[data-k]").forEach(inp => inp.onchange = () => { const nb = b.slice(); nb[+inp.dataset.k] = parseFloat(inp.value) || 0; setBox(el, nb); });
   const size = $("ins-size"); if (size) size.onchange = () => setSize(el, parseFloat(size.value));
   const align = $("ins-align"); if (align) align.onchange = () => op({ op: "set_style", at: `${slide.id}/${el.id}`, style: { align: align.value } }, { toastText: false });
@@ -760,6 +782,29 @@ function renderBasicInspector() {
   const dem = $("ins-demote"); if (dem) dem.onclick = () => demote();
   const pro = $("ins-promote"); if (pro) pro.onclick = () => promote();
   const rem = $("ins-remove"); if (rem) rem.onclick = () => removeSelected();
+  const pnStyle = $("ins-pn-style");
+  if (pnStyle) pnStyle.onchange = () => {
+    const v = pnStyle.value;
+    const patch = { page_number_style: v, boxes: { number: v === "progress" ? [0, 535, 960, 5] : v === "dots" ? [0, 520, 960, 14] : [0, 516, 960, 18] } };
+    if (v === "text") patch.roles = { number: { align: "center" } };
+    const ops = [{ op: "set_theme", theme: patch }];
+    if (el.pinned) ops.push({ op: "reset_box", at: `${slide.id}/number` });
+    op(ops);
+  };
+  const pnFmt = $("ins-pn-fmt");
+  if (pnFmt) pnFmt.onchange = () => op({ op: "set_theme", theme: { page_number_format: pnFmt.value || "{i}" } });
+  const pnAll = $("ins-pn-all");
+  if (pnAll) pnAll.onclick = () => {
+    const patch = { boxes: { number: b.map(v => Math.round(v * 10) / 10) } };
+    if (el.kind === "text" && el.style) {
+      patch.roles = { number: { size: el.style.size, family: el.style.family, weight: el.style.weight, italic: !!el.style.italic, align: el.style.align, color: el.style.color } };
+    }
+    const ops = [{ op: "set_theme", theme: patch }];
+    if (el.pinned) ops.push({ op: "reset_box", at: `${slide.id}/number` });
+    op(ops);
+  };
+  const pnHideAll = $("ins-pn-hide-all");
+  if (pnHideAll) pnHideAll.onclick = () => op({ op: "set_theme", theme: { page_numbers: false } });
   if (figpanel) renderFigurePanel(slide, el);
 }
 
@@ -1127,7 +1172,7 @@ async function spill() {
   await op(el && el.kind === "text" ? { op: "spill_to_appendix", slide: slide.id, at: `${slide.id}/${el.id}` } : { op: "spill_to_appendix", slide: slide.id });
 }
 async function removeSelected() {
-  const slide = current(), el = selected(); if (!slide || !el || el.locked || el.id === "number") return;
+  const slide = current(), el = selected(); if (!slide || !el || el.locked) return;
   await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" && !el.hint ? el.text : undefined }); S.sel = null;
 }
 
@@ -1441,7 +1486,7 @@ $("stage").addEventListener("pointerdown", (e) => {
   const again = was === eid && e.detail < 2 && el && !el.hint && el.id !== "number";
   const edit = !again ? null : eid === "body" && ownBody(slide) ? (ev) => startBodyEdit(slide, ev.clientX, ev.clientY)
     : el.kind === "text" && !(el.extra && slide.template === "free") ? () => startEdit(eid) : null;
-  if (el && el.id !== "number" && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null, edit);
+  if (el && !el.parent && !el.hint && el.kind !== "line" && el.kind !== "arrow") startDrag(e, el, null, edit);
   else if (el && (el.kind === "line" || el.kind === "arrow")) startGroupDrag(e,slide,[el]);
   else if (el && el.deck_level && el.bullet && ["this-week", "overview"].includes(slide.template)) startItemDrag(e, el, slide, edit);
   else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
@@ -1974,6 +2019,7 @@ document.addEventListener("keydown", async (e) => {
   const mod = e.metaKey || e.ctrlKey;
   const inField = e.target.closest("input, textarea, select, [contenteditable]");
   if (document.querySelector("dialog[open]")) return;
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "j") { e.preventDefault(); if (agentChat) agentChat.toggle(); return; }
   if (mod && !inField && !S.editing && ["KeyF","KeyK"].includes(e.code)) {
     e.preventDefault(); return e.code === "KeyF" ? nav.findOpen() : nav.palette();
   }
@@ -2075,6 +2121,11 @@ $("stage-wrap").addEventListener("pointerdown", (e) => {
 }, true);
 
 // ---------------------------------------------------------------------------------------------------- go ---
+const agentChat = initAgentChat({
+  post,
+  toast,
+  onToggle: () => { setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20); },
+});
 const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,
   jump:(id,step=1)=>{exitInteract();S.slideId=id;S.step=step;S.sel=null;S.multi=null;renderAll();},
   remove:()=>multi().length ? removeMany() : removeSelected()});

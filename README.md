@@ -122,6 +122,25 @@ that starts, a counter) is not a step: the slide shows how it opens and its note
 drawn in the vendored Liberation Mono, a weight or colour that changes inside one line takes the largest part's, and
 the import prints each of these. It needs Chrome or Chromium (the same one `livedeck export` uses) on macOS or Linux.
 
+**Auto-import on open:** opening an eligible multi-slide foreign `.html` deck (≥ 2 slides) directly via **Open With → Livedeck** (`Livedeck.app`), `livedeck open FILE.html`, or **File → Open…** automatically runs the sandboxed importer under the hood, saves a new native `<name>.livedeck.html` file in the same folder (without overwriting existing files), and switches the editor directly into that new file. Non-deck HTML pages are refused cleanly with an error banner.
+
+### Built-in Agent Chat (`⌘J`)
+
+Click **Agent** in the editor toolbar (or press `⌘J`) to open the built-in chat panel without opening a separate terminal or workspace folder. Every message automatically includes the live deck path, current slide, and selected element(s) (including figure cache / `draw.py` info), and routes edits straight into the running editor so changes appear live and stay undoable with `⌘Z`.
+
+By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast direct ops, ~2–3 s per edit, escalating to full CLI tools automatically for code-backed figures), with built-in adapters for `claude` and `codex`. Customize the default provider, flags, model, or add any custom CLI in `~/.config/livedeck/agent.json` (or `LIVEDECK_AGENT_CONFIG`):
+
+```json
+{
+  "default": "agy",
+  "agents": {
+    "agy": { "command": "agy", "args": ["--dangerously-skip-permissions", "--disable-slash-commands"], "model": "claude-sonnet-5-5-low", "warm_stream": true },
+    "claude": { "command": "claude", "args": ["--permission-mode", "acceptEdits"] },
+    "codex": { "command": "codex", "args": ["--full-auto"] }
+  }
+}
+```
+
 ### Interactive `type: html` widgets & Phone Remote
 
 Slides can include first-class `type: html` widget boxes (`extras` with `type: "html"`, `box`, `html`, `@scope`-isolated
@@ -210,7 +229,7 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Cmd-B, Cmd-I, Cmd-U, Alt-Cmd-C/V | bold, italic, underline; copy style / paste style |
 | Cmd-G, Shift-Cmd-G, Cmd-L | group / ungroup elements; lock / unlock selected element(s) |
 | Cmd-], Cmd-[, Shift-Cmd-], Shift-Cmd-[ | bring forward, send backward, bring to front, send to back |
-| Cmd-F, Cmd-K, Cmd-= / -, Cmd-0 | deck-wide find & replace; command palette; zoom in / out / fit (Cmd+wheel zooms, Space+drag pans) |
+| Cmd-F, Cmd-K, Cmd-J, Cmd-= / -, Cmd-0 | deck-wide find & replace; command palette; agent chat panel; zoom in / out / fit (Cmd+wheel zooms, Space+drag pans) |
 | Alt-drag, Shift-drag, Right-click | duplicate on drag; constrain move to horizontal/vertical axis (Shift snaps rotate 15°, line endpoints 45°); context menu on elements and filmstrip slides |
 | Drag an arrow / endpoints | moves it, or drags its start/end handles (arrow keys nudge it) |
 | `P`, `R`, Tab, `Z` | projector window (`G` go to slide, `O` slide overview grid, `N` presenter notes + timer + next preview, `P` laser pointer, `R` phone remote, `B` blackout, `W` whiteout); phone remote status & simulator; talk view; back-row preview |

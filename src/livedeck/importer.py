@@ -47,7 +47,7 @@ from PIL import Image, ImageChops
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import LiteralScalarString
 
-from . import htmldoc, trust, yamlio
+from . import htmldoc, remote_cfg, trust, yamlio
 from .model import Deck, DeckError
 
 EMPTY_COVERAGE = 0.004
@@ -70,6 +70,8 @@ PPTX_SUFFIXES = (".pptx", ".pptm", ".ppsx")
 """PowerPoint packages (the same parts; a macro is never run): read by pptx.py."""
 HTML_SUFFIXES = (".html", ".htm")
 """A deck that is a web page: run in a sandbox and read as an audience sees it (html_read.py, html_build.py)."""
+MIN_AUTO_IMPORT_SLIDES = 2
+"""Minimum slides a foreign HTML page must yield to qualify for automatic import on open."""
 REFUSED = {
     ".pdf": "a PDF holds pictures of the slides, not their text and figures: import the .pptx it was made from "
             "(PowerPoint, Google Slides: File > Download > .pptx; Keynote: File > Export To > PowerPoint)",
@@ -114,8 +116,9 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
             else:
                 report = {"path": import_slides_py(path, stage_dir, figures_dir), "kind": "slides.py"}
             deck = Deck.load(stage_dir)
+            remote_profile = _resolve_import_remote(deck, path if suffix in HTML_SUFFIXES else None)
             out_resolved = out_path.resolve()
-            htmldoc.save_html(deck, out_resolved)
+            htmldoc.save_html(deck, out_resolved, remote_profile=remote_profile)
             trust.allow_file(out_resolved, deck)
             return dict(report, path=out_resolved)
 
@@ -174,21 +177,57 @@ def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
     return dict(report, path=deck_path, kind="pptx")
 
 
-def import_html(path: Path, out_dir: Path, stage: str | None = None, key: str = "ArrowRight", log=None) -> dict:
-    """Convert an HTML deck into ``<out_dir>/deck.yaml`` and its figures.  The page is run in a sandbox that reaches nothing
-    (htmlrender.py: its own made-up origin, every request refused and counted, no window, no download), advanced with ``key``
-    until presses change nothing, and read as the audience sees it (html_read.py); html_build.py writes the deck.  Refuses
-    a folder that holds a deck already; a failed import takes back what it wrote; the written file is round-trip checked and
-    loaded with ``Deck.load`` (an error finding raises ImportFailed)."""
-    from . import html_build, html_read
-    path, out_dir = Path(path).resolve(), Path(out_dir)
-    _refuse_existing_deck(out_dir)
+def _source_remote_defaults(path: Path | None) -> dict | None:
+    """Extract non-public ``window.SLIDE_REMOTE_DEFAULTS`` from a foreign HTML deck, if present."""
+    if path is None:
+        return None
     try:
-        read = html_read.read(path, stage=stage, key=key, log=log)
-    except html_read.ReadFailed as error:
-        raise ImportFailed(f"{path.name}: {error}") from None
-    except OSError as error:
-        raise ImportFailed(f"{path.name} could not be read: {error}") from None
+        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    defaults = htmldoc.parse_remote_defaults(raw)
+    if not isinstance(defaults, dict) or not defaults or defaults.get("publicMode"):
+        return None
+    return defaults
+
+
+def _resolve_import_remote(deck: Deck, src_html: Path | None) -> dict | None:
+    """Prefer local ``remote_cfg`` defaults; fall back to non-public defaults embedded in an imported HTML source."""
+    local = remote_cfg.defaults_for_deck(deck)
+    if local:
+        return local
+    return _source_remote_defaults(src_html)
+
+
+def sibling_livedeck_html_path(src: Path) -> Path:
+    """Return a non-colliding sibling ``<stem>.livedeck.html`` path next to ``src``.
+
+    A trailing ``.standalone`` (or ``.livedeck``) suffix on ``src.stem`` is stripped so
+    ``talk.v12b.standalone.html`` becomes ``talk.v12b.livedeck.html``.  Never overwrites an
+    existing file: if taken, appends ``-2``, ``-3``, … before ``.html``.
+    """
+    src = Path(src).expanduser().resolve()
+    stem = src.stem or "deck"
+    for suffix in (".standalone", ".livedeck"):
+        if stem.lower().endswith(suffix) and len(stem) > len(suffix):
+            stem = stem[:-len(suffix)]
+            break
+    candidate = src.parent / f"{stem}.livedeck.html"
+    if not candidate.exists():
+        return candidate
+    idx = 2
+    while True:
+        candidate = src.parent / f"{stem}.livedeck-{idx}.html"
+        if not candidate.exists():
+            return candidate
+        idx += 1
+
+
+def _build_html_deck(read, path: Path, out_dir: Path) -> dict:
+    """Write a deck folder from an already-read :class:`html_read.HtmlDeck` and verify round-trip."""
+    from . import html_build
+    out_dir = Path(out_dir)
+    _refuse_existing_deck(out_dir)
     if not read.slides:
         raise ImportFailed(f"{path.name} has no slides")
     made_dir = not out_dir.exists()
@@ -219,6 +258,68 @@ def import_html(path: Path, out_dir: Path, stage: str | None = None, key: str = 
             raise
         raise ImportFailed(f"{path.name}: the import failed: {error.__class__.__name__}: {error}") from error
     return dict(report, path=deck_path, kind="html")
+
+
+def import_html(path: Path, out_dir: Path, stage: str | None = None, key: str = "ArrowRight", log=None) -> dict:
+    """Convert an HTML deck into ``<out_dir>/deck.yaml`` and its figures.  The page is run in a sandbox that reaches nothing
+    (htmlrender.py: its own made-up origin, every request refused and counted, no window, no download), advanced with ``key``
+    until presses change nothing, and read as the audience sees it (html_read.py); html_build.py writes the deck.  Refuses
+    a folder that holds a deck already; a failed import takes back what it wrote; the written file is round-trip checked and
+    loaded with ``Deck.load`` (an error finding raises ImportFailed)."""
+    from . import html_read
+    path, out_dir = Path(path).resolve(), Path(out_dir)
+    _refuse_existing_deck(out_dir)
+    try:
+        read = html_read.read(path, stage=stage, key=key, log=log)
+    except html_read.ReadFailed as error:
+        raise ImportFailed(f"{path.name}: {error}") from None
+    except OSError as error:
+        raise ImportFailed(f"{path.name} could not be read: {error}") from None
+    return _build_html_deck(read, path, out_dir)
+
+
+def auto_import_html(
+    path: Path,
+    *,
+    min_slides: int = MIN_AUTO_IMPORT_SLIDES,
+    stage: str | None = None,
+    key: str = "ArrowRight",
+    log=None,
+) -> tuple[Path, dict]:
+    """Automatically import an eligible foreign HTML presentation into a sibling ``<name>.livedeck.html``.
+
+    Runs strictly inside ``htmlrender.Sandbox`` (never executes foreign HTML in the editor pane).
+    Requires at least ``min_slides`` extracted slides so non-deck HTML pages (such as side-by-side
+    comparison viewers or regular web pages) are refused cleanly instead of creating junk decks.
+    """
+    from . import html_read
+    src = Path(path).expanduser().resolve()
+    if not src.is_file():
+        raise ImportFailed(f"no such file: {src}")
+    if src.suffix.lower() not in HTML_SUFFIXES:
+        raise ImportFailed(f"{src.name} is not an HTML file")
+    try:
+        read = html_read.read(src, stage=stage, key=key, log=log)
+    except html_read.ReadFailed as error:
+        raise ImportFailed(f"{src.name}: {error}") from None
+    except OSError as error:
+        raise ImportFailed(f"{src.name} could not be read: {error}") from None
+    n_slides = len(read.slides)
+    if n_slides < min_slides:
+        noun = "slide" if n_slides == 1 else "slides"
+        raise ImportFailed(
+            f"{src.name} does not look like a multi-slide HTML presentation "
+            f"(found {n_slides} {noun}); run `livedeck import {src.name} -o out.html` to import it anyway"
+        )
+    out_path = sibling_livedeck_html_path(src)
+    with tempfile.TemporaryDirectory(prefix="livedeck-auto-import-") as tmp:
+        stage_dir = Path(tmp) / "deck"
+        report = _build_html_deck(read, src, stage_dir)
+        deck = Deck.load(stage_dir)
+        remote_profile = _resolve_import_remote(deck, src)
+        htmldoc.save_html(deck, out_path, remote_profile=remote_profile)
+        trust.allow_file(out_path, deck)
+    return out_path, dict(report, path=out_path, source=src, slides=n_slides)
 
 
 def _undo_import(out_dir: Path, made_dir: bool, figures: Path, before: set | None) -> None:

@@ -70,3 +70,8 @@ svg.el-path path { pointer-events: all; }
 }
 .widget-shield { position: absolute; inset: 0; z-index: 5; background: transparent; cursor: move; }
 .el-html.is-interacting > .widget-shield { display: none; }
+/* free-form page number progress bars & indicator dots */
+.el-progress { display: flex; align-items: center; overflow: hidden; }
+.el-progress.is-bar > .progress-fill { height: 100%; transition: width 0.2s ease; }
+.el-progress.is-dots { gap: 4pt; overflow: visible; }
+.el-progress.is-dots > .progress-dot { display: inline-block; border-radius: 999px; flex: none; }

@@ -42,6 +42,9 @@ DEFAULTS: dict = {
     "budgets": {"words_warn": 30, "words_error": 50, "title_words_warn": 14, "max_body_lines": 6,
                 "figure_text_min": 14, "png_default_pt": 10, "figure_area_min": 0.5, "max_figures": 3, "max_agenda": 5},
     "page_numbers": True,
+    "page_number_format": "{i}",
+    "page_number_style": "text", # text | progress | dots | html (or page_numbers: false to hide)
+    "page_number_on_title": False,
     "takeaway_bar": "hug",       # hug: the dark bar fits the text; full: the bar spans the content width
 }
 
