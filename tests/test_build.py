@@ -557,23 +557,16 @@ def test_build_measures_lints_and_exports(made, capsys):
     assert build.fits(Deck.load(deck_dir).plain()) and run(deck_dir)["slides"]["status"] == "unchanged"
 
 
-def test_opening_the_editor_and_selecting_is_not_an_edit(made):
+def test_opening_the_editor_and_selecting_is_not_an_edit(made, chromium):
     """The editor's page in a browser: it renders, measures and posts the layout, a click records the selection, the
     page closes.  None of it writes deck.yaml, so the next build is not refused."""
-    sync_api = pytest.importorskip("playwright.sync_api")
     deck_dir, _ = made
     run(deck_dir)
     text = (deck_dir / "deck.yaml").read_bytes()
-    with sync_api.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except sync_api.Error as error:
-            try:
-                browser = p.chromium.launch(channel="chrome")
-            except sync_api.Error:
-                pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    try:
         with server.Background(deck_dir) as bg:
-            page = browser.new_page(viewport={"width": 1600, "height": 1000})
+            page = context.new_page()
             page.goto(bg.base + "/")
             page.wait_for_selector('#stage .el[data-el="who"]')
             page.click('#stage .el[data-el="who"]')
@@ -586,7 +579,8 @@ def test_opening_the_editor_and_selecting_is_not_an_edit(made):
                 time.sleep(0.1)
             assert (deck_dir / ".livedeck" / "layout.json").is_file()         # the page measured the slides and posted them
             page.close()
-        browser.close()
+    finally:
+        context.close()
     assert (deck_dir / "deck.yaml").read_bytes() == text
     assert build.fits(Deck.load(deck_dir).plain()) and run(deck_dir)["slides"]["status"] == "unchanged"
 

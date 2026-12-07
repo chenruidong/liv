@@ -479,26 +479,19 @@ def test_a_file_name_from_the_manifest_cannot_change_what_draw_py_does(handed, t
     assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".injected")]
 
 
-def test_the_editor_shows_the_wait_as_its_red_message(handed):
+def test_the_editor_shows_the_wait_as_its_red_message(handed, chromium):
     """The figure-settings control of the editor on a waiting figure, in a browser: the change is refused, the refusal
     is the editor's red message, the control goes back to what the folder says and nothing of the script ran."""
     import sys
     from livedeck import server
-    sync_api = pytest.importorskip("playwright.sync_api")
     deck_dir, hand = handed
     handoff.fill(deck_dir, hand, python=sys.executable)
     folder = deck_dir / "figures" / "image-2-1"
     kept = {name: (folder / name).read_bytes() for name in ("settings.json", "figure.png", "figure.yaml", "draw.py")}
-    with sync_api.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except sync_api.Error as error:
-            try:                                          # no Playwright download: drive the Google Chrome already installed
-                browser = p.chromium.launch(channel="chrome")
-            except sync_api.Error:
-                pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    try:
         with server.Background(deck_dir) as bg:
-            page = browser.new_page(viewport={"width": 1600, "height": 1000})
+            page = context.new_page()
             page.goto(bg.base + "/")
             page.wait_for_selector("#stage .slide")
             page.locator('.thumb[data-id="plots"]').click()
@@ -514,7 +507,8 @@ def test_the_editor_shows_the_wait_as_its_red_message(handed):
             page.wait_for_function("sel => { const e = document.querySelector(sel); return e && !e.checked; }", arg=fit)
             assert page.locator("#figpanel .fstatus.busy").count() == 0            # nothing is being drawn
             page.close()
-        browser.close()
+    finally:
+        context.close()
     assert not list(deck_dir.rglob("*.ran")) and not list(hand.rglob("*.ran"))    # not even the script's first line
     assert {name: (folder / name).read_bytes() for name in kept} == kept and not (deck_dir / ".livedeck" / "figs").exists()
     assert cache.waits(folder)

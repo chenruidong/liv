@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("playwright.sync_api")
-from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright  # noqa: E402
+from playwright.sync_api import Error as PlaywrightError, expect  # noqa: E402
 
 from livedeck import yamlio  # noqa: E402
 from livedeck.model import Deck  # noqa: E402
@@ -133,20 +133,6 @@ class Fixture:
 
     def resolved(self) -> dict:
         return Deck.load(self.dir).resolved()
-
-
-@pytest.fixture(scope="session")
-def chromium():
-    with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except PlaywrightError as error:
-            try:                                          # no Playwright download: drive the Google Chrome already installed
-                browser = p.chromium.launch(channel="chrome")
-            except PlaywrightError:
-                pytest.skip(f"Playwright's Chromium is not installed: {str(error).splitlines()[0]}")
-        yield browser
-        browser.close()
 
 
 @pytest.fixture

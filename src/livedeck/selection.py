@@ -31,9 +31,9 @@ MAX_CANDIDATES = 12
 def read(deck_dir: Path, timeout: float = 0.5) -> dict:
     """The record and where it came from: ``{state, source: "editor"|"file", editor: base url|None, open, pages}``.
     ``open`` is whether the editor page that made the record is open now (None when no editor could say)."""
-    from . import server
-    deck_dir = Path(deck_dir).resolve()
-    base = server.find_running(deck_dir)
+    from . import model, server
+    target = Path(deck_dir).resolve()
+    base = server.find_running(target)
     if base:
         import urllib.request
         try:
@@ -45,7 +45,8 @@ def read(deck_dir: Path, timeout: float = 0.5) -> dict:
         except Exception:                               # noqa: BLE001 - an older editor has no GET /api/state
             pass
     try:
-        state = json.loads((deck_dir / ".livedeck" / "state.json").read_text(encoding="utf-8"))
+        state_path = model.state_dir_for(target) / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
     return {"state": state if isinstance(state, dict) else {}, "source": "file", "editor": base, "open": None, "pages": None}

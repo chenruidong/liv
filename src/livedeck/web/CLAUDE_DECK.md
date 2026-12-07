@@ -40,10 +40,33 @@ Without a `deck.py` the rest of this guide applies as it is; `livedeck build . -
 (`slides.json` and a `deck.py` that prints it), when the user asks for a generated deck or the deck is being made by
 the making guide (its steps A6 and B3).
 
-`deck.yaml` is the whole presentation; `figures/` holds the images; `theme.yaml` (optional) overrides sizes and colours.
-Edit `deck.yaml` directly or through `livedeck op`; a running editor (`livedeck serve .`) picks up file changes within
-a second and shows a banner (with the line number) if the YAML does not parse. Never write into `.livedeck/`
-(editor state) or `build/` (exports).
+`deck.yaml` (in a folder deck) or `<script id="livedeck-doc">` (in a self-contained `<html data-livedeck="2">` deck) is the
+whole presentation; `figures/` holds the images (or `#livedeck-assets` in standalone `.html` decks); `theme.yaml` (optional)
+overrides sizes and colours. Edit via `livedeck op TARGET '{...}'` (where `TARGET` is `.` or `talk.html`); a running
+editor (`livedeck serve` / `livedeck open`) picks up folder edits within a second, and for `.html` decks CLI `op`,
+`callout`, `show`, `sel`, `lint`, `export`, `shot`, and sidecar `fig` automatically route through the running server so
+agent edits and unsaved browser edits (`• Edited` before `⌘S`) never collide. Never write into `.livedeck/` (editor
+state) or `build/` (exports).
+
+## Self-contained `.html` decks, widgets & sidecar folders
+
+- **Standalone `.html` (`<html data-livedeck="2">`):** Double-clicking opens the browser directly to present offline;
+  right-click **Open With → Livedeck** or `livedeck open FILE.html` opens the editor. In the editor, `.html` decks use
+  Keynote-style explicit `⌘S` Save / `⇧⌘S` Save As (with crash recovery in `~/.cache/livedeck/recovery/`), never writing
+  `.livedeck/` beside your `.html` file.
+- **Sidecar folder mode:** A folder deck can export standalone HTML with a `sidecar: {dir}` link
+  (`livedeck build . --html talk.html` or `livedeck export . --html -o talk.html`). Running `livedeck fig talk.html ...`
+  or `livedeck build talk.html` redraws cached figures in the sidecar folder, refreshes `#livedeck-assets`, and updates
+  a running editor via `/api/fig-refresh`.
+- **Interactive `type: html` widgets:** Live demos (sliders, canvases, phone-controlled widgets) live in `extras` with
+  `type: "html"`, `box`, `html`, scoped `css` (`@scope`), optional `js` (`export function mount(root, ctx)` returning
+  `{ onStep, onAction, destroy }`), optional `poster`, and optional `controls` for `SlideRemote`. Edit widget code with
+  `set_html` (carrying `expect`, e.g. `{"html": "...", "css": "...", "js": "..."}`) and appearance with `set_deco`.
+- **Trust gate:** Downloaded or externally edited `.html` files with widget `html`/`js` start untrusted until the user
+  clicks **Allow & Run Scripts** or runs `livedeck allow FILE.html`. As with handed-over figure code, tell the user what
+  the widget script does and let the user run `livedeck allow FILE.html`—never run `allow` on your own.
+- **Public HTML export:** `livedeck export TARGET --html --public [-o OUT.html] [--strip-notes] [--compact]` strips
+  remote relay URLs/tokens and verifies zero leaks before writing. (`--no-remote` omits `remote.js` completely.)
 
 ## Fast path: "page N" requests
 
@@ -138,9 +161,10 @@ slides:
     extras:                                 # free elements, always with a box
       - {id: note, type: text, text: ..., box: [600, 240, 220, 40], style: {size: 22, italic: true}, step: 2}
       - {id: arr, type: arrow, from: [300, 380], to: [420, 300]}
+      - {id: demo, type: html, box: [48, 110, 864, 320], html: "<div class=\"card\">...</div>", css: ".card{font-size:20pt;}", js: "export function mount(root, ctx){ return { onStep(s){}, onAction(a,p){}, destroy(){} }; }"}
       # a shape: `rect` (fill, stroke, width, dash, radius, shadow, rotate), `path` (d + view), and a `text` extra with a
       # fill/stroke is a shape with text (one element; `inset` [l, t, r, b]); `lines` gives a text's lines bullets,
-      # margin/indent, spacing; `z: -1` puts an extra under the figures
+      # margin/indent, spacing; `z: -1` puts an extra under the figures; `type: html` is a scoped interactive widget
     notes: |                                # speaker layer, never projected, unbounded
       Dense reading guide goes here.
   - id: section-b
@@ -168,31 +192,35 @@ Never fix by shrinking type: the editor cannot go below the deck's floor and nei
 ## Commands
 
 ```bash
-livedeck check .                    # schema and files, with line numbers
+livedeck open talk.html              # open a .html deck (or folder) in the editor, reusing a running server
+livedeck check .                    # schema and files, with line numbers (accepts . or FILE.html)
 livedeck lint . --json              # findings {slide, el, rule, level, value, message, fix}; exit 1 on errors
 livedeck lint . --measure           # also measure text overflow in headless Chrome
 livedeck show . 8 [--json]          # page 8 (or a slide id): elements, boxes, steps, lint, figure files and code
 livedeck sel . [--json]             # what is selected in the editor ("this figure"): page, element, code, redraw command
-livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo
+livedeck fig . 8 --set KEY=VALUE    # redraw page 8's figure with a setting; --dry, --edit, --undo (works on sidecar .html)
                                     # for 8 (show, shot, fig, callout, lint --slide): a page, a slide id,
                                     # slide/element (as in an op's `at`) or a figure's id; a slide with two
                                     # figures: --figure ITS_ID. A name that fits several is refused with the list
                                     # to pick from; none is guessed.
 livedeck outline .                  # titles, takeaways and lint per slide
 livedeck op . '{"op": "set_text", "at": "slug/title", "text": "...", "expect": "old text"}'
-livedeck op . - < ops.jsonl          # many ops, one JSON per line, applied atomically
-livedeck op . --dry-run '...'        # print the YAML diff instead of writing
+livedeck op talk.html '{"op": "set_html", "at": "s1/w1", "html": "...", "expect": {"html": "old"}}'
+livedeck op . - < ops.jsonl          # many ops, one JSON per line, applied atomically (routes via running server)
+livedeck op . --dry-run '...'        # print the diff instead of writing
 livedeck export . -o build/deck.pdf [--final]
+livedeck export . --html -o talk.html [--public] [--no-remote] [--strip-notes] [--compact] [--system-fonts]
 livedeck shot . 8 -o out.png [--step 2]   # page 8 (or a slide id) as a PNG
-livedeck save . -m "message"        # git commit of the deck files
+livedeck allow FILE.html            # trust widget scripts in a downloaded/modified .html deck (user only)
+livedeck save . -m "message"        # git commit of the deck files (folder mode)
 ```
 
-Ops (each with its fields: `livedeck guide --print ops`): set_text, set_box, set_points, reset_box, set_style, set_deco,
+Ops (each with its fields: `livedeck guide --print ops`): set_text, set_html, set_box, set_points, reset_box, set_style, set_deco,
 set_background, reorder_element, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
-add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text or box you saw) so a stale edit is
+add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text, box, or widget HTML/CSS/JS you saw) so a stale edit is
 refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types
 in the editor's text boxes); a bullet holding one is still one bullet.
 

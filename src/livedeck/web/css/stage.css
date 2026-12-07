@@ -58,3 +58,15 @@ svg.el-path path { pointer-events: all; }
 .el.bullet > .txt::before { content: ""; position: absolute; left: var(--dot-left, 2pt); top: var(--dot-top, 8pt); width: var(--dot, 11pt); height: var(--dot, 11pt); border-radius: 50%; background: currentColor; }
 /* the template's guidance on an empty weekly slide (editor only) */
 .el.hint { border: 1.5pt dashed rgba(0, 0, 0, 0.22); border-radius: 4pt; padding: 8pt 12pt; cursor: default; }
+/* interactive html widgets */
+.el-html { overflow: hidden; contain: layout style; }
+.el-html > .widget-root { width: 100%; height: 100%; position: relative; }
+.el-html > .widget-root > .widget-poster { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.el-html > .widget-root > .widget-untrusted,
+.el-html > .widget-root > .widget-thumb-placeholder {
+  width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+  padding: 10pt; text-align: center; font: 500 13pt/1.35 system-ui, sans-serif;
+  color: #64748b; background: rgba(148, 163, 184, 0.10); border: 1pt dashed rgba(100, 116, 139, 0.45);
+}
+.widget-shield { position: absolute; inset: 0; z-index: 5; background: transparent; cursor: move; }
+.el-html.is-interacting > .widget-shield { display: none; }

@@ -1,0 +1,242 @@
+"""Remote relay credential resolution, deterministic key derivation, and public-export leak verification."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+from .model import DeckError
+
+DEFAULT_DOTENV_PATH = Path("/Users/rc/code/slides-remote/.env")
+_PLACEHOLDER_WORKERS_HOST = "slides-remote.you.workers.dev"
+_PLACEHOLDER_TSNET_HOST = "machine.tailnet.ts.net"
+_WORKERS_RE = re.compile(r"(?:https?|wss?)://([a-z0-9.-]+\.workers\.dev)\b", re.IGNORECASE)
+_TSNET_RE = re.compile(r"(?:https?|wss?)://([a-z0-9.-]+\.ts\.net)\b", re.IGNORECASE)
+
+
+def config_file_path() -> Path:
+    """Resolve the user config path, respecting ``LIVEDECK_REMOTE_CONFIG`` and ``XDG_CONFIG_HOME``."""
+    if env_cfg := os.environ.get("LIVEDECK_REMOTE_CONFIG"):
+        return Path(env_cfg).expanduser()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+    return base / "livedeck" / "remote.json"
+
+
+def _read_json_config(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        "primary_relay": str(data.get("primary_relay") or data.get("primaryRelay") or "").strip(),
+        "backup_relay": str(data.get("backup_relay") or data.get("backupRelay") or "").strip(),
+        "presenter_key": str(data.get("presenter_key") or data.get("presenterKey") or "").strip(),
+    }
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    if os.environ.get("LIVEDECK_DISABLE_DOTENV_FALLBACK") == "1":
+        return {}
+    if not path.is_file():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip()
+        val = v.strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1]
+        if key:
+            out[key] = val
+    return out
+
+
+def _norm_url(url: str | None) -> str:
+    return (url or "").strip().rstrip("/")
+
+
+def load_config(
+    *,
+    primary: str | None = None,
+    backup: str | None = None,
+    key: str | None = None,
+    config_path: Path | None = None,
+    dotenv_path: Path | None = DEFAULT_DOTENV_PATH,
+) -> dict[str, str]:
+    """Resolve ``primary_relay``, ``backup_relay``, and ``presenter_key`` in strict precedence order:
+
+    1. Explicit overrides (``primary``, ``backup``, ``key``)
+    2. Environment variables (``PRIMARY_RELAY``, ``BACKUP_RELAY``, ``PRESENTER_KEY``)
+    3. ``~/.config/livedeck/remote.json`` (or ``LIVEDECK_REMOTE_CONFIG`` / ``XDG_CONFIG_HOME``)
+    4. Optional read-only ``/Users/rc/code/slides-remote/.env`` (unless ``LIVEDECK_DISABLE_DOTENV_FALLBACK=1``)
+    """
+    cfg_path = Path(config_path) if config_path is not None else config_file_path()
+    file_cfg = _read_json_config(cfg_path)
+    dotenv = _read_dotenv(Path(dotenv_path)) if dotenv_path is not None else {}
+
+    def pick(override: str | None, env_name: str, json_key: str, *, is_url: bool) -> str:
+        if override is not None:
+            return _norm_url(override) if is_url else override.strip()
+        env_val = os.environ.get(env_name)
+        if env_val is not None and env_val.strip():
+            return _norm_url(env_val) if is_url else env_val.strip()
+        json_val = file_cfg.get(json_key)
+        if json_val:
+            return _norm_url(json_val) if is_url else json_val.strip()
+        dot_val = dotenv.get(env_name)
+        if dot_val:
+            return _norm_url(dot_val) if is_url else dot_val.strip()
+        return ""
+
+    return {
+        "primary_relay": pick(primary, "PRIMARY_RELAY", "primary_relay", is_url=True),
+        "backup_relay": pick(backup, "BACKUP_RELAY", "backup_relay", is_url=True),
+        "presenter_key": pick(key, "PRESENTER_KEY", "presenter_key", is_url=False),
+    }
+
+
+def derive_key_credentials(presenter_key: str) -> dict | None:
+    """Derive deterministic ``room`` and ``token`` matching ``slides-remote/pwa.mjs``."""
+    key = (presenter_key or "").strip()
+    if len(key) < 8:
+        return None
+    return {
+        "room": "pk_" + hashlib.sha256(("slides-remote:room:v1:" + key).encode("utf-8")).hexdigest()[:24],
+        "token": hashlib.sha256(("slides-remote:token:v1:" + key).encode("utf-8")).hexdigest()[:32],
+        "persistent": True,
+    }
+
+
+def presenter_defaults(cfg: dict | None = None) -> dict:
+    """Build ``SLIDE_REMOTE_DEFAULTS`` for presenter HTML; never includes raw ``presenter_key``."""
+    src = cfg if cfg is not None else load_config()
+    if not isinstance(src, dict):
+        return {}
+
+    primary = _norm_url(src.get("primary_relay") or src.get("relayBase"))
+    backup = _norm_url(src.get("backup_relay") or src.get("backupRelay"))
+    key = str(src.get("presenter_key") or "").strip()
+
+    out: dict = {}
+    if primary:
+        out["relayBase"] = primary
+    if backup:
+        out["backupRelay"] = backup
+
+    if key:
+        creds = derive_key_credentials(key)
+        if creds:
+            out["room"] = creds["room"]
+            out["token"] = creds["token"]
+            out["persistent"] = True
+    else:
+        room = str(src.get("room") or "").strip()
+        token = str(src.get("token") or "").strip()
+        if room:
+            out["room"] = room
+        if token:
+            out["token"] = token
+        if src.get("persistent") and (room or token):
+            out["persistent"] = True
+    return out
+
+
+def public_defaults() -> dict:
+    """Build ``SLIDE_REMOTE_DEFAULTS`` for ``--public`` HTML exports."""
+    return {"publicMode": True}
+
+
+def load_defaults(*, primary: str | None = None, backup: str | None = None, key: str | None = None) -> dict:
+    """Load config and return presenter defaults ready for ``SLIDE_REMOTE_DEFAULTS``."""
+    return presenter_defaults(load_config(primary=primary, backup=backup, key=key))
+
+
+def defaults_for_deck(deck=None) -> dict:
+    """Return presenter defaults for ``deck`` unless ``doc.remote`` explicitly disables remote."""
+    if deck is not None:
+        doc = getattr(deck, "doc", None)
+        if isinstance(doc, dict):
+            remote_opt = doc.get("remote")
+            if remote_opt is False:
+                return {}
+            if isinstance(remote_opt, dict) and remote_opt.get("enabled") is False:
+                return {}
+    return load_defaults()
+
+
+def is_configured() -> bool:
+    """Return True when a relay URL or valid presenter key is configured."""
+    cfg = load_config()
+    return bool(cfg["primary_relay"] or cfg["backup_relay"] or derive_key_credentials(cfg["presenter_key"]))
+
+
+def _extract_defaults_from_html(html: str) -> dict | None:
+    from . import htmldoc
+
+    parsed = htmldoc.parse_remote_defaults(html)
+    if parsed is not None:
+        return parsed
+    m = re.search(r"window\.SLIDE_REMOTE_DEFAULTS\s*=\s*", html)
+    if not m:
+        return None
+    tail = html[m.end():].lstrip()
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(tail)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def assert_no_public_leaks(html: str, cfg: dict | None = None) -> None:
+    """Raise ``DeckError`` if ``html`` contains any relay URL, token, key, or private endpoint."""
+    defaults = _extract_defaults_from_html(html) or {}
+    for key in ("relayBase", "backupRelay", "claimRelay"):
+        if key in defaults:
+            raise DeckError(f"public export leak check failed: found {key!r} in SLIDE_REMOTE_DEFAULTS")
+    for key in ("room", "token"):
+        if defaults.get(key):
+            raise DeckError(f"public export leak check failed: found {key!r} in SLIDE_REMOTE_DEFAULTS")
+
+    for m in _WORKERS_RE.finditer(html):
+        if m.group(1).lower() != _PLACEHOLDER_WORKERS_HOST:
+            raise DeckError(f"public export leak check failed: found workers.dev relay URL ({m.group(0)})")
+
+    for m in _TSNET_RE.finditer(html):
+        if m.group(1).lower() != _PLACEHOLDER_TSNET_HOST:
+            raise DeckError(f"public export leak check failed: found tailnet (.ts.net) URL ({m.group(0)})")
+
+    check_cfg = cfg if cfg is not None else load_config()
+    if isinstance(check_cfg, dict):
+        key_val = str(check_cfg.get("presenter_key") or "").strip()
+        if len(key_val) >= 4 and key_val in html:
+            raise DeckError("public export leak check failed: found PRESENTER_KEY")
+        if key_val:
+            derived = derive_key_credentials(key_val)
+            if derived:
+                if derived["room"] in html:
+                    raise DeckError("public export leak check failed: found derived room")
+                if derived["token"] in html:
+                    raise DeckError("public export leak check failed: found derived token")
+
+        for field in ("room", "token"):
+            val = str(check_cfg.get(field) or "").strip()
+            if len(val) >= 4 and val in html:
+                raise DeckError(f"public export leak check failed: found {field}")
+
+        for field in ("primary_relay", "backup_relay", "relayBase", "backupRelay", "claimRelay"):
+            val = _norm_url(check_cfg.get(field))
+            if len(val) >= 4 and val in html:
+                raise DeckError(f"public export leak check failed: found {field}")

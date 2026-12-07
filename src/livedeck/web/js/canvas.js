@@ -65,6 +65,17 @@ export function hud(event, message) {
 }
 export const hideHud = () => document.querySelector(".drag-hud")?.remove();
 const display = ns => ns.map(n => Math.round(n)).join(", ");
+const pt = v => `${Math.round(v * 100) / 100}pt`;
+function patchHtmlNodeStyle(node, item) {
+  if (item.box) {
+    node.style.left = pt(item.box[0]);
+    node.style.top = pt(item.box[1]);
+    node.style.width = pt(item.box[2]);
+    node.style.height = pt(item.box[3]);
+  }
+  node.style.transform = item.rotate ? `rotate(${item.rotate}deg)` : "";
+  node.style.opacity = item.opacity != null ? String(Number(item.opacity)) : "";
+}
 
 export function objectHandles({overlay, slide, theme, step, scale, elements, op, redraw, snap, cropping = false}) {
   const many = elements.length > 1, el = elements[0], box = union(elements.map(bounds));
@@ -89,7 +100,9 @@ export function objectHandles({overlay, slide, theme, step, scale, elements, op,
         ops = result.ops;
         result.elements.forEach(item => {
           const node = document.querySelector('#stage .el[data-el="' + CSS.escape(item.id) + '"]');
-          if (node) node.outerHTML = elementHTML(item, slide, theme, step, {editor:true});
+          if (!node) return;
+          if (item.kind === "html") patchHtmlNodeStyle(node, item);
+          else node.outerHTML = elementHTML(item, slide, theme, step, {editor:true});
         });
         if (result.frame) {
           const r = result.frame, frame = overlay.querySelector(".sel-group");
@@ -101,7 +114,7 @@ export function objectHandles({overlay, slide, theme, step, scale, elements, op,
       function end(e) {
         window.removeEventListener("pointermove", preview);
         window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
-        hideHud(); redraw();
+        hideHud(); redraw(true);
         if (ops.length && e.type !== "pointercancel") op(ops);
       }
       window.addEventListener("pointermove", preview); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);

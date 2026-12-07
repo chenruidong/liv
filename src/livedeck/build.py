@@ -49,7 +49,7 @@ from pathlib import Path
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from . import cache, figs, yamlio
+from . import cache, figs, htmldoc, model, trust, yamlio
 from .model import Deck, DeckChanged, DeckError
 
 SOURCE = "deck.py"
@@ -593,15 +593,192 @@ def _same_picture(current: Path, drawn: Path) -> bool:
 
 
 # -------------------------------------------------------------------------------------------------- the build ---
+def _has_sidecar_code(deck_dir: Path) -> bool:
+    if (deck_dir / SOURCE).is_file():
+        return True
+    figs_dir = deck_dir / "figures"
+    return figs_dir.is_dir() and any(figs_dir.glob("*/draw.py"))
+
+
+def _remote_profile_for_build(deck: Deck, public: bool, no_remote: bool) -> dict | None:
+    if public or no_remote:
+        return None
+    from . import remote_cfg
+    doc = getattr(deck, "doc", None)
+    remote_opt = doc.get("remote") if isinstance(doc, dict) else None
+    if remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False):
+        return {}
+    return remote_cfg.defaults_for_deck(deck) or getattr(deck, "remote_defaults", None)
+
+
+def _emit_html(deck: Deck, target: Path, *, sidecar_dir: Path | None, compact: bool, public: bool,
+               no_remote: bool, strip_notes: bool, system_fonts: bool) -> dict:
+    target = Path(target).resolve()
+    figs.guard(deck.dir, figs.protected_roots(deck), target.parent / target.name, follow=True)
+    if sidecar_dir is not None:
+        rel = os.path.relpath(sidecar_dir, target.parent)
+        deck.doc["sidecar"] = CommentedMap([("dir", rel)])
+        deck.sidecar = sidecar_dir
+    eff_remote = _remote_profile_for_build(deck, public, no_remote)
+    html_text = htmldoc.save_html(
+        deck,
+        target,
+        remote_profile=eff_remote,
+        public=public,
+        no_remote=no_remote,
+        strip_notes=strip_notes,
+        compact=compact,
+        system_fonts=system_fonts,
+    )
+    if not public:
+        saved_doc, _ = htmldoc.parse_html(html_text, name=target.name)
+        trust.allow_file(target, saved_doc)
+    return {
+        "status": "wrote",
+        "file": str(target),
+        "bytes": len(html_text.encode("utf-8")),
+        "leaks_checked": bool(public),
+    }
+
+
+def _build_html(html_path: Path, *, pull: bool = False, discard_edits: bool = False, keep_edits: bool = False,
+                python: str | None = None, measure: bool = True, export: bool = True, out: Path | None = None,
+                html_out: Path | None = None, compact: bool = False, public: bool = False,
+                no_remote: bool = False, strip_notes: bool = False, system_fonts: bool = False, say=None) -> dict:
+    say = say or (lambda step, text: None)
+    html_path = Path(html_path).resolve()
+    if not html_path.is_file():
+        raise BuildError(f"no such html deck: {html_path}")
+    deck = Deck.load(html_path)
+    report: dict = {
+        "dir": str(deck.sidecar or html_path.parent),
+        "file": str(html_path),
+        "source": False,
+        "ok": False,
+        "failed": [],
+        "kept": None,
+        "keep": None,
+        "pulled": [],
+        "slides": None,
+        "figures": [],
+        "check": None,
+        "lint": None,
+        "export": None,
+        "html": None,
+    }
+    if deck.sidecar is not None:
+        if not deck.sidecar.is_dir():
+            raise BuildError(f"sidecar folder not found: {deck.sidecar}")
+        sidecar_report = build(
+            deck.sidecar,
+            pull=pull,
+            discard_edits=discard_edits,
+            keep_edits=keep_edits,
+            python=python,
+            measure=False,
+            export=False,
+            say=say,
+        )
+        for k in ("source", "kept", "keep", "pulled", "slides", "figures"):
+            report[k] = sidecar_report[k]
+        report["failed"].extend(sidecar_report["failed"])
+        if report["failed"]:
+            say("not done", f"sidecar build failed; {html_path.name} was not updated")
+            return report
+        figs.refresh_html_assets(deck, base_dir=deck.sidecar)
+
+    deck.findings = deck.check()
+    errors = [f for f in deck.findings if f.level == "error"]
+    report["check"] = {"errors": [f.as_dict() for f in errors]}
+    say("check", f"{len(errors)} error(s)" + "".join(f"\n          {f.slide or '-'}: {f.message}" for f in errors))
+    if errors:
+        report["failed"].append("check found errors")
+
+    target_html = Path(html_out).resolve() if html_out is not None else html_path
+    if not report["failed"]:
+        try:
+            eff_remote = _remote_profile_for_build(deck, public, no_remote)
+            html_text = htmldoc.save_html(
+                deck,
+                target_html,
+                remote_profile=eff_remote,
+                public=public,
+                no_remote=no_remote,
+                strip_notes=strip_notes,
+                compact=compact,
+                system_fonts=system_fonts,
+            )
+            if not public:
+                saved_doc, _ = htmldoc.parse_html(html_text, name=target_html.name)
+                trust.allow_file(target_html, saved_doc)
+            report["html"] = {
+                "status": "wrote",
+                "file": str(target_html),
+                "bytes": len(html_text.encode("utf-8")),
+                "leaks_checked": bool(public),
+            }
+            say("html", f"wrote {target_html.name} ({len(html_text.encode('utf-8')) / 1e6:.2f} MB)")
+        except (DeckError, figs.FigError, OSError) as error:
+            report["html"] = {"status": "failed", "note": str(error)}
+            report["failed"].append("the html build failed")
+            say("html", f"failed: {error}")
+
+    bg = None
+    try:
+        want_pdf = bool(export and out is not None and not report["failed"])
+        serve_target = target_html if (not report["failed"] and target_html.is_file()) else html_path
+        lint_deck = Deck.load(serve_target) if serve_target == target_html and not report["failed"] else deck
+        if measure or want_pdf:
+            from . import server
+            bg = server.Background(serve_target, port=0)
+        base = bg.base if bg is not None else None
+        report["lint"] = _lint(serve_target, base if measure else None, deck=lint_deck)
+        _say_lint(say, report["lint"])
+        if want_pdf and not report["failed"]:
+            try:
+                report["export"] = _export(lint_deck, base, out)
+                say("export", f"{report['export']['status']} {_rel(lint_deck.dir, report['export']['pdf'])} ({report['export'].get('pages') or '?'} pages)")
+            except Exception as error:                  # noqa: BLE001
+                report["export"] = {"status": "failed", "note": str(error)}
+                report["failed"].append("the export failed")
+                say("export", f"failed: {error}")
+    finally:
+        if bg is not None:
+            bg.close()
+    report["ok"] = not report["failed"]
+    return report
+
+
 def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, keep_edits: bool = False,
-          python: str | None = None, measure: bool = True, export: bool = True, out: Path | None = None, say=None) -> dict:
+          python: str | None = None, measure: bool = True, export: bool = True, out: Path | None = None,
+          html_out: Path | None = None, compact: bool = False, public: bool = False,
+          no_remote: bool = False, strip_notes: bool = False, system_fonts: bool = False, say=None) -> dict:
     """Build the deck in ``deck_dir`` (the module docstring has the steps); ``say(step, text)`` is called with each
     line of progress.  Returns the report: {dir, source, ok, failed: [what], kept: folder | None, keep: the result of
     writeback.keep | None, pulled: [rows of cache.pull], slides: {status, ...} | None, figures: [rows of
     redraw_figures], check: {errors: [...]} | None, lint: {errors, warnings, info, measured, findings} | None, export:
-    {pdf, pages?, status} | None}.  ``ok`` is false when something in ``failed`` kept the deck from being built; lint
-    findings never do."""
-    deck_dir = Path(deck_dir).resolve()
+    {pdf, pages?, status} | None, html?: {status, file, bytes, leaks_checked}}.  ``ok`` is false when something in
+    ``failed`` kept the deck from being built; lint findings never do."""
+    raw_target = Path(deck_dir)
+    if raw_target.suffix.lower() in (".html", ".htm"):
+        return _build_html(
+            raw_target,
+            pull=pull,
+            discard_edits=discard_edits,
+            keep_edits=keep_edits,
+            python=python,
+            measure=measure,
+            export=export,
+            out=out,
+            html_out=html_out,
+            compact=compact,
+            public=public,
+            no_remote=no_remote,
+            strip_notes=strip_notes,
+            system_fonts=system_fonts,
+            say=say,
+        )
+    deck_dir = raw_target.resolve()
     say = say or (lambda step, text: None)
     source, path = deck_dir / SOURCE, deck_dir / "deck.yaml"
     if not deck_dir.is_dir():
@@ -612,7 +789,7 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, ke
         raise BuildError("--keep-edits and --discard-edits answer the same question in opposite ways: give one of them")
     keep = keep_dir(deck_dir)
     report: dict = {"dir": str(deck_dir), "source": source.is_file(), "ok": False, "failed": [], "kept": None, "keep": None,
-                    "pulled": [], "slides": None, "figures": [], "check": None, "lint": None, "export": None}
+                    "pulled": [], "slides": None, "figures": [], "check": None, "lint": None, "export": None, "html": None}
 
     def finish(not_done: str | None = None) -> dict:
         if not_done:
@@ -722,18 +899,40 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, ke
                 report["export"] = {"status": "failed", "note": str(error)}
                 report["failed"].append("the export failed")
                 say("export", f"failed: {error}")
+        if html_out is not None:
+            if report["failed"]:
+                say("html", "not written: " + "; ".join(report["failed"]))
+            else:
+                try:
+                    sidecar_dir = deck_dir if _has_sidecar_code(deck_dir) else None
+                    report["html"] = _emit_html(
+                        deck,
+                        Path(html_out),
+                        sidecar_dir=sidecar_dir,
+                        compact=compact,
+                        public=public,
+                        no_remote=no_remote,
+                        strip_notes=strip_notes,
+                        system_fonts=system_fonts,
+                    )
+                    say("html", f"wrote {_rel(deck_dir, report['html']['file'])} ({report['html']['bytes'] / 1e6:.2f} MB)")
+                except Exception as error:              # noqa: BLE001
+                    report["html"] = {"status": "failed", "note": str(error)}
+                    report["failed"].append("the html export failed")
+                    say("html", f"failed: {error}")
     finally:
         if bg is not None:
             bg.close()
     return finish()
 
 
-def _lint(deck_dir: Path, base: str | None) -> dict:
+def _lint(target: Path, base: str | None, *, deck: Deck | None = None) -> dict:
     """The lint of the deck as built: measured in headless Chrome through ``base`` when given (``measured``), else with
-    the last measurement kept in ``.livedeck/layout.json`` when there is one (``stored``).  Never a failure."""
+    the last measurement kept in ``state_dir/layout.json`` when there is one (``stored``).  Never a failure."""
     from . import lint
-    deck = Deck.load(deck_dir)
-    layout = deck_dir / ".livedeck" / "layout.json"
+    deck = deck if deck is not None else Deck.load(target)
+    state_dir = model.state_dir_for(target)
+    layout = state_dir / "layout.json"
     measured, note = None, None
     if base is not None:
         try:
@@ -741,7 +940,7 @@ def _lint(deck_dir: Path, base: str | None) -> dict:
             measured = export.snapshot_layout(base)
             text = json.dumps(measured)
             if not layout.is_file() or layout.read_text(encoding="utf-8") != text:
-                layout.parent.mkdir(exist_ok=True)
+                layout.parent.mkdir(parents=True, exist_ok=True)
                 layout.write_text(text, encoding="utf-8")
         except Exception as error:                      # noqa: BLE001 - no Chrome, or the snapshot failed
             note = f"not measured: {str(error).splitlines()[0][:160] if str(error) else error.__class__.__name__}"
@@ -752,7 +951,8 @@ def _lint(deck_dir: Path, base: str | None) -> dict:
         except (OSError, ValueError):
             measured = None
     if not now and note is None:
-        note = "text not measured now: the last measurement (.livedeck/layout.json) is used" if measured is not None else "not measured"
+        label = ".livedeck/layout.json" if target.is_dir() else "layout.json"
+        note = f"text not measured now: the last measurement ({label}) is used" if measured is not None else "not measured"
     findings = lint.lint(deck.resolved(), measured)
     return dict(lint.summary(findings), measured=now, stored=measured is not None and not now, note=note, findings=findings)
 

@@ -26,6 +26,7 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("image/svg+xml", ".svg")
 

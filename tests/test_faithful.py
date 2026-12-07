@@ -330,28 +330,15 @@ def test_text_with_lines_resolves_and_keeps_its_text(tmp_path: Path):
 
 
 # ------------------------------------------------------------------------------------------------- in a browser ---
-playwright = pytest.importorskip("playwright.sync_api")
 
 
-def _browser():
-    from playwright.sync_api import sync_playwright
-    p = sync_playwright().start()
-    for channel in (None, "chrome"):                     # no Playwright download: the Google Chrome already installed
-        try:
-            return p, p.chromium.launch(channel=channel) if channel else p.chromium.launch()
-        except Exception:                                                                   # noqa: BLE001
-            pass
-    p.stop()
-    pytest.skip("Playwright's Chromium is not installed")
-
-
-def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_clickable_element(imported):
+def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_clickable_element(imported, chromium):
     from livedeck.server import Background
     out, doc, theme, report = imported
     bg = Background(out)
-    p, browser = _browser()
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
     try:
-        page = browser.new_page(viewport={"width": 1600, "height": 1000})
+        page = context.new_page()
         problems = []
         page.on("pageerror", lambda err: problems.append(str(err)))
         page.goto(bg.base + "/print")
@@ -370,7 +357,7 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         assert page.evaluate("[...document.fonts].some(f => f.family.includes('Quasar'))") is True       # the embedded face is declared
         assert problems == []
         # the editor: the pill is one element, selected by a click anywhere on it, and a drag moves shape and text together
-        editor = browser.new_page(viewport={"width": 1600, "height": 1000})
+        editor = context.new_page()
         editor.goto(bg.base + "/")
         editor.wait_for_selector("#stage .slide")
         editor.wait_for_timeout(800)
@@ -430,21 +417,20 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         assert third["text"] == "Changed point\nSecond line\nA third line" and third["lines"] == body["lines"] + [body["lines"][1]]
         assert editor.locator(f'#stage [data-el="{body["id"]}"] .para[data-bu]').count() == 3
     finally:
-        browser.close()
-        p.stop()
+        context.close()
         bg.close()
 
 
-def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path):
+def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path, chromium):
     """A deck whose theme says `floor: 12` steps 16 pt text down to 14 and 12, not up to 18; at the floor it stops."""
     from livedeck.server import Background
     (tmp_path / "deck.yaml").write_text(
         "livedeck: 1\ntheme: {floor: 12}\nslides:\n  - id: a\n    template: free\n    extras:\n"
         "      - {id: t, type: text, text: small caption, box: [100, 100, 300, 40], style: {size: 16}}\n", encoding="utf-8")
     bg = Background(tmp_path)
-    p, browser = _browser()
+    context = chromium.new_context(viewport={"width": 1600, "height": 1000})
     try:
-        page = browser.new_page(viewport={"width": 1600, "height": 1000})
+        page = context.new_page()
         page.goto(bg.base + "/")
         page.wait_for_selector("#stage .slide")
         page.wait_for_timeout(800)
@@ -458,6 +444,5 @@ def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path):
             sizes.append(yamlio.plain(yamlio.load(tmp_path / "deck.yaml"))["slides"][0]["extras"][0]["style"]["size"])
         assert sizes == [14, 12, 12]
     finally:
-        browser.close()
-        p.stop()
+        context.close()
         bg.close()

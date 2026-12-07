@@ -26,8 +26,55 @@ import threading
 import time
 from pathlib import Path
 
+from . import model
 from .httpbase import DEFAULT_PORT
 from .model import Deck, DeckError
+
+
+def _is_html_target(arg: str | Path | None) -> bool:
+    return bool(arg) and Path(arg).suffix.lower() in (".html", ".htm")
+
+
+def _has_sidecar(deck: Deck) -> bool:
+    return deck.sidecar is not None and deck.sidecar.is_dir()
+
+
+def _is_deck_target(arg: str | None) -> bool:
+    if not arg:
+        return False
+    p = Path(arg)
+    if p.is_dir():
+        return True
+    if _is_html_target(p):
+        return True
+    return p.is_file() and p.name == "deck.yaml"
+
+
+def _api_get(base: str, path: str, timeout: float = 5.0) -> dict:
+    import urllib.request
+    with urllib.request.urlopen(base + path, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _api_post(base: str, path: str, body, timeout: float = 10.0) -> tuple[int, dict]:
+    import urllib.error
+    import urllib.request
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        headers={"Content-Type": "application/json", "X-Livedeck": "1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = {"ok": False, "error": raw or f"HTTP {err.code}"}
+        return err.code, parsed
 
 
 def _deck(path: str) -> Deck:
@@ -40,10 +87,11 @@ def _deck(path: str) -> Deck:
 def _base_for(deck_dir: Path):
     """(base url, background server or None): reuse a running editor for this deck, else start one."""
     from . import server
-    running = server.find_running(deck_dir)
+    target = Path(deck_dir).resolve()
+    running = server.find_running(target)
     if running:
         return running, None
-    bg = server.Background(deck_dir)
+    bg = server.Background(target, port=0)
     return bg.base, bg
 
 
@@ -52,16 +100,108 @@ def cmd_serve(a):
     server.run(Path(a.dir), port=a.port, open_browser=not a.no_open, present=a.present)
 
 
+def cmd_open(a):
+    from . import server
+    import webbrowser
+    raw_target = a.dir
+    if raw_target == "." and not (Path(".") / "deck.yaml").exists():
+        if sys.platform == "darwin" and os.environ.get("LIVEDECK_NO_NATIVE_DIALOG") != "1":
+            script = 'POSIX path of (choose file with prompt "Open livedeck presentation")'
+            try:
+                res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+                if res.returncode == 0 and res.stdout.strip():
+                    raw_target = res.stdout.strip()
+                else:
+                    raise SystemExit("livedeck open: cancelled")
+            except (OSError, subprocess.SubprocessError):
+                raise SystemExit("livedeck open: give a .html file or deck folder") from None
+        else:
+            raise SystemExit("livedeck open: give a .html file or deck folder")
+    target = Path(raw_target).resolve()
+    running = server.find_running(target)
+    if running:
+        url = running + ("/present" if a.present else "/")
+        print(f"livedeck: already running at {url}", flush=True)
+        if not a.no_open:
+            webbrowser.open(url)
+        return
+    server.run(target, port=a.port, open_browser=not a.no_open, present=a.present)
+
+
 def cmd_export(a):
     from . import export
     from . import figs
-    deck_dir = Path(a.dir).resolve()
-    out = Path(a.out) if a.out else deck_dir / "build" / (deck_dir.name + ("-handout" if a.handout else "") + ".pdf")
+    from . import server
+    target = Path(a.dir).resolve()
+    html_flags = a.public or a.no_remote or a.strip_notes or a.compact or a.system_fonts
+    is_html_export = bool(a.html or (a.out and _is_html_target(a.out)))
+    if html_flags and not is_html_export:
+        raise SystemExit("livedeck export: --public, --no-remote, --strip-notes, --compact, and --system-fonts require --html or -o FILE.html")
+    deck = _deck(a.dir)
+    if is_html_export:
+        if a.out:
+            out = Path(a.out)
+        elif deck.storage == "html" and not _has_sidecar(deck):
+            out = target.with_name(f"{target.stem}{'-public' if a.public else '-export'}.html")
+        else:
+            out = deck.dir / "build" / f"{deck.dir.name}{'-public' if a.public else ''}.html"
+        try:
+            figs.guard(deck.dir, figs.protected_roots(deck), out.resolve().parent / out.name, follow=True)
+        except figs.FigError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        running = server.find_running(target)
+        if running:
+            status, resp = _api_post(
+                running,
+                "/api/export-html",
+                {
+                    "out": str(out.resolve()),
+                    "public": bool(a.public),
+                    "no_remote": bool(a.no_remote),
+                    "strip_notes": bool(a.strip_notes),
+                    "compact": bool(a.compact),
+                    "system_fonts": bool(a.system_fonts),
+                },
+                timeout=60.0,
+            )
+            if status >= 400 or not resp.get("ok"):
+                raise SystemExit(f"livedeck: refused: {resp.get('error') or f'HTTP {status}'}")
+            if a.json:
+                print(json.dumps(resp))
+            else:
+                tag = " [public: leaks checked]" if resp.get("leaks_checked") else ""
+                print(f"wrote {resp['file']} ({resp['bytes'] / 1e6:.2f} MB){tag}")
+            return
+        try:
+            result = export.export_html(
+                deck,
+                out,
+                public=bool(a.public),
+                no_remote=bool(a.no_remote),
+                strip_notes=bool(a.strip_notes),
+                compact=bool(a.compact),
+                system_fonts=bool(a.system_fonts),
+            )
+        except DeckError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        if a.json:
+            print(json.dumps(result))
+        else:
+            tag = " [public: leaks checked]" if result.get("leaks_checked") else ""
+            print(f"wrote {result['file']} ({result['bytes'] / 1e6:.2f} MB){tag}")
+        return
+
+    if a.out:
+        out = Path(a.out)
+    elif deck.storage == "html" and not _has_sidecar(deck):
+        out = target.with_name(f"{target.stem}-handout.pdf") if a.handout else target.with_suffix(".pdf")
+    else:
+        out = deck.dir / "build" / (deck.dir.name + ("-handout" if a.handout else "") + ".pdf")
     try:
-        figs.guard(deck_dir, figs.protected_roots(_deck(a.dir)), out.resolve().parent / out.name, follow=True)
+        figs.guard(deck.dir, figs.protected_roots(deck), out.resolve().parent / out.name, follow=True)
     except figs.FigError as error:
         raise SystemExit(f"livedeck: {error}") from None
-    base, bg = _base_for(deck_dir)
+    base, bg = _base_for(target)
     try:
         result = export.export_pdf(base, out, steps="final" if a.final else "all", appendix=not a.no_appendix, handout=a.handout)
         print(json.dumps(result) if a.json else f"wrote {result['pdf']} ({result.get('pages', '?')} pages, {result['bytes'] / 1e6:.1f} MB, {result['seconds']} s)")
@@ -73,14 +213,23 @@ def cmd_export(a):
 def cmd_shot(a):
     from . import export
     from . import figs
-    deck_dir = Path(a.dir).resolve()
+    from . import server
+    target = Path(a.dir).resolve()
+    running = server.find_running(target)
     deck = _deck(a.dir)
-    slide = _slide(deck, a.slide)["id"]
+    if running:
+        payload = _api_get(running, "/api/deck")
+        try:
+            slide = figs.resolve(payload["deck"], a.slide, deck_dir=Path(payload.get("dir") or deck.dir)).slide["id"]
+        except figs.FigError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+    else:
+        slide = _slide(deck, a.slide)["id"]
     try:
-        figs.guard(deck_dir, figs.protected_roots(deck), Path(a.out).resolve().parent / Path(a.out).name, follow=True)
+        figs.guard(deck.dir, figs.protected_roots(deck), Path(a.out).resolve().parent / Path(a.out).name, follow=True)
     except figs.FigError as error:
         raise SystemExit(f"livedeck: {error}") from None
-    base, bg = _base_for(deck_dir)
+    base, bg = _base_for(target)
     try:
         out = export.shot(base, Path(a.out), slide, step=a.step, scale=a.scale)
         print(str(out))
@@ -116,24 +265,85 @@ def _fig_ref(slide: dict, figure_id: str) -> str:
     return f"{slide['number'] or slide['id']}" + (f" --figure {figure_id}" if len(figs.figures_of(slide)) > 1 else "")
 
 
+def _el_summary(el: dict) -> str:
+    if el.get("kind") == "html":
+        parts = []
+        if el.get("html"):
+            parts.append(f"html:{len(el['html'])}")
+        if el.get("css"):
+            parts.append(f"css:{len(el['css'])}")
+        if el.get("js"):
+            parts.append(f"js:{len(el['js'])}")
+        if el.get("poster"):
+            parts.append(f"poster:{el['poster']}")
+        if el.get("controls"):
+            parts.append("controls")
+        return " ".join(parts) or "(empty widget)"
+    return str(el.get("text", el.get("src", "")))
+
+
 def cmd_show(a):
-    from . import figs
+    from . import figs, lint, server
+    target = Path(a.dir).resolve()
+    running = server.find_running(target)
+    if running:
+        payload = _api_get(running, "/api/deck")
+        resolved = payload["deck"]
+        deck_dir = Path(payload.get("dir") or target.parent)
+        try:
+            slide = figs.resolve(resolved, a.slide, deck_dir=deck_dir).slide
+        except figs.FigError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        deck = None
+        if payload.get("storage") == "yaml" or (payload.get("sidecar") and Path(payload["sidecar"]).is_dir()):
+            try:
+                deck = Deck.load(Path(payload["sidecar"]) if payload.get("sidecar") else target)
+            except DeckError:
+                deck = None
+        line = figs.slide_line(deck, slide) if deck is not None else None
+        figures = _figure_details(deck, slide, use_provider=not a.no_provider) if deck is not None else [
+            {
+                "id": el["id"], "src": el.get("src"),
+                "file": {"src": el.get("src"), "exists": False, "asset_id": el.get("asset_id"), "size": el.get("natural")},
+                "recipe": el.get("recipe"), "source": el.get("source"), "cache": el.get("cache"),
+            }
+            for el in figs.figures_of(slide)
+        ]
+        if a.json:
+            lint_list = [f for f in (payload.get("lint") or []) if f.get("slide") == slide["id"]]
+            slide = dict(slide, line=line, figures=figures, lint=lint_list)
+            print(json.dumps(slide, ensure_ascii=False, indent=1))
+            return
+        src_label = f"deck.yaml line {line}" if line else Path(payload.get("file") or target).name
+        print(f"{slide['id']}  ({slide['template']}, page {slide['number'] or '-'}, {slide['steps']} step(s), {src_label})")
+        for el in slide["elements"]:
+            box = " ".join(f"{v:7.1f}" for v in el["box"]) if el.get("box") else " " * 31
+            extra = _el_summary(el)
+            step = f" step {el['step']}" if el.get("step", 1) != 1 else ""
+            print(f"  {el['id']:<18} {el['kind']:<6} {box}{'*' if el.get('pinned') else ' '}{step}  {extra[:70]}")
+        if deck is not None:
+            for fig in figures:
+                _print_figure(deck, slide, fig, a.dir)
+        if slide.get("notes"):
+            print("  notes: " + slide["notes"].strip().replace("\n", "\n         ")[:400])
+        return
+
     deck = _deck(a.dir)
     slide = _slide(deck, a.slide)
     line = figs.slide_line(deck, slide)
     figures = _figure_details(deck, slide, use_provider=not a.no_provider)
     if a.json:
-        from . import lint
         slide = dict(slide, line=line, figures=figures,
                      lint=[f for f in lint.lint(deck.resolved(), _measured(deck)) if f["slide"] == slide["id"]])
         print(json.dumps(slide, ensure_ascii=False, indent=1))
         return
-    print(f"{slide['id']}  ({slide['template']}, page {slide['number'] or '-'}, {slide['steps']} step(s), deck.yaml line {line})")
+    src_label = f"deck.yaml line {line}" if line else deck.path.name
+    print(f"{slide['id']}  ({slide['template']}, page {slide['number'] or '-'}, {slide['steps']} step(s), {src_label})")
     for el in slide["elements"]:
         box = " ".join(f"{v:7.1f}" for v in el["box"]) if el.get("box") else " " * 31
-        extra = el.get("text", el.get("src", ""))
+        extra = _el_summary(el)
         step = f" step {el['step']}" if el.get("step", 1) != 1 else ""
-        print(f"  {el['id']:<18} {el['kind']:<6} {box}{'*' if el.get('pinned') else ' '}{step}  {str(extra)[:70]}")
+        print(f"  {el['id']:<18} {el['kind']:<6} {box}{'*' if el.get('pinned') else ' '}{step}  {extra[:70]}")
     for fig in figures:
         _print_figure(deck, slide, fig, a.dir)
     if slide.get("notes"):
@@ -242,11 +452,15 @@ def _wrap(items: list[str], width: int) -> list[str]:
     return lines + ([line] if line else [])
 
 
-def _measured(deck: Deck) -> dict | None:
+def _measured_for(target: Path) -> dict | None:
     try:
-        return json.loads((deck.dir / ".livedeck" / "layout.json").read_text(encoding="utf-8"))
+        return json.loads((model.state_dir_for(target) / "layout.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _measured(deck: Deck) -> dict | None:
+    return _measured_for(deck.path if deck.storage == "html" else deck.dir)
 
 
 # ------------------------------------------------------------------------------------- the editor's selection ---
@@ -313,11 +527,20 @@ def _sel_hook(a) -> str | None:
     if getattr(a, "antigravity", False) and not _agy_should_inject():
         return None
     from . import selection
-    deck = Deck.load(Path(a.dir))
-    rec = selection.read(deck.dir)
+    target = Path(a.dir)
+    deck = Deck.load(target)
+    rec = selection.read(deck.path if deck.storage == "html" else deck.dir)
     if not rec.get("editor"):                           # no editor running: nobody is looking at a selection
         return None
-    return selection.line(selection.resolve(deck.resolved(), rec), f"{_program(deck, a.dir)} sel {shlex.quote(a.dir)}")
+    resolved = None
+    if deck.storage == "html":
+        try:
+            resolved = _api_get(rec["editor"], "/api/deck").get("deck")
+        except Exception:                               # noqa: BLE001
+            resolved = None
+    if not isinstance(resolved, dict):
+        resolved = deck.resolved()
+    return selection.line(selection.resolve(resolved, rec), f"{_program(deck, a.dir)} sel {shlex.quote(a.dir)}")
 
 
 def _program(deck: Deck, dir_arg: str) -> str:
@@ -325,7 +548,7 @@ def _program(deck: Deck, dir_arg: str) -> str:
     (quoted: decks live under paths with spaces): the deck's ``ld`` wrapper when it has one (weekly decks), else
     ``livedeck`` when that is installed, else this python and source."""
     import shutil
-    if (deck.dir / "ld").is_file():
+    if deck.storage == "yaml" and (deck.dir / "ld").is_file():
         return shlex.quote(os.path.join(dir_arg, "ld"))
     if shutil.which("livedeck"):
         return "livedeck"
@@ -336,19 +559,37 @@ def _selection(deck: Deck, dir_arg: str, use_provider: bool = True) -> dict:
     """selection.resolve for this deck, plus the slide's line in deck.yaml and, for a selected figure, ``figure``: its
     details as in ``show`` with ``redraw`` (the command, or None with ``redraw_missing`` saying what is missing)."""
     from . import figs, selection
-    resolved = deck.resolved()
-    info = selection.resolve(resolved, selection.read(deck.dir))
+    target = deck.path if deck.storage == "html" else deck.dir
+    rec = selection.read(target)
+    resolved = None
+    if deck.storage == "html" and rec.get("editor"):
+        try:
+            resolved = _api_get(rec["editor"], "/api/deck").get("deck")
+        except Exception:                               # noqa: BLE001
+            resolved = None
+    if not isinstance(resolved, dict):
+        resolved = deck.resolved()
+    info = selection.resolve(resolved, rec)
     if info["slide"]:
         slide = next(s for s in resolved["slides"] if s["id"] == info["slide"]["id"])
-        info["slide"]["line"] = figs.slide_line(deck, slide)
+        info["slide"]["line"] = figs.slide_line(deck, slide) if deck.storage == "yaml" else None
         el = info["element"]
         if el and el.get("role") == "figure":
             one = dict(slide, elements=[e for e in slide["elements"] if e["id"] == el["id"]])
-            fig = _figure_details(deck, one, use_provider=use_provider)[0]
-            missing = _redraw_missing(deck, fig) if use_provider else None
-            command = (f"{_program(deck, dir_arg)} fig {shlex.quote(dir_arg)} {shlex.quote(str(slide['number'] or slide['id']))} "
-                       f"--figure {shlex.quote(el['id'])} --set KEY=VALUE")
-            info["figure"] = dict(fig, redraw=None if missing or not use_provider else command, redraw_missing=missing)
+            if deck.storage == "html" and not _has_sidecar(deck):
+                fig = {
+                    "id": el["id"], "src": el.get("src"),
+                    "file": {"src": el.get("src"), "exists": False, "asset_id": el.get("asset_id"), "size": el.get("natural")},
+                    "recipe": el.get("recipe"), "source": el.get("source"), "cache": el.get("cache"),
+                    "redraw": None, "redraw_missing": "standalone .html deck has no linked figure cache",
+                }
+            else:
+                fig = _figure_details(deck, one, use_provider=use_provider)[0]
+                missing = _redraw_missing(deck, fig) if use_provider else None
+                command = (f"{_program(deck, dir_arg)} fig {shlex.quote(dir_arg)} {shlex.quote(str(slide['number'] or slide['id']))} "
+                           f"--figure {shlex.quote(el['id'])} --set KEY=VALUE")
+                fig = dict(fig, redraw=None if missing or not use_provider else command, redraw_missing=missing)
+            info["figure"] = fig
     info["exit"] = selection.EXIT[info["status"]]
     return info
 
@@ -470,10 +711,17 @@ def _short(fig: dict, path) -> str:
 
 
 def cmd_outline(a):
-    deck = _deck(a.dir)
-    resolved = deck.resolved()
-    from . import lint
-    findings = lint.lint(resolved, _measured(deck))
+    from . import lint, server
+    target = Path(a.dir).resolve()
+    running = server.find_running(target)
+    if running:
+        payload = _api_get(running, "/api/deck")
+        resolved = payload["deck"]
+        findings = payload.get("lint") or lint.lint(resolved, _measured_for(target))
+    else:
+        deck = _deck(a.dir)
+        resolved = deck.resolved()
+        findings = lint.lint(resolved, _measured(deck))
     rows = []
     for s in resolved["slides"]:
         els = {e["id"]: e for e in s["elements"]}
@@ -496,24 +744,49 @@ def cmd_outline(a):
 
 
 def cmd_lint(a):
-    deck = _deck(a.dir)
-    resolved = deck.resolved()
-    from . import lint
-    measured = _measured(deck)
-    if a.measure:
-        from . import export
-        base, bg = _base_for(deck.dir)
-        try:
-            measured = export.snapshot_layout(base)
-            (deck.dir / ".livedeck").mkdir(exist_ok=True)
-            (deck.dir / ".livedeck" / "layout.json").write_text(json.dumps(measured))
-        finally:
-            if bg:
-                bg.close()
-    findings = lint.lint(resolved, measured)
-    if a.slide:
-        sid = _slide(deck, a.slide)["id"]
-        findings = [f for f in findings if f["slide"] == sid]
+    from . import figs, lint, server
+    target = Path(a.dir).resolve()
+    running = server.find_running(target)
+    if running:
+        payload = _api_get(running, "/api/deck")
+        resolved = payload["deck"]
+        measured = _measured_for(target)
+        if a.measure:
+            from . import export
+            measured = export.snapshot_layout(running)
+            state_dir = model.state_dir_for(target)
+            state_dir.mkdir(parents=True, exist_ok=True)
+            (state_dir / "layout.json").write_text(json.dumps(measured), encoding="utf-8")
+            try:
+                _api_post(running, "/api/layout", measured)
+            except Exception:                           # noqa: BLE001
+                pass
+        findings = lint.lint(resolved, measured)
+        if a.slide:
+            try:
+                sid = figs.resolve(resolved, a.slide, deck_dir=Path(payload.get("dir") or target.parent)).slide["id"]
+            except figs.FigError as error:
+                raise SystemExit(f"livedeck: {error}") from None
+            findings = [f for f in findings if f["slide"] == sid]
+    else:
+        deck = _deck(a.dir)
+        resolved = deck.resolved()
+        measured = _measured(deck)
+        if a.measure:
+            from . import export
+            base, bg = _base_for(target)
+            try:
+                measured = export.snapshot_layout(base)
+                state_dir = model.state_dir_for(deck.path if deck.storage == "html" else deck.dir)
+                state_dir.mkdir(parents=True, exist_ok=True)
+                (state_dir / "layout.json").write_text(json.dumps(measured), encoding="utf-8")
+            finally:
+                if bg:
+                    bg.close()
+        findings = lint.lint(resolved, measured)
+        if a.slide:
+            sid = _slide(deck, a.slide)["id"]
+            findings = [f for f in findings if f["slide"] == sid]
     if a.json:
         print(json.dumps({"findings": findings, "summary": lint.summary(findings), "measured": measured is not None}, ensure_ascii=False, indent=1))
     else:
@@ -545,6 +818,16 @@ def cmd_check(a):
 
 def cmd_fmt(a):
     deck = _deck(a.dir)
+    if deck.storage == "html":
+        if a.check:
+            print(f"{deck.path.name} is formatted")
+            return
+        try:
+            deck.save()
+        except DeckError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        print(f"{deck.path.name} reformatted")
+        return
     before, after = deck.text, deck.dumps()
     if a.check:
         if before != after:
@@ -563,13 +846,16 @@ def cmd_fmt(a):
 
 
 def cmd_op(a):
-    from . import ops
+    from . import ops, server
     # `livedeck op '{...}'` without a folder: argparse gives the JSON to `dir`; move it over
-    if a.json_or_dash is None or (not Path(a.dir).is_dir() and (a.dir.lstrip().startswith(("{", "[")) or a.dir == "-")):
-        a.json_or_dash, a.dir = (a.dir, a.json_or_dash or ".") if a.json_or_dash is None or not Path(a.json_or_dash).is_dir() else (a.dir, a.json_or_dash)
+    if a.json_or_dash is None:
+        if not _is_deck_target(a.dir):
+            a.json_or_dash, a.dir = a.dir, "."
+    elif not _is_deck_target(a.dir) and (a.dir.lstrip().startswith(("{", "[")) or a.dir == "-" or _is_deck_target(a.json_or_dash)):
+        a.json_or_dash, a.dir = a.dir, a.json_or_dash
     if a.json_or_dash is None:
         raise SystemExit("livedeck op: give one op as JSON, a JSON list, or - for JSON lines on stdin")
-    deck = _deck(a.dir)
+
     if a.json_or_dash == "-":
         raw = [line for line in sys.stdin.read().splitlines() if line.strip()]
         items = [json.loads(line) for line in raw]
@@ -578,12 +864,25 @@ def cmd_op(a):
     else:
         parsed = json.loads(a.json_or_dash)
         items = parsed if isinstance(parsed, list) else [parsed]
-    before = deck.text
+
+    target = Path(a.dir).resolve()
+    if not a.dry_run:
+        running = server.find_running(target)
+        if running:
+            status, resp = _api_post(running, "/api/op", items)
+            if status >= 400 or not resp.get("ok"):
+                raise SystemExit(f"livedeck: refused: {resp.get('error') or f'HTTP {status}'}")
+            print(resp.get("summary") or "")
+            return
+
+    deck = _deck(a.dir)
+    before = deck.dumps() if deck.storage == "html" else deck.text
     try:
         summaries = ops.apply_all(deck, items)
         if a.dry_run:
             after = deck.dumps()
-            sys.stdout.writelines(difflib.unified_diff(before.splitlines(True), after.splitlines(True), "deck.yaml", "deck.yaml (after)"))
+            label = deck.path.name
+            sys.stdout.writelines(difflib.unified_diff(before.splitlines(True), after.splitlines(True), label, f"{label} (after)"))
             print("\n".join(summaries))
             return
         deck, summaries = ops.commit(deck, items, summaries)      # another writer meanwhile: applied again to theirs
@@ -596,8 +895,8 @@ def cmd_op(a):
 
 
 def _journal(deck: Deck, items: list[dict], summaries: list[str]) -> None:
-    state_dir = deck.dir / ".livedeck"
-    state_dir.mkdir(exist_ok=True)
+    state_dir = model.state_dir_for(deck.path if deck.storage == "html" else deck.dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
     import datetime as dt
     with (state_dir / "journal.jsonl").open("a", encoding="utf-8") as fh:
         for item, summary in zip(items, summaries):
@@ -606,12 +905,44 @@ def _journal(deck: Deck, items: list[dict], summaries: list[str]) -> None:
 
 def cmd_fig(a):
     """Redraw one figure through the deck's figure provider (figs.redraw), or copy its code to edit, or undo a redraw."""
-    from . import figs, ops
+    from . import figs, ops, server
+    target = Path(a.dir).resolve()
+    is_html = _is_html_target(a.dir)
     deck = _deck(a.dir)
-    slide, el = _figure(deck, a.target, a.figure)
+    running = server.find_running(target) if is_html else None
+    if is_html and not _has_sidecar(deck):
+        raise SystemExit("livedeck: standalone .html decks without a sidecar folder have no figure cache or figure_provider")
+    if running:
+        payload = _api_get(running, "/api/deck")
+        try:
+            ref = figs.resolve(payload["deck"], a.target, a.figure, want="figure", deck_dir=deck.sidecar)
+        except figs.FigError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        slide, el = ref.slide, ref.el
+    else:
+        slide, el = _figure(deck, a.target, a.figure)
+    work_target = deck.sidecar if (is_html and running) else (target if is_html else deck.dir)
     try:
         if a.undo:
-            return _fig_undo(deck, slide, el, a)
+            if running:
+                out = figs.undo_redraw(deck.sidecar, slide["id"], el["id"], force=a.force)
+                src = (out.get("restored") or {}).get("src") or el.get("src")
+                status, resp = _api_post(
+                    running,
+                    "/api/fig-refresh",
+                    {
+                        "src": src,
+                        "slide": out["slide"],
+                        "figure": out["figure"],
+                        "recipe": out.get("recipe"),
+                        "kept_in": "recipe" if out.get("recipe") is not None else None,
+                    },
+                )
+                if status >= 400 or not resp.get("ok"):
+                    raise SystemExit(f"livedeck: refused: {resp.get('error') or f'HTTP {status}'}")
+                _print_fig_undo(deck, el, out, a)
+                return
+            return _fig_undo(deck, slide, el, a, target=work_target)
         prov = figs.provider_for(deck, el)
         if prov is None:
             raise figs.FigError("this figure is not in the figure cache (livedeck add) and the deck has no `figure_provider` "
@@ -627,8 +958,22 @@ def cmd_fig(a):
             origin = f" (copied from {_rel(deck, result['copied_from'])})" if result.get("copied_from") else " (already in the overlay)"
             print(f"edit {where}{origin}\nthen: livedeck fig {'' if a.dir == '.' else a.dir + ' '}{_fig_ref(slide, el['id'])} --set KEY=VALUE")
             return
-        report = figs.redraw(deck.dir, slide["id"], el["id"], settings_given=figs.parse_settings(a.set), unset=a.unset,
+        report = figs.redraw(work_target, slide["id"], el["id"], settings_given=figs.parse_settings(a.set), unset=a.unset,
                              reset=a.reset, dry=a.dry, control=not a.no_control)
+        if running and not a.dry:
+            status, resp = _api_post(
+                running,
+                "/api/fig-refresh",
+                {
+                    "src": report["src"],
+                    "slide": report["slide"],
+                    "figure": report["figure"],
+                    "recipe": report.get("recipe"),
+                    "kept_in": report.get("kept_in"),
+                },
+            )
+            if status >= 400 or not resp.get("ok"):
+                raise SystemExit(f"livedeck: refused: {resp.get('error') or f'HTTP {status}'}")
         _fig_report(deck, report, a, _fig_ref(slide, el["id"]))
     except ops.OpError as error:
         raise SystemExit(f"livedeck: refused: {error}") from None
@@ -653,9 +998,21 @@ def drawn_rect(el: dict) -> list[float]:
 def cmd_callout(a):
     """A highlight over part of a figure, and a short annotation beside it (the template: call out the part of a
     figure you want to draw attention to), as extras of the slide."""
-    from . import ops
-    deck = _deck(a.dir)
-    slide, el = _figure(deck, a.target, a.figure)
+    from . import figs, ops, server
+    target = Path(a.dir).resolve()
+    running = server.find_running(target)
+    if running:
+        payload = _api_get(running, "/api/deck")
+        try:
+            ref = figs.resolve(payload["deck"], a.target, a.figure, want="figure",
+                               deck_dir=Path(payload.get("dir") or target.parent))
+        except figs.FigError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        slide, el = ref.slide, ref.el
+        deck = None
+    else:
+        deck = _deck(a.dir)
+        slide, el = _figure(deck, a.target, a.figure)
     if bool(a.frac) == bool(a.px):
         raise SystemExit("livedeck callout: give the region as --frac X0 Y0 X1 Y1 (fractions of the image) or --px X0 Y0 X1 Y1")
     nat = el.get("natural") or [1, 1]
@@ -677,13 +1034,19 @@ def cmd_callout(a):
         y = min(max(box[1] + box[3] / 2 - h / 2, 8), 532 - h)
         items.append({"op": "add_element", "slide": slide["id"], "element": {"id": f"{base}-note", "type": "text", "text": a.text,
                       "box": [round(x, 1), round(y, 1), w, h], "style": "annotation", **({"step": step} if step > 1 else {})}})
-    try:
-        deck, summaries = ops.commit(deck, items)
-    except ops.OpError as error:
-        raise SystemExit(f"livedeck: refused: {error}") from None
-    except DeckError as error:
-        raise SystemExit(f"livedeck: {error}") from None
-    _journal(deck, items, summaries)
+    if running:
+        status, resp = _api_post(running, "/api/op", items)
+        if status >= 400 or not resp.get("ok"):
+            raise SystemExit(f"livedeck: refused: {resp.get('error') or f'HTTP {status}'}")
+        summaries = [resp.get("summary") or ""]
+    else:
+        try:
+            deck, summaries = ops.commit(deck, items)
+        except ops.OpError as error:
+            raise SystemExit(f"livedeck: refused: {error}") from None
+        except DeckError as error:
+            raise SystemExit(f"livedeck: {error}") from None
+        _journal(deck, items, summaries)
     print("\n".join(summaries) + f"\n  highlight {box} pt" + (f"; note at {items[-1]['element']['box']}" if a.text else "")
           + "  (move or resize them in the editor, or set_box)")
 
@@ -738,9 +1101,7 @@ def _fig_report(deck: Deck, r: dict, a, ref: str) -> None:
         print(f"  recipe: {json.dumps(r['recipe'], ensure_ascii=False) if r['recipe'] else 'none'}")
 
 
-def _fig_undo(deck: Deck, slide: dict, el: dict, a) -> None:
-    from . import figs
-    out = figs.undo_redraw(deck.dir, slide["id"], el["id"], force=a.force)
+def _print_fig_undo(deck: Deck, el: dict, out: dict, a) -> None:
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return
@@ -751,7 +1112,47 @@ def _fig_undo(deck: Deck, slide: dict, el: dict, a) -> None:
     print(f"{el['src']}: restored {kind}; recipe: {json.dumps(restore, ensure_ascii=False) if restore else 'none'}{tail}")
 
 
+def _fig_undo(deck: Deck, slide: dict, el: dict, a, *, target: Path | None = None) -> None:
+    from . import figs
+    out = figs.undo_redraw(target or deck.dir, slide["id"], el["id"], force=a.force)
+    _print_fig_undo(deck, el, out, a)
+
+
 def cmd_new(a):
+    if _is_html_target(a.dir):
+        if a.weekly:
+            raise SystemExit("livedeck new --weekly creates a folder deck, not a single .html file")
+        import base64
+        import hashlib
+        from . import bundle, server
+        from .model import IMAGE_SUFFIXES
+        out_html = Path(a.dir).resolve()
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        title = a.title or out_html.stem
+        slides = []
+        assets: dict[str, str] = {}
+        asset_index: dict[str, str] = {}
+        if a.from_dir:
+            src_dir = Path(a.from_dir)
+            files = sorted(p for p in src_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
+            for p in files:
+                raw = p.read_bytes()
+                mime = bundle._guess_mime(p, raw)
+                key = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+                assets[key] = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+                rel = f"figures/{p.name}"
+                asset_index[rel] = key
+                sid = p.stem.replace("_", "-").lower()
+                slides.append({"id": sid, "template": "figure", "title": "Claim…", "figure": rel, "takeaway": "So what…",
+                               "notes": f"Figure: {p.name}"})
+        if not slides:
+            slides = [{"id": "title", "template": "title", "title": title, "subtitle": "", "byline": ""},
+                      {"id": "first", "template": "figure", "title": "Claim…", "takeaway": "So what…"}]
+        else:
+            slides.insert(0, {"id": "title", "template": "title", "title": title, "byline": ""})
+        server.create_starter_html(out_html, title=title, slides=slides, assets=assets, asset_index=asset_index)
+        print(f"created {out_html} with {len(slides)} slides; open it in a browser to present, or run: livedeck open {out_html}")
+        return
     if a.weekly:
         return _new_weekly(a)
     from .model import IMAGE_SUFFIXES
@@ -807,8 +1208,15 @@ def cmd_add(a):
     from . import cache
     items = list(a.items)
     deck_dir = "."
-    if items and Path(items[0]).is_dir() and (Path(items[0]) / "deck.yaml").is_file():
-        deck_dir = items.pop(0)
+    if items and ((Path(items[0]).is_dir() and (Path(items[0]) / "deck.yaml").is_file()) or _is_html_target(items[0])):
+        first = items.pop(0)
+        if _is_html_target(first):
+            deck_obj = _deck(first)
+            if not _has_sidecar(deck_obj):
+                raise SystemExit("livedeck add: standalone .html decks without a sidecar folder have no figure cache")
+            deck_dir = str(deck_obj.sidecar)
+        else:
+            deck_dir = first
     if not items:
         raise SystemExit("livedeck add [DIR] PATH...: give the figure files")
     if a.id and len(items) > 1:
@@ -870,9 +1278,12 @@ def _print_added(r: dict, deck_dir: str) -> None:
 
 
 def _deck_and_key(first: str | None, second: str | None) -> tuple[str, str | None]:
-    """(deck folder, figure key) from `[DIR] KEY`: the first word is the folder when it holds a deck.yaml."""
-    if first is not None and second is None and not (Path(first).is_dir() and (Path(first) / "deck.yaml").is_file()):
+    """(deck folder, figure key) from `[DIR] KEY`: the first word is the deck when it holds deck.yaml or is .html."""
+    if first is not None and second is None and not ((Path(first).is_dir() and (Path(first) / "deck.yaml").is_file()) or _is_html_target(first)):
         return ".", first
+    if first is not None and _is_html_target(first):
+        d = _deck(first)
+        return str(d.dir), second
     return first or ".", second
 
 
@@ -941,7 +1352,7 @@ def cmd_py(a):
 
 
 def cmd_import(a):
-    """A .pptx (PowerPoint, Google Slides, Keynote, Claude Slides) or a v0 slides.py into a new deck folder."""
+    """A .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), an HTML deck, or a v0 slides.py into a folder or ``.html``."""
     from . import importer
     out = Path(a.out).resolve()
     source = Path(a.file).expanduser()
@@ -951,8 +1362,9 @@ def cmd_import(a):
                                       stage=getattr(a, "stage", None), key=getattr(a, "key", None) or "ArrowRight")
     except DeckError as error:
         raise SystemExit(f"livedeck import: {error}") from None
-    from . import guide
-    guide.install(out, weekly=False, replace=False)
+    if not _is_html_target(out):
+        from . import guide
+        guide.install(out, weekly=False, replace=False)
     deck = Deck.load(out)
     path = report["path"]
     if report["kind"] == "html":
@@ -1056,12 +1468,12 @@ def path_rel(path: Path) -> str:
 
 def cmd_build(a):
     """Make again what the deck folder derives from its sources (build.py): deck.yaml from deck.py when the deck has
-    one, each figure from its folder, then check, lint and the PDF.  Exit 1 when the deck was not built (deck.py failed,
-    an edited deck.yaml was refused, a figure did not draw, check found errors, the export failed); never for lint.
-    ``--init`` builds nothing: it writes the source of a deck that has none (build.init)."""
+    one, each figure from its folder, then check, lint, the PDF, and optionally standalone ``--html OUT.html``.
+    Exit 1 when the deck was not built; never for lint. ``--init`` builds nothing: it writes the source of a folder deck."""
     from . import build
     if a.init:
-        if a.pull or a.discard_edits or a.keep_edits or a.python or a.out or a.no_export or a.no_measure:
+        if (a.pull or a.discard_edits or a.keep_edits or a.python or a.out or a.no_export or a.no_measure
+                or a.html or a.compact or a.public or a.no_remote or a.strip_notes or a.system_fonts):
             raise SystemExit("livedeck build --init only writes the deck's source; run `livedeck build` with its options afterwards")
         try:
             made = build.init(Path(a.dir))
@@ -1085,8 +1497,23 @@ def cmd_build(a):
             print(line, flush=True)
 
     try:
-        report = build.build(Path(a.dir), pull=a.pull, discard_edits=a.discard_edits, keep_edits=a.keep_edits, python=a.python,
-                             measure=not a.no_measure, export=not a.no_export, out=Path(a.out) if a.out else None, say=say)
+        report = build.build(
+            Path(a.dir),
+            pull=a.pull,
+            discard_edits=a.discard_edits,
+            keep_edits=a.keep_edits,
+            python=a.python,
+            measure=not a.no_measure,
+            export=not a.no_export,
+            out=Path(a.out) if a.out else None,
+            html_out=Path(a.html) if a.html else None,
+            compact=a.compact,
+            public=a.public,
+            no_remote=a.no_remote,
+            strip_notes=a.strip_notes,
+            system_fonts=a.system_fonts,
+            say=say,
+        )
     except (build.BuildError, DeckError) as error:
         raise SystemExit(f"livedeck build: {error}") from None
     if a.json:
@@ -1096,6 +1523,18 @@ def cmd_build(a):
     else:
         print("NOT BUILT: " + "; ".join(report["failed"]))
     sys.exit(0 if report["ok"] else 1)
+
+
+def cmd_install_app(a):
+    """Build and install ``Livedeck.app`` on macOS so Open With → Livedeck opens ``.html`` decks in the editor."""
+    from . import macos
+    bundle_path = macos.build_app(
+        Path(a.out) if a.out else None,
+        python_exe=a.python,
+        app_name=a.name,
+        compile_script=not a.no_compile,
+    )
+    print(f"installed {bundle_path}")
 
 
 def cmd_fill(a):
@@ -1133,8 +1572,30 @@ def cmd_fill(a):
 
 
 def cmd_allow(a):
-    """Give the word for figures whose handed-over code waits (cache.allow): recorded in each card, after which `fig`,
-    `build` and the editor run that code like any other figure's.  With no figure named it lists the ones that wait."""
+    """Approve widget scripts in a ``.html`` deck (trust.allow_file) or handed-over figure code in a deck folder
+    (cache.allow_figure)."""
+    if _is_html_target(a.dir):
+        if a.figures or a.all:
+            raise SystemExit("livedeck allow: a .html deck takes no figure names or --all")
+        from . import server, trust
+        html_path = Path(a.dir).resolve()
+        deck = _deck(a.dir)
+        already = trust.is_trusted(html_path, deck)
+        digest = trust.allow_file(html_path, deck)
+        running = server.find_running(html_path)
+        if running:
+            try:
+                _api_post(running, "/api/trust", {})
+            except Exception:                           # noqa: BLE001
+                pass
+        if digest is None:
+            print(f"{html_path.name}: no active widget scripts or markup to trust")
+        elif already:
+            print(f"{html_path.name}: already trusted (sha256:{digest}) in {trust.trust_file()}")
+        else:
+            print(f"{html_path.name}: trusted (sha256:{digest}) in {trust.trust_file()}")
+        return
+
     from . import cache
     deck_dir = Path(a.dir)
     try:
@@ -1146,7 +1607,7 @@ def cmd_allow(a):
             for name in waiting:
                 print(cache.wait_text(deck_dir.resolve() / "figures" / name))
             raise SystemExit(f"livedeck allow: name the figures (or --all): {' '.join(waiting)}")
-        rows = cache.allow(deck_dir, a.figures, everything=a.all)
+        rows = cache.allow_figure(deck_dir, a.figures, everything=a.all)
     except cache.CacheError as error:
         raise SystemExit(f"livedeck: {error}") from None
     for r in rows:
@@ -1224,9 +1685,19 @@ def main(argv=None) -> None:
     s.add_argument("--port", type=int, default=DEFAULT_PORT,
                    help="default %(default)s; when it is busy, the next free one, with a note on what holds it")
     s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
-    s = add("export", cmd_export, "print the deck to PDF with headless Chrome")
+    s = add("open", cmd_open, "open a .html file or deck folder in the editor (reusing a running server if any)")
+    s.add_argument("--port", type=int, default=DEFAULT_PORT,
+                   help="default %(default)s; when it is busy, the next free one")
+    s.add_argument("--no-open", action="store_true"); s.add_argument("--present", action="store_true")
+    s = add("export", cmd_export, "print the deck to PDF or export standalone HTML")
     s.add_argument("-o", "--out"); s.add_argument("--final", action="store_true", help="only the last step of each slide")
     s.add_argument("--no-appendix", action="store_true"); s.add_argument("--handout", action="store_true"); s.add_argument("--json", action="store_true")
+    s.add_argument("--html", action="store_true", help="export a standalone self-contained HTML deck")
+    s.add_argument("--public", action="store_true", help="with --html: strip remote credentials and verify zero leaks")
+    s.add_argument("--no-remote", action="store_true", help="with --html: omit slides-remote runtime")
+    s.add_argument("--strip-notes", action="store_true", help="with --html: strip speaker notes, sources, and recipes")
+    s.add_argument("--compact", action="store_true", help="with --html: encode raster images as compact WebP when smaller")
+    s.add_argument("--system-fonts", action="store_true", help="with --html: omit embedded WOFF2 fonts")
     s = add("shot", cmd_shot, "screenshot one slide")
     s.add_argument("slide"); s.add_argument("-o", "--out", required=True); s.add_argument("--step", type=int, default=1); s.add_argument("--scale", type=float, default=2.0)
     s = add("show", cmd_show, "one slide (id, page number or figure): elements, figure files and the code that draws them")
@@ -1301,17 +1772,28 @@ def main(argv=None) -> None:
                    help="replace a deck.yaml edited since the last build (it is kept under .livedeck/build/<time>/)")
     s.add_argument("--python", help="the python that runs deck.py (default: its `# python: PATH` line, else livedeck's)")
     s.add_argument("-o", "--out", help="the PDF (default: build/<folder name>.pdf)")
+    s.add_argument("--html", metavar="OUT.html", help="also bundle a standalone self-contained HTML deck at OUT.html")
+    s.add_argument("--compact", action="store_true", help="with --html or .html target: encode raster images as compact WebP when smaller")
+    s.add_argument("--public", action="store_true", help="with --html or .html target: strip remote credentials and verify zero leaks")
+    s.add_argument("--no-remote", action="store_true", help="with --html or .html target: omit slides-remote runtime")
+    s.add_argument("--strip-notes", action="store_true", help="with --html or .html target: strip speaker notes, sources, and recipes")
+    s.add_argument("--system-fonts", action="store_true", help="with --html or .html target: omit embedded WOFF2 fonts")
     s.add_argument("--no-export", action="store_true", help="do not write the PDF")
     s.add_argument("--no-measure", action="store_true", help="lint without measuring text in headless Chrome")
     s.add_argument("--json", action="store_true", help="print the report as JSON")
+    s = add("install-app", cmd_install_app, "build and install Livedeck.app (Open With -> Livedeck for .html)", dir_positional=False)
+    s.add_argument("--out", help="destination folder or .app path (default: ~/Applications)")
+    s.add_argument("--python", help="python executable for Livedeck.app (default: current python)")
+    s.add_argument("--name", default="Livedeck", help="application name (default: %(default)s)")
+    s.add_argument("--no-compile", action="store_true", help="write uncompiled .app bundle skeleton instead of osacompile")
     s = add("fill", cmd_fill, "fill figure folders from a handoff folder's manifest.csv: scripts, tables, settings, the card; runs nothing",
             dir_positional=False)
     s.add_argument("dir", help="the deck folder")
     s.add_argument("handoff", help="the handoff folder: manifest.csv and the scripts and tables it names")
     s.add_argument("--python", help="the python that has the scripts' packages: written into the cards it fills (it does not give the word)")
-    s = add("allow", cmd_allow, "give the word for figures whose handed-over code waits: from then on fig, build and the editor run it",
+    s = add("allow", cmd_allow, "trust widget scripts in a .html deck, or approve handed-over figure code in a deck folder",
             dir_positional=False)
-    s.add_argument("dir", help="the deck folder")
+    s.add_argument("dir", help="the deck folder or .html file")
     s.add_argument("figures", nargs="*", metavar="FIGURE", help="the figures (cache id, page, slide/element); none: list the ones that wait")
     s.add_argument("--all", action="store_true", help="every figure of the deck that waits")
     s = add("guide", cmd_guide, "write this livedeck's agent guides into the deck: CLAUDE.md, .claude/orchestrator.md, .claude/agents/, "

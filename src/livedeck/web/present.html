@@ -23,11 +23,17 @@ body.presenter #wrap { right:32%; }
 button,input { font:inherit; }
 button { cursor:pointer; border:0; border-radius:6px; background:#303a47; color:white; padding:6px 9px; white-space:nowrap; }
 button:hover,button:focus-visible,button[aria-pressed=true] { background:#49647a; }
+#btn-remote { display:inline-flex; align-items:center; gap:5px; }
+#btn-remote[hidden] { display:none; }
+#remote-dot { width:7px; height:7px; border-radius:50%; background:#7b8794; display:inline-block; }
+#remote-dot[data-status="relay"], #remote-dot.is-relay, #remote-dot.relay { background:#3b82f6; }
+#remote-dot[data-status="paired"], #remote-dot.is-paired, #remote-dot.paired { background:#22c55e; }
 #hud { font-variant-numeric:tabular-nums; }
 #black,#white { position:fixed; inset:0; z-index:5; display:none; background:black; }
 #white { background:white; }
 #black.on,#white.on { display:block; }
 #laser,.laser-trail { position:fixed; width:10px; height:10px; border-radius:50%; background:#ff453a; box-shadow:0 0 8px 2px #ff342d; transform:translate(-50%,-50%); pointer-events:none; z-index:3; }
+#frame > #laser, #frame > .laser-trail { position:absolute; z-index:999; }
 .laser-trail { animation:trail .32s ease-out forwards; }
 @keyframes trail { to { opacity:0; scale:.4; } }
 #off { display:none; position:fixed; top:6px; left:8px; color:#f49393; } #off.on { display:block; }
@@ -54,6 +60,7 @@ dialog::backdrop { background:#080a0ec2; }
 <div id="controls"><nav aria-label="Presentation controls">
   <button id="btn-prev" aria-label="Previous">◀</button><button id="hud" title="Slide overview (O)"></button><button id="btn-next" aria-label="Next">▶</button>
   <button id="btn-laser" title="Laser pointer (P)">Laser</button><button id="btn-presenter" title="Presenter display (N)">Presenter</button>
+  <button id="btn-remote" title="Phone remote (R)"><span id="remote-dot"></span>Remote</button>
   <button id="btn-black">Black</button><button id="btn-white">White</button><button id="btn-full">Fullscreen</button>
 </nav></div>
 <div id="laser" hidden></div><div id="black"></div><div id="white"></div>
@@ -61,5 +68,6 @@ dialog::backdrop { background:#080a0ec2; }
 <dialog id="slide-overview" aria-label="Slide overview"><div id="overview-cards"></div></dialog>
 <div id="off">Server unavailable · showing the last deck received</div>
 <script id="livedeck-data" type="application/json">/*LIVEDECK_DATA*/null</script>
+<script src="/web/remote/remote.js"></script>
 <script type="module" src="/web/js/present.js"></script>
 </body></html>

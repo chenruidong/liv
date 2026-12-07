@@ -6,15 +6,20 @@ boxes, steps and styles.  Nothing here measures text; that is the browser's job 
 """
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
+import io
 import json
 import os
 import re
 import threading
+import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
 try:
     import fcntl
@@ -28,7 +33,7 @@ from . import layout, theme as theme_mod, yamlio
 #: subtitle from it.
 WEEKLY_TEMPLATES = ("last-week", "this-week", "overview", "point", "summary")
 TEMPLATES = ("title", "figure", "agenda", "text", "appendix", "free") + WEEKLY_TEMPLATES
-EXTRA_TYPES = ("text", "image", "rect", "line", "arrow", "path")
+EXTRA_TYPES = ("text", "image", "rect", "line", "arrow", "path", "html")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp")
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 WEEKLY_TITLES = {"last-week": "Last week", "this-week": "This week"}
@@ -61,20 +66,48 @@ _DEPTH: dict[str, int] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
+def cache_dir() -> Path:
+    """User-local cache root for livedeck runtime state, locks, recovery drafts, and server registry."""
+    if env := os.environ.get("LIVEDECK_CACHE_DIR"):
+        return Path(env).expanduser()
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")).expanduser()
+    return base / "livedeck"
+
+
+def state_dir_for(target: Path) -> Path:
+    """Return ``target / '.livedeck'`` for folder decks or a cache-rooted state dir for standalone ``.html`` files."""
+    p = Path(target)
+    if p.is_dir():
+        return p / ".livedeck"
+    if p.suffix.lower() in (".html", ".htm"):
+        digest = hashlib.sha256(os.path.realpath(p).encode("utf-8")).hexdigest()[:16]
+        return cache_dir() / "state" / digest
+    return p.parent / ".livedeck"
+
+
+def _lock_file_for(where: Path) -> Path:
+    p = Path(where)
+    real = os.path.realpath(p)
+    if p.is_dir():
+        return Path(real) / ".livedeck" / "lock"
+    digest = hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+    return cache_dir() / "locks" / f"{digest}.lock"
+
+
 @contextmanager
-def deck_lock(deck_dir: Path):
-    """The deck's write lock: one writer at a time across threads and processes (an flock on ``.livedeck/lock``), so
-    that checking deck.yaml and writing it are one step.  Re-entrant within a thread."""
-    key = str(Path(deck_dir).resolve())
+def deck_lock(where: Path):
+    """The deck's write lock: one writer at a time across threads and processes (an flock on ``.livedeck/lock`` for
+    folder decks, or under ``cache_dir()/locks`` for standalone ``.html`` files).  Re-entrant within a thread."""
+    lock_path = _lock_file_for(where)
+    key = str(lock_path)
     with _LOCKS_GUARD:
         rlock = _LOCKS.setdefault(key, threading.RLock())
     with rlock:
         depth = _DEPTH.get(key, 0)
         fh = None
         if depth == 0 and fcntl is not None:
-            state = Path(key) / ".livedeck"
-            state.mkdir(exist_ok=True)
-            fh = open(state / "lock", "a")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(lock_path, "a")
             fcntl.flock(fh, fcntl.LOCK_EX)
         _DEPTH[key] = depth + 1
         try:
@@ -104,16 +137,77 @@ class Deck:
     theme: dict
     text: str = ""
     findings: list[Finding] = field(default_factory=list)
+    storage: str = "yaml"             # "yaml" | "html"
+    assets: dict[str, str] = field(default_factory=dict)       # sha256:... -> data:...
+    asset_index: dict[str, str] = field(default_factory=dict)  # rel_path -> sha256:...
+    disk_sha256: str | None = None
+    remote_defaults: dict | None = None
+    sidecar: Path | None = None
 
     # ---------------------------------------------------------------------------------------------- loading ---
     @classmethod
     def load(cls, where: Path) -> "Deck":
         where = Path(where)
-        path = where / "deck.yaml" if where.is_dir() else where
-        if not path.exists():
+        if where.is_dir():
+            path = where / "deck.yaml"
+            if not path.exists():
+                raise DeckError(f"no deck.yaml in {where}")
+            text = path.read_text(encoding="utf-8")
+            return cls.from_text(text, path)
+        if where.suffix.lower() in (".html", ".htm"):
+            if not where.exists():
+                raise DeckError(f"no deck file {where}")
+            from . import htmldoc
+            try:
+                raw_bytes = where.read_bytes()
+                raw_html = raw_bytes.decode("utf-8")
+            except (OSError, UnicodeDecodeError) as error:
+                raise DeckError(f"cannot read {where.name}: {error}") from None
+            disk_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            doc_dict, assets_dict = htmldoc.parse_html(raw_html, name=where.name)
+            if not isinstance(doc_dict, dict):
+                raise DeckError(f"{where.name}: #livedeck-doc must be a JSON object")
+            doc = _to_ruamel(doc_dict)
+            raw_idx = doc_dict.get("asset_index")
+            asset_index = {str(k): str(v) for k, v in raw_idx.items()} if isinstance(raw_idx, dict) else {}
+            sidecar_path: Path | None = None
+            sc = doc_dict.get("sidecar")
+            sc_dir = sc.get("dir") if isinstance(sc, dict) else sc if isinstance(sc, str) else None
+            if sc_dir:
+                cand = Path(str(sc_dir)).expanduser()
+                if not cand.is_absolute():
+                    cand = where.resolve().parent / cand
+                sidecar_path = cand.resolve()
+            resolved_path = where.resolve()
+            deck_dir = sidecar_path or resolved_path.parent
+            kind = doc_dict.get("kind")
+            raw_theme = doc_dict.get("theme")
+            if isinstance(raw_theme, dict):
+                theme = theme_mod.load_theme_dict(raw_theme, deck_dir, kind=str(kind) if kind else None,
+                                                  asset_index=asset_index)
+            else:
+                theme = theme_mod.load_theme(deck_dir, raw_theme, str(kind) if kind else None,
+                                             asset_index=asset_index)
+            remote_defaults = htmldoc.parse_remote_defaults(raw_html) if hasattr(htmldoc, "parse_remote_defaults") else None
+            deck = cls(
+                dir=deck_dir,
+                path=resolved_path,
+                doc=doc,
+                theme=theme,
+                text=raw_html,
+                storage="html",
+                assets=dict(assets_dict or {}),
+                asset_index=asset_index,
+                disk_sha256=disk_sha256,
+                remote_defaults=remote_defaults,
+                sidecar=sidecar_path,
+            )
+            deck.findings = deck.check()
+            return deck
+        if not where.exists():
             raise DeckError(f"no deck.yaml in {where}")
-        text = path.read_text(encoding="utf-8")
-        return cls.from_text(text, path)
+        text = where.read_text(encoding="utf-8")
+        return cls.from_text(text, where)
 
     @classmethod
     def from_text(cls, text: str, path: Path) -> "Deck":
@@ -130,7 +224,7 @@ class Deck:
         deck_dir = path.parent
         kind = doc.get("kind")
         theme = theme_mod.load_theme(deck_dir, yamlio.plain(doc.get("theme")), str(kind) if kind else None)
-        deck = cls(dir=deck_dir, path=path, doc=doc, theme=theme, text=text)
+        deck = cls(dir=deck_dir, path=path, doc=doc, theme=theme, text=text, storage="yaml")
         deck.findings = deck.check()
         return deck
 
@@ -141,9 +235,14 @@ class Deck:
         return yamlio.dumps(self.doc)
 
     def save(self) -> str:
-        """Write deck.yaml atomically after checking that the text reloads to the same data; returns the text.  Refuses
-        (DeckChanged) when the file is no longer the text this Deck was read from, so a writer holding an old copy
-        (another agent, the editor, a redraw) never overwrites a newer edit: ops.commit reads it again and redoes."""
+        """Write deck.yaml (or native .html) atomically after checking round-trip equivalence; returns the text.
+        Refuses (DeckChanged) when the file changed on disk since this Deck read it: ops.commit reads it again and redoes."""
+        if self.storage == "html":
+            from . import htmldoc
+            html_text = htmldoc.save_html(self, self.path)
+            self.disk_sha256 = hashlib.sha256(html_text.encode("utf-8")).hexdigest()
+            self.text = html_text
+            return html_text
         text = self.dumps()
         again = yamlio.plain(yamlio.loads(text))
         if again != self.plain():
@@ -162,6 +261,100 @@ class Deck:
 
     def sha1(self) -> str:
         return hashlib.sha1(self.dumps().encode("utf-8")).hexdigest()
+
+    def assets_sha(self) -> str:
+        h = hashlib.sha256()
+        for k, v in sorted(self.assets.items()):
+            h.update(k.encode("utf-8"))
+            h.update(b"\0")
+            h.update(v.encode("utf-8"))
+            h.update(b"\0")
+        return h.hexdigest()
+
+    # ----------------------------------------------------------------------------------------------- assets ---
+    def _asset_id(self, src: str | None) -> str | None:
+        if not src:
+            return None
+        s = str(src)
+        if s.startswith("sha256:") and s in self.assets:
+            return s
+        if s in self.asset_index:
+            key = self.asset_index[s]
+            if key in self.assets:
+                return key
+        return None
+
+    def _asset_exists(self, src: str | None) -> bool:
+        if not src:
+            return False
+        s = str(src)
+        if s.startswith("data:"):
+            return _decode_data_uri(s) is not None
+        if s.startswith("sha256:"):
+            return s in self.assets
+        if s in self.asset_index and self.asset_index[s] in self.assets:
+            return True
+        return (self.dir / s).exists()
+
+    def read_asset_bytes(self, src: str) -> bytes | None:
+        """Read bytes for an asset from ``data:``, ``sha256:...``, ``asset_index``, or ``self.dir / src``."""
+        if not src:
+            return None
+        s = str(src)
+        if s.startswith("data:"):
+            return _decode_data_uri(s)
+        if s.startswith("sha256:"):
+            uri = self.assets.get(s)
+            return _decode_data_uri(uri) if uri else None
+        if s in self.asset_index:
+            uri = self.assets.get(self.asset_index[s])
+            if uri:
+                raw = _decode_data_uri(uri)
+                if raw is not None:
+                    return raw
+        disk = self.dir / s
+        try:
+            if disk.is_file():
+                return disk.read_bytes()
+        except OSError:
+            return None
+        return None
+
+    def add_asset_bytes(self, data: bytes, mime: str, name: str | None = None) -> str:
+        """Store ``data`` under its SHA-256 asset key, optionally indexing ``name`` -> key; returns ``sha256:<hex>``."""
+        digest = hashlib.sha256(data).hexdigest()
+        key = f"sha256:{digest}"
+        b64 = base64.b64encode(data).decode("ascii")
+        self.assets[key] = f"data:{mime};base64,{b64}"
+        if name:
+            self.asset_index[str(name)] = key
+            if self.storage == "html":
+                idx = self.doc.get("asset_index")
+                if not isinstance(idx, dict):
+                    idx = CommentedMap()
+                    self.doc["asset_index"] = idx
+                idx[str(name)] = key
+        return key
+
+    def _resolve_image_size(self, src: str | None, hint_item: dict | None = None) -> list | None:
+        if not src:
+            return None
+        s = str(src)
+        nat: list | None = None
+        if not s.startswith(("sha256:", "data:")):
+            nat = _image_size(self.dir / s)
+        if nat is None:
+            raw = self.read_asset_bytes(s)
+            if raw is not None:
+                nat = _image_size_bytes(raw, suffix_hint=s, cache_key=self._asset_id(s))
+        if nat is not None and nat[2] is None and isinstance(hint_item, dict):
+            hint_nat = hint_item.get("natural")
+            hint_dpi = hint_item.get("dpi") or (
+                hint_nat[2] if isinstance(hint_nat, (list, tuple)) and len(hint_nat) >= 3 else None
+            )
+            if hint_dpi:
+                nat[2] = float(hint_dpi)
+        return nat
 
     # ----------------------------------------------------------------------------------------------- checks ---
     def check(self) -> list[Finding]:
@@ -217,10 +410,10 @@ class Deck:
                 src = fig.get("src")
                 if not src:
                     out.append(Finding("error", "a figure needs `src`", sid, _line(fig)))
-                elif not (self.dir / str(src)).exists():
+                elif not self._asset_exists(str(src)):
                     out.append(Finding("error", f"missing figure file {src}", sid, _line(fig)))
             hero = slide.get("hero")
-            if hero and not (self.dir / str(hero)).exists():
+            if hero and not self._asset_exists(str(hero)):
                 out.append(Finding("error", f"missing hero image {hero}", sid, _line(slide)))
             boxes = slide.get("boxes") or {}
             if not isinstance(boxes, dict):
@@ -250,8 +443,22 @@ class Deck:
                         out.append(Finding("error", f"extra {eid}: a {et} needs `from` and `to` [x, y]", sid, _line(extra)))
                 elif not _is_box(extra.get("box")):
                     out.append(Finding("error", f"extra {eid}: needs `box: [x, y, w, h]`", sid, _line(extra)))
-                if et == "image" and extra.get("src") and not (self.dir / str(extra["src"])).exists():
+                if et == "image" and extra.get("src") and not self._asset_exists(str(extra["src"])):
                     out.append(Finding("error", f"extra {eid}: missing image {extra['src']}", sid, _line(extra)))
+                if et == "html":
+                    if "html" in extra and not isinstance(extra["html"], str):
+                        out.append(Finding("error", f"extra {eid}: `html` must be a string", sid, _line(extra)))
+                    for key in ("css", "js", "poster"):
+                        val = extra.get(key)
+                        if val is not None and not isinstance(val, str):
+                            out.append(Finding("error", f"extra {eid}: `{key}` must be a string", sid, _line(extra)))
+                    controls = extra.get("controls")
+                    if controls is not None and not isinstance(controls, dict):
+                        out.append(Finding("error", f"extra {eid}: `controls` must be a mapping", sid, _line(extra)))
+                    poster = extra.get("poster")
+                    if isinstance(poster, str) and poster and not poster.startswith(("sha256:", "data:")):
+                        if not (self._asset_exists(poster) or poster in self.assets):
+                            out.append(Finding("error", f"extra {eid}: missing poster {poster}", sid, _line(extra)))
             for key in ("step", "until"):
                 for holder in list(_figures(slide)) + list(slide.get("extras") or []):
                     if isinstance(holder, dict) and key in holder and not (isinstance(holder[key], int) and holder[key] >= 1):
@@ -333,13 +540,19 @@ class Deck:
             if not hidden:
                 number += 1
             slides.append(self._resolve_slide(merged, index, number if not hidden else None, agenda, sections))
+        theme_out = copy.deepcopy(self.theme)
+        for face in theme_out.get("font_faces") or []:
+            if isinstance(face, dict):
+                aid = self._asset_id(face.get("src"))
+                if aid:
+                    face["asset_id"] = aid
         return {
             "livedeck": plain.get("livedeck", 1),
             "kind": str(plain.get("kind") or "talk"),
             "meta": plain.get("meta") or {},
             "agenda": agenda,
             "sections": [{k: v for k, v in s.items() if k != "index"} for s in sections],
-            "theme": self.theme,
+            "theme": theme_out,
             "slides": slides,
             "dir": str(self.dir),
             "sha1": self.sha1(),
@@ -377,8 +590,11 @@ class Deck:
             if s.get("subtitle") is not None:
                 add("subtitle", "subtitle", text=_text(s.get("subtitle")), box=tb["subtitle"], path=["subtitle"])
             if s.get("hero"):
-                add("hero", "hero", kind="image", box=tb["hero"], src=str(s["hero"]), path=["hero"],
-                    natural=_image_size(self.dir / str(s["hero"])))
+                hsrc = str(s["hero"])
+                haid = self._asset_id(hsrc)
+                add("hero", "hero", kind="image", box=tb["hero"], src=hsrc, path=["hero"],
+                    natural=self._resolve_image_size(hsrc),
+                    **({"asset_id": haid} if haid else {}))
             if s.get("byline") is not None:
                 add("byline", "byline", text=_text(s.get("byline")), box=tb["byline"], path=["byline"])
         elif template in ("figure", "free"):
@@ -450,8 +666,11 @@ class Deck:
                     **more, **common)
             elif et == "image":
                 src = str(extra.get("src", ""))
-                add(eid, "extra_image", kind="image", box=_boxf(extra.get("box")), src=src, natural=_image_size(self.dir / src),
-                    crop=extra.get("crop"), **{k: v for k, v in look.items() if k in ("rotate", "shadow", "radius", "opacity")}, **common)
+                aid = self._asset_id(src)
+                add(eid, "extra_image", kind="image", box=_boxf(extra.get("box")), src=src,
+                    natural=self._resolve_image_size(src, extra), crop=extra.get("crop"),
+                    **({"asset_id": aid} if aid else {}),
+                    **{k: v for k, v in look.items() if k in ("rotate", "shadow", "radius", "opacity")}, **common)
             elif et == "rect":
                 look.pop("width", None)
                 add(eid, "rect", kind="rect", box=_boxf(extra.get("box")), width=extra.get("width", 2), own_style=extra.get("style"),
@@ -459,6 +678,21 @@ class Deck:
             elif et == "path":
                 look.pop("width", None)
                 add(eid, "path", kind="path", box=_boxf(extra.get("box")), width=extra.get("width", 0), **look, **common)
+            elif et == "html":
+                look.pop("width", None)
+                poster = extra.get("poster")
+                poster_str = str(poster) if poster is not None else None
+                paid = self._asset_id(poster_str)
+                add(eid, "widget", kind="html", box=_boxf(extra.get("box")),
+                    html=str(extra.get("html") or ""),
+                    css=str(extra.get("css") or ""),
+                    js=str(extra.get("js") or ""),
+                    poster=poster_str,
+                    controls=extra.get("controls"),
+                    width=extra.get("width", 0),
+                    own_style=extra.get("style"),
+                    **({"poster_asset_id": paid} if paid else {}),
+                    **look, **common)
             else:
                 add(eid, et, kind=et, box=None, start=[float(v) for v in extra["from"]], end=[float(v) for v in extra["to"]],
                     stroke=_color(colors, extra.get("stroke")), width=extra.get("width", 3),
@@ -470,11 +704,16 @@ class Deck:
             if el.get("pinned") is None:
                 el["pinned"] = False
         title_el = next((e for e in elements if e["id"] == "title"), None)
+        bg = _background(self.dir, colors, s.get("background"))
+        if bg and bg.get("image"):
+            bg_aid = self._asset_id(bg["image"])
+            if bg_aid:
+                bg["asset_id"] = bg_aid
         return {
             "id": str(s.get("id") or f"slide{index + 1}"), "index": index, "number": number, "template": template,
             "hidden": bool(s.get("hidden")), "section": s.get("section"), "point": s.get("point"), "focus": s.get("focus"),
             "original_background": s.get("background"),
-            "background": _background(self.dir, colors, s.get("background")),
+            "background": bg,
             "title": title_el["text"] if title_el is not None and template in WEEKLY_TEMPLATES else title,
             "notes": _text(s.get("notes")), "steps": max(steps_seen),
             "sources": [{"id": str(f.get("id") or "figure"), "source": f.get("source"), "recipe": f.get("recipe")} for f in _figures(s)],
@@ -538,10 +777,12 @@ class Deck:
         for k, (fig, (fbox, lbox)) in enumerate(zip(figs, boxes)):
             fid = str(fig.get("id") or (f"figure{k + 1}" if len(figs) > 1 else "figure"))
             src = str(fig.get("src", ""))
-            add(fid, "figure", kind="image", box=fbox, src=src, natural=_image_size(self.dir / src),
+            aid = self._asset_id(src)
+            add(fid, "figure", kind="image", box=fbox, src=src, natural=self._resolve_image_size(src, fig),
                 version=_image_version(self.dir / src), crop=fig.get("crop"), step=int(fig.get("step") or 1),
                 until=fig.get("until"), source=fig.get("source"), recipe=fig.get("recipe"), sha=fig.get("sha"),
                 path=["figures", k], original=fig, cache=card_info(self.dir, src),
+                **({"asset_id": aid} if aid else {}),
                 **{key: fig[key] for key in FIGURE_LOOK if key in fig})
             if lbox is not None:
                 add(f"label.{fid}", "label", text=_text(fig.get("label")), box=lbox, step=int(fig.get("step") or 1),
@@ -551,12 +792,14 @@ class Deck:
 # ------------------------------------------------------------------------------------------------------ helpers ---
 def _line(node) -> int | None:
     lc = getattr(node, "lc", None)
-    return (lc.line + 1) if lc is not None else None
+    line = getattr(lc, "line", None)
+    return (line + 1) if isinstance(line, int) else None
 
 
 def _key_line(mapping, key: str) -> int | None:
     try:
-        return mapping.lc.data[key][0] + 1
+        line = mapping.lc.data[key][0]
+        return (line + 1) if isinstance(line, int) else None
     except (AttributeError, KeyError, IndexError, TypeError):
         return None
 
@@ -749,11 +992,13 @@ def _figures(slide: dict) -> list[dict]:
 
 
 def _is_box(value) -> bool:
-    return isinstance(value, (list, tuple)) and len(value) == 4 and all(isinstance(v, (int, float)) for v in value)
+    return (isinstance(value, (list, tuple)) and len(value) == 4
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value))
 
 
 def _is_point(value) -> bool:
-    return isinstance(value, (list, tuple)) and len(value) == 2 and all(isinstance(v, (int, float)) for v in value)
+    return (isinstance(value, (list, tuple)) and len(value) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value))
 
 
 def _boxf(value):
@@ -761,6 +1006,66 @@ def _boxf(value):
 
 
 _size_cache: dict[tuple, tuple | None] = {}
+_bytes_size_cache: dict[str, tuple | None] = {}
+
+
+def _to_ruamel(value):
+    """Convert plain JSON/Python mappings and sequences into ruamel CommentedMap/CommentedSeq, preserving all keys."""
+    if isinstance(value, dict):
+        out = CommentedMap()
+        for k, v in value.items():
+            out[k] = _to_ruamel(v)
+        return out
+    if isinstance(value, list):
+        out = CommentedSeq([_to_ruamel(v) for v in value])
+        if value and len(value) <= 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            out.fa.set_flow_style()
+        return out
+    return value
+
+
+def _decode_data_uri(uri: str) -> bytes | None:
+    if not isinstance(uri, str) or not uri.startswith("data:") or "," not in uri:
+        return None
+    header, payload = uri.split(",", 1)
+    try:
+        if ";base64" in header:
+            return base64.b64decode(payload)
+        return urllib.parse.unquote_to_bytes(payload)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _image_size_bytes(data: bytes, suffix_hint: str = "", cache_key: str | None = None) -> list | None:
+    key = cache_key or hashlib.sha256(data).hexdigest()
+    if key not in _bytes_size_cache:
+        _bytes_size_cache[key] = _read_image_size_bytes(data, suffix_hint=suffix_hint)
+    value = _bytes_size_cache[key]
+    return list(value) if value else None
+
+
+def _read_image_size_bytes(data: bytes, suffix_hint: str = ""):
+    is_svg = suffix_hint.lower().endswith(".svg")
+    if not is_svg:
+        head = data[:1024].lstrip()
+        if head.startswith((b"<svg", b"<?xml")) and b"<svg" in head:
+            is_svg = True
+    if is_svg:
+        text = data[:4000].decode("utf-8", errors="replace")
+        m = re.search(r'viewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)', text)
+        if m:
+            return (float(m.group(1)), float(m.group(2)), 72)
+        w = re.search(r'\swidth="([\d.]+)', text)
+        h = re.search(r'\sheight="([\d.]+)', text)
+        return (float(w.group(1)), float(h.group(1)), 72) if w and h else None
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            dpi = im.info.get("dpi")
+            d = float(dpi[0]) if dpi and dpi[0] else None
+            return (im.width, im.height, d)
+    except Exception:                                   # noqa: BLE001
+        return None
 
 
 def _image_size(path: Path) -> list | None:

@@ -715,7 +715,12 @@ def require_word(folder: Path) -> None:
         raise CacheError(wait_text(folder))
 
 
-def allow(deck_dir: Path, keys: list, everything: bool = False) -> list[dict]:
+def waiting_folders(deck_dir: Path) -> list[Path]:
+    """Return every figure-cache folder in ``deck_dir`` waiting for user approval (``handoff`` without ``allowed``)."""
+    return [f for f in folders(Path(deck_dir).resolve()) if waits(f)]
+
+
+def allow_figure(deck_dir: Path, keys: list, everything: bool = False) -> list[dict]:
     """Give the word for figures that wait (``livedeck allow``): ``handoff.allowed: {at, by}`` in each card, after
     which their code runs like any other figure's.  ``keys`` name figures as every command does (a cache id, a page,
     ``slide/element`` ...); ``everything`` takes every figure of the deck that waits.  A figure that never waited (no
@@ -724,7 +729,7 @@ def allow(deck_dir: Path, keys: list, everything: bool = False) -> list[dict]:
     deck_dir = Path(deck_dir).resolve()
     if everything and keys:
         raise CacheError("name the figures, or take --all: not both")
-    targets = [f for f in folders(deck_dir) if waits(f)] if everything else [resolve(deck_dir, str(key)) for key in keys]
+    targets = waiting_folders(deck_dir) if everything else [resolve(deck_dir, str(key)) for key in keys]
     seen, records = [], {}
     for folder in targets:
         if folder in seen:
@@ -749,6 +754,10 @@ def allow(deck_dir: Path, keys: list, everything: bool = False) -> list[dict]:
         update_card(folder, handoff=dict(record, allowed=word))
         out.append({"figure": folder.name, "status": "allowed", **word})
     return out
+
+
+#: Backward-compatible entry point for figure-cache approval.
+allow = allow_figure
 
 
 # ---------------------------------------------------------------------------------------------- drawing it ---

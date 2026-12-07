@@ -1,8 +1,11 @@
-"""PDF export, page snapshots and the measured page model, through one-shot headless Chrome against the server.
+"""PDF and standalone HTML export, page snapshots and the measured page model.
 
-``export_pdf`` prints ``/print`` (a static page: the deck JSON is inlined, nothing stays connected) and rewrites the
-two PDF dates so the same deck exports byte-identically on the same machine.  ``snapshot_layout`` loads ``/snapshot``
-with ``--dump-dom`` and reads the measured page model out of ``<pre id="layout">``.  ``shot`` screenshots one slide.
+``export_pdf`` prints ``/print`` (a static page: the deck JSON is inlined, nothing stays connected, waiting for
+fonts/images/widgets to settle and mark ``document.documentElement.dataset.ready = "1"``) and rewrites the two PDF
+dates so the same deck exports byte-identically on the same machine.  ``export_html`` bundles a folder or ``.html`` deck
+into a self-contained ``<html data-livedeck="2">`` file with optional ``--public`` leak enforcement.  ``snapshot_layout``
+loads ``/snapshot`` with ``--dump-dom`` and reads the measured page model out of ``<pre id="layout">``.  ``shot``
+screenshots one slide.
 """
 from __future__ import annotations
 
@@ -44,12 +47,23 @@ def print_url(base: str, steps: str = "all", appendix: bool = True, slides: list
     return f"{base}/{'handout' if handout else 'print'}?{urlencode(params)}"
 
 
-def export_pdf(base: str, out: Path, steps: str = "all", appendix: bool = True, slides: list[str] | None = None,
+def export_pdf(base: str | Path, out: Path, steps: str = "all", appendix: bool = True, slides: list[str] | None = None,
                handout: bool = False) -> dict:
-    """Print the deck served at ``base`` (``http://127.0.0.1:PORT``) to ``out``; returns {pdf, seconds, pages?}."""
+    """Print the deck at ``base`` (``http://127.0.0.1:PORT`` or a folder / ``.html`` Path) to ``out``; returns {pdf, seconds, pages?}."""
     out = Path(out)
     started = time.time()
-    chrome.print_pdf(print_url(base, steps, appendix, slides, handout), out)
+    bg = None
+    if isinstance(base, str) and base.startswith(("http://", "https://")):
+        server_base = base
+    else:
+        from . import server
+        bg = server.Background(Path(base).resolve(), port=0)
+        server_base = bg.base
+    try:
+        chrome.print_pdf(print_url(server_base, steps, appendix, slides, handout), out)
+    finally:
+        if bg is not None:
+            bg.close()
     fix_dates(out)
     result = {"pdf": str(out), "seconds": round(time.time() - started, 2), "bytes": out.stat().st_size}
     try:
@@ -57,6 +71,58 @@ def export_pdf(base: str, out: Path, steps: str = "all", appendix: bool = True, 
     except Exception:                                   # noqa: BLE001 - pypdf is optional
         pass
     return result
+
+
+def export_html(
+    target: Path | object,
+    out: Path,
+    *,
+    public: bool = False,
+    no_remote: bool = False,
+    strip_notes: bool = False,
+    compact: bool = False,
+    system_fonts: bool = False,
+    remote_profile: dict | None = None,
+) -> dict:
+    """Export a folder or ``.html`` deck (or ``Deck`` instance) to a standalone ``<html data-livedeck="2">`` file."""
+    from . import htmldoc, remote_cfg
+    from .model import Deck
+
+    if hasattr(target, "plain") and hasattr(target, "resolved"):
+        deck = target
+    else:
+        deck = Deck.load(Path(target))
+
+    out_path = Path(out).resolve()
+    if public or no_remote:
+        eff_remote = None
+    elif remote_profile is not None:
+        eff_remote = remote_cfg.presenter_defaults(remote_profile)
+    else:
+        doc = getattr(deck, "doc", None)
+        remote_opt = doc.get("remote") if isinstance(doc, dict) else None
+        explicit_disabled = remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False)
+        if explicit_disabled:
+            eff_remote = {}
+        else:
+            eff_remote = remote_cfg.defaults_for_deck(deck) or getattr(deck, "remote_defaults", None)
+
+    html_text = htmldoc.save_html(
+        deck,
+        out_path,
+        remote_profile=eff_remote,
+        public=public,
+        no_remote=no_remote,
+        strip_notes=strip_notes,
+        compact=compact,
+        system_fonts=system_fonts,
+    )
+    return {
+        "ok": True,
+        "file": str(out_path),
+        "bytes": len(html_text.encode("utf-8")),
+        "leaks_checked": bool(public),
+    }
 
 
 def dump_dom(url: str, timeout: float = 120.0) -> str:
