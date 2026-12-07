@@ -16,9 +16,5 @@ dist/
 # thread store link (also in .git/info/exclude)
 .threads
 
-# example figures live in Dropbox (projects/presentation/figures/<example>/); the folders here are local links
-examples/initial_neural_analysis/figures
-examples/talk/figures
-
 # a local agent guide for Codex (a copy of CLAUDE.md kept beside the checkout), not part of the repository
 /AGENTS.md

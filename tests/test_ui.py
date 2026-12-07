@@ -26,7 +26,6 @@ from liv import yamlio  # noqa: E402
 from liv.model import Deck  # noqa: E402
 from liv.server import Background  # noqa: E402
 
-FIGURES = Path(__file__).resolve().parents[1] / "examples" / "talk" / "figures"
 IMAGES = ("monolithic_rl.png", "songbird_setup.png", "pluralistic_rl.png")   # hero, the figure, a spare
 TITLE = "Switching shows biased integration of evidence"
 NEW_TITLE = "A brand new claim about the monkey"
@@ -140,14 +139,10 @@ def fx(tmp_path: Path):
     deck_dir = tmp_path / "deck"
     (deck_dir / "figures").mkdir(parents=True)
     for name in IMAGES:
-        source = FIGURES / name
-        if source.exists():
-            shutil.copy(source, deck_dir / "figures" / name)
-        else:                                               # the talk's figures live in Dropbox; draw a stand-in
-            from PIL import Image, ImageDraw
-            im = Image.new("RGB", (1200, 800), "white")
-            ImageDraw.Draw(im).rectangle([100, 100, 1100, 700], outline="black", width=6)
-            im.save(deck_dir / "figures" / name, dpi=(150, 150))
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (1200, 800), "white")
+        ImageDraw.Draw(im).rectangle([100, 100, 1100, 700], outline="black", width=6)
+        im.save(deck_dir / "figures" / name, dpi=(150, 150))
     (deck_dir / "deck.yaml").write_text(DECK_YAML, encoding="utf-8")
     fixture = Fixture(deck_dir)
     yield fixture

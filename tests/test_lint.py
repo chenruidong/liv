@@ -602,42 +602,6 @@ def test_too_many_body_lines_on_a_text_slide(tmp_path: Path):
     assert of(findings, "words") == []                                               # text slides stay word-exempt
 
 
-# ============================================================================================ the example decks ===
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-
-
-@pytest.mark.skipif(not (EXAMPLES / "talk" / "figures" / "songbird_setup.png").exists(),
-                    reason="the talk figures are not linked in (they live in Dropbox, see examples/talk/README.md)")
-def test_example_talk_passes_the_communication_rules():
-    """DESIGN decision 9's calibration: the talk passes the word budget and every claim rule.  Its PNGs are 72 dpi
-    exports, so by decision 10 their text prints at 4-9 pt: ``figure_text`` is the only rule allowed to fail."""
-    deck = Deck.load(EXAMPLES / "talk")
-    assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
-    findings = lint.lint(deck.resolved())
-    assert [f for f in of(findings, "words") if f["level"] == "error"] == []
-    for rule in ("min_pt", "title_lines", "label_not_claim", "figure_area", "too_many"):
-        assert of(findings, rule) == [], rule
-    assert all(f["rule"] == "figure_text" for f in findings if f["level"] == "error")
-    for finding in findings:
-        assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES
-
-
-@pytest.mark.skipif(not (EXAMPLES / "initial_neural_analysis" / "figures" / "session_units_depth.png").exists(),
-                    reason="the initial_neural_analysis figures are not linked in (they live in Dropbox, see its README)")
-def test_example_import_passes_the_word_budget_without_takeaways():
-    """The importer demotes every reading guide to notes and never invents a takeaway: the word budget passes, and a
-    figure slide without a takeaway is not a finding (a takeaway is optional)."""
-    deck = Deck.load(EXAMPLES / "initial_neural_analysis")
-    assert not [f for f in deck.findings if f.level == "error"], [f.as_dict() for f in deck.findings]
-    resolved = deck.resolved()
-    findings = lint.lint(resolved)
-    figure_slides = sorted(s["id"] for s in resolved["slides"] if s["template"] == "figure")
-    assert figure_slides and not any(f["rule"] == "missing_takeaway" for f in findings)
-    assert of(findings, "words") == [] and of(findings, "min_pt") == []
-    for finding in findings:
-        assert set(finding) == FINDING_KEYS and finding["rule"] in lint.RULES
-
-
 # ================================================================================= missing_source, stale_figure ===
 def test_missing_source_and_stale_figure(tmp_path: Path):
     folder = tmp_path / "prov"
