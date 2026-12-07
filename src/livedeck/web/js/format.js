@@ -62,7 +62,7 @@ function color(parent, label, key, value, change, theme, deck, clear = false) {
   }
   r.append(swRow);
 }
-export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,commands,op}) {
+export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,commands,op,interacting=false,toggleInteract=null}) {
   if (!slide) return;
   const el = els[0];
   const makeBackground = val => op({op:"set_background",slide:slide.id,background:val,expect:slide.original_background ?? null});
@@ -77,6 +77,10 @@ export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,comm
   const tools = row(panel);
   if (object) {
     button(tools,locked?"Unlock":"Lock",()=>commands.run("toggle-lock"),{id:"ins-lock"});
+    if (els.length === 1 && el.kind === "html") {
+      const ib = button(tools, interacting ? "Exit Interact" : "Interact", () => toggleInteract?.(el), { id: "ins-interact" });
+      ib.setAttribute("aria-pressed", String(!!interacting));
+    }
     if (els.length > 1 && !locked) button(tools,"Group",()=>commands.run("group"));
     if (els.some(e => e.group) && !locked) button(tools,"Ungroup",()=>commands.run("ungroup"));
   }
@@ -128,6 +132,41 @@ export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,comm
           const value = crop.slice(); value[i] = v; deco("crop",value);
         },{min:"0",max:"1",step:"0.01",required:true}));
         button(details,"Reset crop",()=>deco("crop",null));
+      }
+      if (el.kind === "html") {
+        const box = document.createElement("div");
+        box.id = "ins-widget-code";
+        box.className = "widget-code-box";
+        const mkField = (labelText, id, val, rows) => {
+          const lbl = document.createElement("label");
+          lbl.className = "widget-code-label";
+          lbl.textContent = labelText;
+          const ta = document.createElement("textarea");
+          ta.id = id;
+          ta.className = "mono widget-code-ta";
+          ta.rows = rows;
+          ta.spellcheck = false;
+          ta.value = val || "";
+          lbl.append(ta);
+          box.append(lbl);
+          return ta;
+        };
+        const wHtml = mkField("HTML", "ins-w-html", el.html, 4);
+        const wCss = mkField("CSS", "ins-w-css", el.css, 3);
+        const wJs = mkField("JS", "ins-w-js", el.js, 4);
+        const acts = document.createElement("div");
+        acts.className = "actions";
+        const applyBtn = button(acts, "Apply Code", () => op({
+          op: "set_html",
+          at,
+          html: wHtml.value,
+          css: wCss.value,
+          js: wJs.value,
+          expect: { html: el.html || "", css: el.css || "", js: el.js || "" },
+        }), { id: "ins-w-apply" });
+        applyBtn.classList.add("primary");
+        box.append(acts);
+        panel.append(box);
       }
     }
     const styles = row(panel);

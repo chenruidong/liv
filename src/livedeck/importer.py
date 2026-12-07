@@ -36,6 +36,7 @@ import filecmp
 import os
 import re
 import shutil
+import tempfile
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -46,7 +47,7 @@ from PIL import Image, ImageChops
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import LiteralScalarString
 
-from . import yamlio
+from . import htmldoc, trust, yamlio
 from .model import Deck, DeckError
 
 EMPTY_COVERAGE = 0.004
@@ -81,28 +82,48 @@ REFUSED = {
 
 def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapping: bool = False, stage: str | None = None,
                 key: str = "ArrowRight") -> dict:
-    """Import a presentation into ``out_dir`` by the file's type: a .pptx (also .pptm, .ppsx) through pptx.py, a v0
-    ``slides.py`` through :func:`import_slides_py`, an HTML deck (.html, .htm) through :func:`import_html`; anything else is
-    refused with what to do instead.  Nothing in a .pptx or a slides.py is executed except the slides.py itself; an HTML
-    deck is a program and is run, but only in a sandbox that reaches nothing (htmlrender.py).  A .pptx keeps every slide as it
-    is (pptx_faithful.py) unless ``mapping`` is set, which maps slides onto livedeck's templates.  Every kind makes a new
-    deck: an ``out_dir`` that holds a deck.yaml already is refused (:func:`_refuse_existing_deck`).  Returns the report:
+    """Import a presentation into ``out_dir`` (a folder or a native ``.html`` file) by the input file's type: a .pptx
+    (also .pptm, .ppsx) through pptx.py, a v0 ``slides.py`` through :func:`import_slides_py`, an HTML deck (.html, .htm)
+    through :func:`import_html`; anything else is refused with what to do instead.  Nothing in a .pptx or a slides.py
+    is executed except the slides.py itself; an HTML deck is a program and is run, but only in a sandbox that reaches
+    nothing (htmlrender.py).  A .pptx keeps every slide as it is (pptx_faithful.py) unless ``mapping`` is set, which
+    maps slides onto livedeck's templates.  Every kind makes a new deck: an ``out_dir`` that holds a deck.yaml already,
+    or an existing ``.html`` output file, is refused before anything runs or is copied.  Returns the report:
     {path, kind, ...} (pptx and html: the counts and messages of the build)."""
     path = Path(path).expanduser()
+    out_path = Path(out_dir).expanduser()
     if not path.exists():
         raise ImportFailed(f"no such file: {path}")
     if path.is_dir():
         raise ImportFailed(f"{path} is a folder; livedeck import reads a .pptx, an HTML deck (.html) or a v0 slides.py file")
     suffix = path.suffix.lower()
+    if suffix not in PPTX_SUFFIXES and suffix not in HTML_SUFFIXES and suffix != ".py":
+        why = REFUSED.get(suffix, f"livedeck import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
+                                  f"export one), an HTML deck (.html) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
+        raise ImportFailed(f"{path.name}: {why}")
+
+    if out_path.suffix.lower() in HTML_SUFFIXES:
+        if out_path.exists():
+            raise ImportFailed(f"{out_path} already exists; import into a new .html file")
+        with tempfile.TemporaryDirectory(prefix="livedeck-import-") as tmp:
+            stage_dir = Path(tmp) / "deck"
+            if suffix in PPTX_SUFFIXES:
+                report = import_pptx(path, stage_dir, mapping=mapping)
+            elif suffix in HTML_SUFFIXES:
+                report = import_html(path, stage_dir, stage=stage, key=key)
+            else:
+                report = {"path": import_slides_py(path, stage_dir, figures_dir), "kind": "slides.py"}
+            deck = Deck.load(stage_dir)
+            out_resolved = out_path.resolve()
+            htmldoc.save_html(deck, out_resolved)
+            trust.allow_file(out_resolved, deck)
+            return dict(report, path=out_resolved)
+
     if suffix in PPTX_SUFFIXES:
-        return import_pptx(path, out_dir, mapping=mapping)
+        return import_pptx(path, out_path, mapping=mapping)
     if suffix in HTML_SUFFIXES:
-        return import_html(path, out_dir, stage=stage, key=key)
-    if suffix == ".py":
-        return {"path": import_slides_py(path, out_dir, figures_dir), "kind": "slides.py"}
-    why = REFUSED.get(suffix, f"livedeck import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
-                              f"export one), an HTML deck (.html) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
-    raise ImportFailed(f"{path.name}: {why}")
+        return import_html(path, out_path, stage=stage, key=key)
+    return {"path": import_slides_py(path, out_path, figures_dir), "kind": "slides.py"}
 
 
 def _refuse_existing_deck(out_dir: Path) -> None:

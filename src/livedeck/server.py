@@ -15,27 +15,35 @@ editor moved on to another port, ``Background`` and the tests log nothing.
 """
 from __future__ import annotations
 
+import atexit
+import base64
 import datetime as dt
 import hashlib
 import json
-import urllib.parse
+import mimetypes
 import os
 import re
 import select
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import webbrowser
 from pathlib import Path
 
 from . import export as export_mod
+from . import htmldoc
+from . import model
 from . import ops as ops_mod
+from . import remote_cfg
+from . import trust
 from .accesslog import AccessLog, attach
 from .httpbase import DEFAULT_PORT, PORT_TRIES, App, HttpError, Revision, serve
-from .model import Deck, DeckChanged, DeckError, deck_lock
+from .model import Deck, DeckChanged, DeckError, _to_ruamel, cache_dir, deck_lock, state_dir_for
 from .watch import Watcher
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -47,13 +55,145 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/favicon.ico", "static"), ("/files/*", "files"), ("/events", "events"), ("/api/health", "health"),
           ("/api/deck", "api.deck"), ("/api/state", "api.state"), ("/api/layout", "api.layout"), ("/api/op", "api.op"),
           ("/api/ops", "api.op"), ("/api/undo", "api.undo"), ("/api/redo", "api.undo"), ("/api/save", "api.save"),
-          ("/api/export", "api.export"), ("/api/reload", "api.reload"), ("/api/files", "api.files"),
-          ("/api/upload", "api.upload"), ("/api/figure/set", "api.figure.redraw"),
+          ("/api/save-as", "api.save"), ("/api/recover", "api.recover"), ("/api/new", "api.new"),
+          ("/api/open", "api.open"), ("/api/dialog/*", "api.dialog"), ("/api/export-html", "api.export"),
+          ("/api/trust", "api.trust"), ("/api/remote-info", "api.remote"),
+          ("/api/exported-pdf", "api.export"), ("/api/export", "api.export"), ("/api/reload", "api.reload"),
+          ("/api/files", "api.files"), ("/api/upload", "api.upload"), ("/api/fig-refresh", "api.figure.redraw"),
+          ("/api/figure/set", "api.figure.redraw"),
           ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"), ("/api/*", "api")]
 """Route classes of the access log (exact paths, or prefixes ending in *; first match wins), never the path itself:
 ``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` the editor's posts of the
 selection and ``livedeck sel`` reading it, ``api.layout`` the editor's own posts after a render, ``health`` other
 livedeck commands asking which deck runs here."""
+
+_ACTIVE_REGISTRIES: set[Path] = set()
+_REGISTRY_LOCK = threading.Lock()
+_ERR_TLS = threading.local()
+
+_MIME_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/svg+xml": ".svg",
+    "image/tiff": ".tiff",
+    "image/bmp": ".bmp",
+}
+
+
+class _HttpErrorWithExtra(HttpError):
+    def __init__(self, status: int, message: str, **extra):
+        super().__init__(status, message)
+        self.extra = extra
+
+
+def _wrap_post_extras(server_obj) -> None:
+    cls = server_obj.RequestHandlerClass
+    if getattr(cls, "_livedeck_extra_wrapped", False):
+        return
+    orig_json = cls._json
+
+    def _json_with_extra(self, obj, status: int = 200):
+        extra = getattr(_ERR_TLS, "extra", None)
+        if extra and status >= 400 and isinstance(obj, dict):
+            obj = {**obj, **extra}
+            _ERR_TLS.extra = None
+        return orig_json(self, obj, status)
+
+    cls._json = _json_with_extra
+    cls._livedeck_extra_wrapped = True
+
+
+def _post_wrap(fn):
+    def wrapped(body):
+        _ERR_TLS.extra = None
+        try:
+            return fn(body)
+        except _HttpErrorWithExtra as error:
+            _ERR_TLS.extra = error.extra
+            raise
+    return wrapped
+
+
+def _cleanup_registries() -> None:
+    with _REGISTRY_LOCK:
+        paths = list(_ACTIVE_REGISTRIES)
+        _ACTIVE_REGISTRIES.clear()
+    for p in paths:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_registries)
+
+
+def _target_key(path: Path) -> str:
+    return hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()[:16]
+
+
+def _recovery_dir_for(path: Path) -> Path:
+    return cache_dir() / "recovery" / _target_key(path)
+
+
+def _load_remote_profile(deck: Deck | None) -> dict | None:
+    if deck is not None:
+        doc = getattr(deck, "doc", None)
+        if isinstance(doc, dict):
+            remote_opt = doc.get("remote")
+            if remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False):
+                return {}
+    defaults = remote_cfg.defaults_for_deck(deck)
+    if defaults:
+        return defaults
+    existing = getattr(deck, "remote_defaults", None)
+    if isinstance(existing, dict) and existing and not existing.get("publicMode"):
+        return existing
+    return None
+
+
+def _is_remote_configured() -> bool:
+    return remote_cfg.is_configured()
+
+
+def _auto_trust(path: Path, deck: Deck | None) -> None:
+    if deck is None:
+        return
+    trust.allow_file(path, deck)
+
+
+def create_starter_html(
+    target: Path,
+    title: str | None = None,
+    slides: list[dict] | None = None,
+    assets: dict[str, str] | None = None,
+    asset_index: dict[str, str] | None = None,
+) -> Deck:
+    """Create a standalone ``<html data-livedeck="2">`` deck file directly without creating folders or ``.livedeck/``."""
+    from . import theme as theme_mod
+    out = Path(target).resolve()
+    deck_title = title or out.stem or "Untitled Deck"
+    starter_slides = slides or [
+        {"id": "title", "template": "title", "title": deck_title, "subtitle": "", "byline": ""},
+        {"id": "first", "template": "figure", "title": "Claim…", "takeaway": "So what…"},
+    ]
+    doc_dict: dict = {"livedeck": 2, "meta": {"title": deck_title}, "slides": starter_slides}
+    if asset_index:
+        doc_dict["asset_index"] = dict(asset_index)
+    deck = Deck(
+        dir=out.parent,
+        path=out,
+        doc=_to_ruamel(doc_dict),
+        theme=theme_mod.load_theme(out.parent, None),
+        storage="html",
+        assets=dict(assets or {}),
+        asset_index=dict(asset_index or {}),
+    )
+    htmldoc.save_html(deck, out, remote_profile=_load_remote_profile(deck))
+    _auto_trust(out, deck)
+    return deck
 
 
 def _now() -> str:
@@ -83,13 +223,10 @@ def _lint(resolved: dict, measured: dict | None) -> list[dict]:
 
 
 class Session:
-    """One deck folder: the document, its file, the undo stacks, the watcher and the revision counter."""
+    """One deck (folder or native ``.html``): the document, its file, the undo stacks, recovery draft, and revision counter."""
 
-    def __init__(self, deck_dir: Path):
-        self.dir = Path(deck_dir).resolve()
-        self.path = self.dir / "deck.yaml"
-        if not self.path.exists():
-            raise DeckError(f"no deck.yaml in {self.dir}")
+    def __init__(self, deck_dir: Path, *, register: bool = False):
+        raw_target = Path(deck_dir)
         self.lock = threading.RLock()
         self.fig_lock = threading.Lock()                 # one figure redraw at a time
         self.rev = Revision()
@@ -99,14 +236,49 @@ class Session:
         self.redo: list[dict] = []
         self.written_sha: str | None = None
         self.bad_text: str | None = None                # the file text behind `error`, so catch_up reads it once
-        self.state_dir = self.dir / STATE_DIR
-        self.state_dir.mkdir(exist_ok=True)
-        self.state = self._read_json("state.json") or {}   # what the editor has selected (set_state, `livedeck sel`)
         self.pages: dict[str, int] = {}                 # editor pages with an open event stream, by their tab id
         self.state_seq = 0                              # moves when the record or its page's being open does (wait)
-        self.measured = None                      # a browser posts the measured layout after its first render
+        self.measured = None                            # a browser posts the measured layout after its first render
         self.last_lint: str | None = None
         self.port: int | None = None
+        self.register_server = bool(register)
+        self._registry_path: Path | None = None
+        self.exported_pdf: Path | None = None
+        self.clean_doc_sha: str | None = None
+        self.clean_assets_sha: str | None = None
+        self.dirty: bool = False
+        self.external_conflict: bool = False
+        self.recovery_draft: dict | None = None
+        self.untrusted: bool = False
+        self._draft_ops: int = 0
+        self._pending_asset_refs: dict[str, dict] = {}
+        self.sidecar: Path | None = None
+
+        if raw_target.suffix.lower() in (".html", ".htm"):
+            self.path = raw_target.resolve()
+            if not self.path.is_file():
+                raise DeckError(f"no deck file {raw_target}")
+            self.storage = "html"
+            self.dir = self.path.parent
+            self.state_dir = state_dir_for(self.path)
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            self.recovery_dir: Path | None = _recovery_dir_for(self.path)
+        else:
+            d = raw_target.resolve()
+            if d.is_file() and d.name == "deck.yaml":
+                self.dir = d.parent
+                self.path = d
+            else:
+                self.dir = d
+                self.path = self.dir / "deck.yaml"
+            if not self.path.exists():
+                raise DeckError(f"no deck.yaml in {self.dir}")
+            self.storage = "yaml"
+            self.state_dir = self.dir / STATE_DIR
+            self.state_dir.mkdir(exist_ok=True)
+            self.recovery_dir = None
+
+        self.state = self._read_json("state.json") or {}   # what the editor has selected (set_state, `livedeck sel`)
         self.reload("start")
         self.watcher = Watcher(self.roots, self.on_files_changed, interval=0.3)
 
@@ -119,13 +291,103 @@ class Session:
 
     def _write_json(self, name: str, data) -> None:
         from .yamlio import write_atomic
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         write_atomic(self.state_dir / name, json.dumps(data, ensure_ascii=False, indent=1))
 
+    def _journal_path(self) -> Path:
+        if self.storage == "html" and self.recovery_dir is not None:
+            return self.recovery_dir / "journal.jsonl"
+        return self.state_dir / "journal.jsonl"
+
+    def _recompute_dirty(self) -> bool:
+        if self.storage != "html" or self.deck is None:
+            self.dirty = False
+            return False
+        self.dirty = (self.deck.sha1() != self.clean_doc_sha) or (self.deck.assets_sha() != self.clean_assets_sha)
+        return self.dirty
+
+    def _read_recovery_draft_file(self) -> dict | None:
+        if self.recovery_dir is None:
+            return None
+        try:
+            data = json.loads((self.recovery_dir / "draft.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _load_recovery_draft(self) -> None:
+        self.recovery_draft = None
+        if self.storage != "html" or self.deck is None:
+            return
+        draft = self._read_recovery_draft_file()
+        if not draft or not isinstance(draft.get("doc"), dict):
+            return
+        differs = (
+            draft["doc"] != self.deck.plain()
+            or (draft.get("assets_sha") is not None and draft.get("assets_sha") != self.deck.assets_sha())
+            or any(k not in self.deck.assets for k in (draft.get("assets_refs") or {}))
+        )
+        if differs:
+            self.recovery_draft = draft
+
+    def _sync_recovery_draft(self, ops_delta: int = 0) -> None:
+        if self.storage != "html" or self.deck is None or self.recovery_dir is None:
+            return
+        self._draft_ops = max(0, self._draft_ops + ops_delta)
+        if not self.dirty:
+            self._clear_recovery_draft(clear_assets=not bool(self.redo))
+            return
+        from .yamlio import write_atomic
+        self.recovery_dir.mkdir(parents=True, exist_ok=True)
+        draft = {
+            "version": 1,
+            "at": _now(),
+            "ops": self._draft_ops,
+            "disk_sha256": self.deck.disk_sha256,
+            "doc": self.deck.plain(),
+            "asset_index": dict(self.deck.asset_index),
+            "assets_sha": self.deck.assets_sha(),
+            "assets_refs": dict(self._pending_asset_refs),
+        }
+        write_atomic(self.recovery_dir / "draft.json", json.dumps(draft, ensure_ascii=False))
+
+    def _has_sidecar(self) -> bool:
+        return self.sidecar is not None and self.sidecar.is_dir()
+
+    def _clear_recovery_draft(self, *, clear_assets: bool = False, recovery_dir: Path | None = None) -> None:
+        rdir = recovery_dir if recovery_dir is not None else self.recovery_dir
+        if rdir is None:
+            return
+        try:
+            (rdir / "draft.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        if clear_assets:
+            assets_dir = rdir / "assets"
+            if assets_dir.is_dir():
+                shutil.rmtree(assets_dir, ignore_errors=True)
+
+    def _recovery_summary(self) -> dict | None:
+        if not self.recovery_draft:
+            return None
+        return {
+            "at": self.recovery_draft.get("at"),
+            "ops": int(self.recovery_draft.get("ops") or 0),
+            "matches_disk": self.recovery_draft.get("disk_sha256") == (self.deck.disk_sha256 if self.deck else None),
+        }
+
     def roots(self) -> list[Path]:
-        paths = [self.path]
-        theme = self.dir / "theme.yaml"
-        if theme.exists():
-            paths.append(theme)
+        if self.storage == "html":
+            paths = [self.path]
+            if self.sidecar is None or not self.sidecar.is_dir():
+                return paths
+            watch_dir = self.sidecar
+        else:
+            paths = [self.path]
+            theme = self.dir / "theme.yaml"
+            if theme.exists():
+                paths.append(theme)
+            watch_dir = self.dir
         dirs, files = set(), set()
         if self.deck is not None:
             for slide in self.deck.plain().get("slides") or []:
@@ -141,15 +403,15 @@ class Session:
                     if isinstance(extra, dict) and extra.get("src"):
                         srcs.append(extra["src"])
                 for src in srcs:
-                    if not src:
+                    if not src or str(src).startswith(("sha256:", "data:")):
                         continue
-                    folder = (self.dir / str(src)).parent
+                    folder = (watch_dir / str(src)).parent
                     if (folder / "figure.yaml").is_file():   # a figure cache folder: its image and card, not its data
-                        files.update({self.dir / str(src), folder / "figure.yaml", folder / "settings.json"})
+                        files.update({watch_dir / str(src), folder / "figure.yaml", folder / "settings.json"})
                     else:
                         dirs.add(folder)
-        if not dirs and not files and (self.dir / "figures").is_dir():
-            dirs.add(self.dir / "figures")
+        if not dirs and not files and (watch_dir / "figures").is_dir():
+            dirs.add(watch_dir / "figures")
         return paths + sorted(dirs) + sorted(files)
 
     def file_text(self) -> str:
@@ -157,10 +419,45 @@ class Session:
 
     def reload(self, reason: str) -> None:
         with self.lock:
+            if self.storage == "html":
+                try:
+                    self.deck = Deck.load(self.path)
+                    self.sidecar = self.deck.sidecar
+                    self.dir = self.sidecar if self._has_sidecar() else self.path.parent
+                    self.error = None
+                    self.clean_doc_sha = self.deck.sha1()
+                    self.clean_assets_sha = self.deck.assets_sha()
+                    self.dirty = False
+                    self.external_conflict = False
+                    self.written_sha = self.deck.disk_sha256
+                    self.untrusted = not trust.is_trusted(self.path, self.deck)
+                    self._draft_ops = 0
+                    self._pending_asset_refs.clear()
+                    if reason == "start":
+                        self._load_recovery_draft()
+                    else:
+                        self.undo.clear()
+                        self.redo.clear()
+                        self.recovery_draft = None
+                        self._clear_recovery_draft(clear_assets=True)
+                    if self.measured is None:
+                        self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
+                except DeckError as error:
+                    self.error = str(error)
+                except OSError as error:
+                    self.error = f"cannot read {self.path.name}: {error}"
+                self.rev.bump(None if reason == "start" else reason)
+                return
+
+            text = ""
             try:
                 text = self.file_text()
                 self.deck = Deck.from_text(text, self.path)
                 self.error = None
+                self.dirty = False
+                self.external_conflict = False
+                self.recovery_draft = None
+                self.untrusted = False
                 if self.measured is None:                   # the lint before any measurement: the first layout post
                     self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)   # bumps only if it adds
             except DeckError as error:
@@ -172,6 +469,39 @@ class Session:
     def on_files_changed(self, changed: list[str]) -> None:
         names = [Path(p).name for p in changed]
         with self.lock:
+            if self.storage == "html":
+                if str(self.path) in changed:
+                    try:
+                        sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
+                    except OSError:
+                        sha = None
+                    expected = self.deck.disk_sha256 if self.deck is not None else self.written_sha
+                    if sha is not None and sha == expected:
+                        changed = [p for p in changed if p != str(self.path)]
+                        if not changed:
+                            return
+                    else:
+                        if not self.dirty:
+                            self.reload(f"{self.path.name} changed on disk")
+                        else:
+                            self.external_conflict = True
+                            self.watcher.resync()
+                            self.rev.bump(f"{self.path.name} changed on disk")
+                        return
+                if changed:
+                    if self.sidecar is not None and self.sidecar.is_dir() and self.deck is not None:
+                        from . import figs
+                        updated = figs.refresh_html_assets(self.deck, base_dir=self.sidecar)
+                        if updated:
+                            self.deck.findings = self.deck.check()
+                            self._recompute_dirty()
+                            self._sync_recovery_draft(ops_delta=0)
+                            self.watcher.resync()
+                            self.rev.bump(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+                    elif not self.dirty:
+                        self.reload(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+                return
+
             if str(self.path) in changed:
                 try:
                     sha = hashlib.sha1(self.file_text().encode("utf-8")).hexdigest()
@@ -182,13 +512,15 @@ class Session:
                     if not changed:
                         return
                 else:
-                    self.reload(f"deck.yaml changed on disk")
+                    self.reload("deck.yaml changed on disk")
                     return
             if any(n == "theme.yaml" for n in names) or any(p for p in changed if p != str(self.path)):
                 self.reload(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
 
     # ---------------------------------------------------------------------------------------------- payload ---
     def git_info(self) -> dict | None:
+        if self.storage == "html" and not self._has_sidecar():
+            return None
         try:
             top = subprocess.run(["git", "-C", str(self.dir), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=5)
             if top.returncode != 0:
@@ -209,12 +541,28 @@ class Session:
                 "findings": findings, "error": self.error, "state": self.state, "state_open": self.state_open(),
                 "can_undo": bool(self.undo), "can_redo": bool(self.redo), "git": self.git_info(),
                 "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
+                "filename": self.path.name, "storage": self.storage, "dirty": self.dirty,
+                "external_conflict": self.external_conflict, "recovery": self._recovery_summary(),
+                "untrusted": self.untrusted, "remote_configured": _is_remote_configured(),
+                "sidecar": str(self.sidecar) if self.sidecar else None,
                 "journal": self._journal_tail(8),
+            }
+
+    def health_info(self) -> dict:
+        with self.lock:
+            return {
+                "ok": True,
+                "rev": self.rev.rev,
+                "dir": str(self.dir),
+                "file": str(self.path),
+                "storage": self.storage,
+                "dirty": self.dirty,
+                "pid": os.getpid(),
             }
 
     def _journal_tail(self, n: int) -> list[dict]:
         try:
-            lines = (self.state_dir / "journal.jsonl").read_text(encoding="utf-8").splitlines()[-n:]
+            lines = self._journal_path().read_text(encoding="utf-8").splitlines()[-n:]
             return [json.loads(line) for line in lines if line.strip()]
         except (OSError, ValueError):
             return []
@@ -223,6 +571,8 @@ class Session:
     def catch_up(self) -> None:
         """Read deck.yaml again when it is not the text in memory: another writer (an agent's `livedeck op`, a redraw)
         wrote it less than one watcher poll ago, and an op applied to the old copy would undo their edit."""
+        if self.storage == "html":
+            return
         try:
             text = self.file_text()
         except OSError:
@@ -235,6 +585,35 @@ class Session:
     def apply(self, body) -> dict:
         ops_list = body if isinstance(body, list) else [body]
         with self.lock:
+            if self.storage == "html":
+                if self.deck is None or self.error:
+                    raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+                before_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
+                before_assets = dict(self.deck.assets)
+                try:
+                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                except ops_mod.OpError as error:
+                    self.deck.doc = _to_ruamel(json.loads(before_doc))
+                    self.deck.assets = dict(before_assets)
+                    raise HttpError(409, str(error)) from None
+                self.deck.findings = self.deck.check()
+                after_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
+                after_assets = dict(self.deck.assets)
+                summary = "; ".join(summaries)
+                self.undo.append({
+                    "before_doc": before_doc, "before_assets": before_assets,
+                    "after_doc": after_doc, "after_assets": after_assets,
+                    "summary": summary,
+                })
+                self.undo = self.undo[-200:]
+                self.redo.clear()
+                self._recompute_dirty()
+                self._sync_recovery_draft(ops_delta=len(ops_list))
+                self._journal(ops_list, summaries)
+                self.error = None
+                self.rev.bump(summary)
+                return {"rev": self.rev.rev, "summary": summary, "dirty": self.dirty}
+
             for _ in range(20):
                 self.catch_up()
                 if self.deck is None or self.error:
@@ -268,7 +647,9 @@ class Session:
 
     def _journal(self, ops_list: list[dict], summaries: list[str]) -> None:
         try:
-            with (self.state_dir / "journal.jsonl").open("a", encoding="utf-8") as fh:
+            jpath = self._journal_path()
+            jpath.parent.mkdir(parents=True, exist_ok=True)
+            with jpath.open("a", encoding="utf-8") as fh:
                 for op, summary in zip(ops_list, summaries):
                     fh.write(json.dumps({"t": _now(), "op": op, "summary": summary}, ensure_ascii=False) + "\n")
         except OSError:
@@ -280,6 +661,25 @@ class Session:
             if not stack:
                 raise HttpError(409, f"nothing to {direction}")
             entry = stack[-1]
+            if self.storage == "html":
+                doc_json, assets_dict = (
+                    (entry["before_doc"], entry["before_assets"]) if direction == "undo"
+                    else (entry["after_doc"], entry["after_assets"])
+                )
+                other.append(stack.pop())
+                self.deck.doc = _to_ruamel(json.loads(doc_json))
+                self.deck.assets = dict(assets_dict)
+                raw_idx = self.deck.plain().get("asset_index")
+                self.deck.asset_index = {str(k): str(v) for k, v in raw_idx.items()} if isinstance(raw_idx, dict) else {}
+                self.deck.findings = self.deck.check()
+                self.error = None
+                self._recompute_dirty()
+                self._sync_recovery_draft(ops_delta=-1 if direction == "undo" else 1)
+                summary = f"{direction}: {entry['summary']}"
+                self._journal([{"op": direction}], [summary])
+                self.rev.bump(summary)
+                return {"rev": self.rev.rev, "summary": summary, "dirty": self.dirty}
+
             expected, restore = (entry["after"], entry["before"]) if direction == "undo" else (entry["before"], entry["after"])
             from .yamlio import write_atomic
             with deck_lock(self.dir):                          # the check and the write as one step
@@ -352,7 +752,7 @@ class Session:
         """``GET /api/state``: the record, whether the page that made it is still open, and how many editor pages are."""
         with self.lock:
             return {"state": self.state, "open": self.state_open(), "pages": len(self.pages), "rev": self.rev.rev,
-                    "dir": str(self.dir)}
+                    "dir": str(self.dir), "file": str(self.path)}
 
     def page_stream(self, tab: str, opened: bool) -> None:
         """An editor page opened or closed its event stream (a page that reconnects holds two for a moment)."""
@@ -397,6 +797,324 @@ class Session:
                 self.rev.bump()
             return {"lint": findings}
 
+    def remote_info(self) -> dict:
+        cfg = remote_cfg.load_config()
+        defaults = remote_cfg.presenter_defaults(cfg)
+        return {
+            "configured": remote_cfg.is_configured(),
+            "room": defaults.get("room") or None,
+            "has_backup": bool(cfg.get("backup_relay")),
+            "persistent": bool(defaults.get("persistent")),
+        }
+
+    def trust_deck(self, body: dict | None = None) -> dict:
+        with self.lock:
+            if self.deck is None or self.error:
+                raise HttpError(409, f"cannot trust {self.path.name}: {self.error}")
+            if self.storage == "html":
+                trust.allow_file(self.path, self.deck)
+            self.untrusted = False
+            self.rev.bump("trusted")
+            return {"trusted": True}
+
+    def save(self, body: dict) -> dict:
+        if self.storage == "html":
+            return self.save_html_file(body)
+        return self.save_git(str(body.get("message", "")))
+
+    def save_html_file(self, body: dict) -> dict:
+        with self.lock:
+            if self.deck is None or self.error:
+                raise HttpError(409, f"cannot save {self.path.name}: {self.error}")
+            remote_profile = _load_remote_profile(self.deck)
+            if body.get("force"):
+                try:
+                    self.deck.disk_sha256 = hashlib.sha256(self.path.read_bytes()).hexdigest()
+                except FileNotFoundError:
+                    self.deck.disk_sha256 = None
+            try:
+                html_text = htmldoc.save_html(self.deck, self.path, remote_profile=remote_profile)
+            except DeckChanged as error:
+                raise _HttpErrorWithExtra(409, str(error), conflict=True) from None
+            except DeckError as error:
+                raise HttpError(409, str(error)) from None
+            self.deck.remote_defaults = htmldoc.parse_remote_defaults(html_text)
+            self.written_sha = self.deck.disk_sha256
+            self.clean_doc_sha = self.deck.sha1()
+            self.clean_assets_sha = self.deck.assets_sha()
+            self.dirty = False
+            self.external_conflict = False
+            self.recovery_draft = None
+            self._draft_ops = 0
+            self._pending_asset_refs.clear()
+            self._clear_recovery_draft(clear_assets=True)
+            trust.allow_file(self.path, self.deck)
+            self.untrusted = False
+            self.watcher.resync()
+            self.rev.bump(f"saved {self.path.name}")
+            return {"file": str(self.path), "bytes": len(html_text.encode("utf-8")), "dirty": False}
+
+    def save_as(self, body: dict) -> dict:
+        with self.lock:
+            if self.deck is None or self.error:
+                raise HttpError(409, f"cannot save: {self.error}")
+            raw = str(body.get("path") or "").strip()
+            if not raw:
+                raise HttpError(400, "path is required")
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                target = self.path.parent / target
+            if not target.suffix:
+                target = target.with_suffix(".html")
+            if target.suffix.lower() not in (".html", ".htm"):
+                raise HttpError(400, "save-as path must end in .html")
+            target = target.resolve()
+            public = bool(body.get("public"))
+            no_remote = bool(body.get("no_remote"))
+            strip_notes = bool(body.get("strip_notes"))
+            compact = bool(body.get("compact"))
+            system_fonts = bool(body.get("system_fonts"))
+            remote_profile = None if (public or no_remote) else _load_remote_profile(self.deck)
+            try:
+                html_text = htmldoc.save_html(
+                    self.deck,
+                    target,
+                    remote_profile=remote_profile,
+                    public=public,
+                    no_remote=no_remote,
+                    strip_notes=strip_notes,
+                    compact=compact,
+                    system_fonts=system_fonts,
+                )
+            except DeckError as error:
+                raise HttpError(409, str(error)) from None
+            saved_doc, _ = htmldoc.parse_html(html_text, name=target.name)
+            trust.allow_file(target, saved_doc)
+            self._clear_recovery_draft(clear_assets=True)
+            self._clear_recovery_draft(clear_assets=True, recovery_dir=_recovery_dir_for(target))
+            self._switch_to(target, bump_reason=f"saved as {target.name}")
+            self.untrusted = False
+            return {"file": str(self.path), "bytes": len(html_text.encode("utf-8")), "dirty": False}
+
+    def export_html(self, body: dict) -> dict:
+        with self.lock:
+            if self.deck is None or self.error:
+                raise HttpError(409, f"cannot export: {self.error}")
+            public = bool(body.get("public"))
+            no_remote = bool(body.get("no_remote"))
+            strip_notes = bool(body.get("strip_notes"))
+            compact = bool(body.get("compact"))
+            system_fonts = bool(body.get("system_fonts"))
+            raw_out = str(body.get("out") or "").strip()
+            if raw_out:
+                p = Path(raw_out).expanduser()
+                out_path = p if p.is_absolute() else (self.path.parent / p)
+            else:
+                stem = self.path.stem if self.storage == "html" else self.dir.name
+                suffix = "-public.html" if public else ("-export.html" if self.storage == "html" else ".html")
+                base_dir = self.path.parent if self.storage == "html" else (self.dir / "build")
+                out_path = base_dir / f"{stem}{suffix}"
+            out_path = out_path.resolve()
+            self._guard(out_path)
+            try:
+                result = export_mod.export_html(
+                    self.deck,
+                    out_path,
+                    public=public,
+                    no_remote=no_remote,
+                    strip_notes=strip_notes,
+                    compact=compact,
+                    system_fonts=system_fonts,
+                )
+            except DeckError as error:
+                raise HttpError(409, str(error)) from None
+            self.rev.bump(f"exported {out_path.name}")
+            return {
+                "file": result["file"],
+                "html": result["file"],
+                "bytes": result["bytes"],
+                "leaks_checked": result["leaks_checked"],
+            }
+
+    def recover(self, body: dict) -> dict:
+        with self.lock:
+            if self.storage != "html":
+                raise HttpError(400, "recovery is only available for HTML decks")
+            action = str(body.get("action") or "")
+            if action == "discard":
+                self._clear_recovery_draft(clear_assets=True)
+                self.recovery_draft = None
+                self._draft_ops = 0
+                self._pending_asset_refs.clear()
+                self.rev.bump("discarded recovery draft")
+                return {"recovered": False, "discarded": True, "dirty": self.dirty}
+            if action == "apply":
+                draft = self.recovery_draft or self._read_recovery_draft_file()
+                if not draft or not isinstance(draft.get("doc"), dict):
+                    raise HttpError(404, "no recovery draft available")
+                self.deck.doc = _to_ruamel(draft["doc"])
+                raw_idx = draft.get("asset_index") or {}
+                self.deck.asset_index = {str(k): str(v) for k, v in raw_idx.items()}
+                assets_refs = draft.get("assets_refs") or {}
+                if isinstance(assets_refs, dict) and self.recovery_dir is not None:
+                    for key, info in assets_refs.items():
+                        if key not in self.deck.assets and isinstance(info, dict) and info.get("file"):
+                            blob_path = self.recovery_dir / "assets" / str(info["file"])
+                            if blob_path.is_file():
+                                mime = str(info.get("mime") or "application/octet-stream")
+                                b64 = base64.b64encode(blob_path.read_bytes()).decode("ascii")
+                                self.deck.assets[key] = f"data:{mime};base64,{b64}"
+                                self._pending_asset_refs[key] = info
+                self.deck.findings = self.deck.check()
+                self.error = None
+                self.undo.clear()
+                self.redo.clear()
+                self.recovery_draft = None
+                self._draft_ops = int(draft.get("ops") or 0)
+                self._recompute_dirty()
+                self.rev.bump("recovered unsaved edits")
+                return {"recovered": True, "dirty": self.dirty}
+            raise HttpError(400, "action must be 'apply' or 'discard'")
+
+    def _switch_to(self, target: Path, *, bump_reason: str | None = None) -> None:
+        """Atomically switch this live session to ``target`` (a ``.html`` file or deck folder) under ``self.lock``."""
+        target = Path(target).resolve()
+        if target.is_file() and target.name == "deck.yaml":
+            load_target = target.parent
+        else:
+            load_target = target
+        try:
+            new_deck = Deck.load(load_target)
+        except DeckError as error:
+            raise HttpError(400, str(error)) from None
+
+        self.deck = new_deck
+        self.storage = new_deck.storage
+        self.path = new_deck.path.resolve()
+        self.sidecar = new_deck.sidecar
+        self.dir = (self.sidecar if self._has_sidecar() else self.path.parent) if self.storage == "html" else new_deck.dir.resolve()
+        self.state_dir = state_dir_for(self.path if self.storage == "html" else self.dir)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.recovery_dir = _recovery_dir_for(self.path) if self.storage == "html" else None
+        self.state = self._read_json("state.json") or {}
+        self.measured = None
+        self.undo.clear()
+        self.redo.clear()
+        self.error = None
+        self.bad_text = None
+        self.exported_pdf = None
+        self.external_conflict = False
+        self.dirty = False
+        self._draft_ops = 0
+        self._pending_asset_refs.clear()
+        self.recovery_draft = None
+        self.untrusted = False
+        if self.storage == "html":
+            self.clean_doc_sha = self.deck.sha1()
+            self.clean_assets_sha = self.deck.assets_sha()
+            self.written_sha = self.deck.disk_sha256
+            self.untrusted = not trust.is_trusted(self.path, self.deck)
+            self._load_recovery_draft()
+        else:
+            self.clean_doc_sha = None
+            self.clean_assets_sha = None
+            self.written_sha = hashlib.sha1(self.deck.text.encode("utf-8")).hexdigest()
+            self.untrusted = False
+        self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
+        self.watcher.resync()
+        _update_registry(self)
+        self.rev.bump(bump_reason or f"opened {self.path.name}")
+
+    def new_deck(self, body: dict) -> dict:
+        with self.lock:
+            if self.dirty and not body.get("discard"):
+                raise _HttpErrorWithExtra(409, "unsaved edits in current deck; save or discard first", conflict=True, dirty=True)
+            raw = str(body.get("path") or "").strip()
+            if not raw:
+                raise HttpError(400, "path is required")
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                target = self.path.parent / target
+            target = target.resolve()
+            title = str(body.get("title") or target.stem or "Untitled Deck")
+            if target.suffix.lower() in (".html", ".htm"):
+                self._clear_recovery_draft(clear_assets=True, recovery_dir=_recovery_dir_for(target))
+                create_starter_html(target, title=title)
+            else:
+                from . import guide, weekly, yamlio
+                target.mkdir(parents=True, exist_ok=True)
+                (target / "figures").mkdir(exist_ok=True)
+                slides = [
+                    {"id": "title", "template": "title", "title": title, "subtitle": "", "byline": ""},
+                    {"id": "first", "template": "figure", "title": "Claim…", "takeaway": "So what…"},
+                ]
+                doc = {"livedeck": 1, "meta": {"title": title}, "slides": slides}
+                (target / "deck.yaml").write_text(yamlio.dumps(doc), encoding="utf-8")
+                guide.install(target, weekly=False)
+                weekly.write_wrapper(target, made_by="livedeck new")
+            self._switch_to(target, bump_reason=f"created {target.name}")
+            return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
+
+    def open_deck(self, body: dict) -> dict:
+        with self.lock:
+            if body.get("action") == "reload":
+                if self.dirty and not body.get("discard"):
+                    raise _HttpErrorWithExtra(409, "unsaved edits in current deck; discard to reload", conflict=True, dirty=True)
+                self._switch_to(self.path, bump_reason=f"reloaded {self.path.name}")
+                return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
+
+            raw = str(body.get("path") or "").strip()
+            if not raw:
+                raise HttpError(400, "path is required")
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                target = self.path.parent / target
+            target = target.resolve()
+            if target == self.path.resolve() and not self.dirty:
+                self._switch_to(target, bump_reason=f"reloaded {target.name}")
+                return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
+            if self.dirty and not body.get("discard"):
+                raise _HttpErrorWithExtra(409, "unsaved edits in current deck; save or discard before opening another deck", conflict=True, dirty=True)
+            if not target.exists():
+                raise HttpError(404, f"not found: {target}")
+            self._switch_to(target, bump_reason=f"opened {target.name}")
+            return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
+
+    def dialog_open(self, body: dict) -> dict:
+        if sys.platform != "darwin" or os.environ.get("LIVEDECK_NO_NATIVE_DIALOG") == "1":
+            return {"fallback": True}
+        script = 'POSIX path of (choose file with prompt "Open livedeck presentation")'
+        try:
+            run = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return {"fallback": True}
+        if run.returncode == 0 and run.stdout.strip():
+            return {"path": run.stdout.strip()}
+        err = run.stderr or ""
+        if "User canceled" in err or "-128" in err:
+            return {"cancelled": True}
+        return {"fallback": True}
+
+    def dialog_save(self, body: dict) -> dict:
+        if sys.platform != "darwin" or os.environ.get("LIVEDECK_NO_NATIVE_DIALOG") == "1":
+            return {"fallback": True}
+        default_name = str(body.get("defaultName") or (self.path.with_suffix(".html").name))
+        script = (
+            "on run argv\n"
+            '  POSIX path of (choose file name with prompt "Save presentation as" default name (item 1 of argv))\n'
+            "end run"
+        )
+        try:
+            run = subprocess.run(["osascript", "-e", script, "--", default_name], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return {"fallback": True}
+        if run.returncode == 0 and run.stdout.strip():
+            return {"path": run.stdout.strip()}
+        err = run.stderr or ""
+        if "User canceled" in err or "-128" in err:
+            return {"cancelled": True}
+        return {"fallback": True}
+
     def save_git(self, message: str) -> dict:
         info = self.git_info()
         if info is None:
@@ -418,10 +1136,23 @@ class Session:
     def export(self, final: bool = False, handout: bool = False, out: str | None = None) -> dict:
         if self.port is None:
             raise HttpError(500, "the server port is not known yet")
-        name = out or self._default_pdf_name(handout)
-        target = Path(name) if Path(name).is_absolute() else self.dir / "build" / name
+        if out:
+            p = Path(out)
+            if p.is_absolute():
+                target = p
+            elif self.storage == "html" and not self._has_sidecar():
+                target = self.path.parent / p
+            else:
+                target = self.dir / "build" / p
+        elif self.storage == "html" and not self._has_sidecar():
+            target = self.path.with_name(f"{self.path.stem}-handout.pdf") if handout else self.path.with_suffix(".pdf")
+        else:
+            name = self._default_pdf_name(handout)
+            target = self.dir / "build" / name
         self._guard(target)
         result = export_mod.export_pdf(f"http://127.0.0.1:{self.port}", target, steps="final" if final else "all", handout=handout)
+        self.exported_pdf = target.resolve()
+        result["url"] = "/api/exported-pdf"
         self.rev.bump(f"exported {target.name} ({result.get('pages', '?')} pages, {result['seconds']} s)")
         return result
 
@@ -429,6 +1160,10 @@ class Session:
         """Image files under the deck folder (for the figure picker), newest first."""
         from .model import IMAGE_SUFFIXES
         out = []
+        if self.storage == "html" and not self._has_sidecar():
+            for key, uri in sorted(self.deck.assets.items()) if self.deck else []:
+                out.append({"path": key, "bytes": len(uri), "mtime": 0})
+            return {"files": out[:500]}
         for path in self.dir.rglob("*"):
             rel = path.relative_to(self.dir)
             if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES and not any(part.startswith(".") or part == "build" for part in rel.parts):
@@ -438,12 +1173,33 @@ class Session:
         return {"files": out[:500]}
 
     def upload(self, body: dict) -> dict:
-        """Save a dropped image (base64) under figures/; returns its relative path."""
-        import base64
+        """Save a dropped image (base64) under figures/ (YAML/sidecar) or recovery assets (HTML); returns path / asset_id."""
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(body.get("name") or "figure.png")).strip("-") or "figure.png"
         data = base64.b64decode(str(body.get("data", "")).split(",")[-1])
         if not data:
             raise HttpError(400, "no file data")
+
+        if self.storage == "html" and not self._has_sidecar():
+            with self.lock:
+                if self.deck is None:
+                    raise HttpError(409, f"{self.path.name} does not load")
+                from . import bundle as bundle_mod
+                mime = bundle_mod._guess_mime(Path(name), data)
+                ext = _MIME_EXT.get(mime) or (Path(name).suffix.lower() or ".bin")
+                key = self.deck.add_asset_bytes(data, mime, name=name)
+                digest = key.split(":", 1)[1]
+                if self.recovery_dir is not None:
+                    assets_dir = self.recovery_dir / "assets"
+                    assets_dir.mkdir(parents=True, exist_ok=True)
+                    blob_name = f"{digest}{ext}"
+                    (assets_dir / blob_name).write_bytes(data)
+                    self._pending_asset_refs[key] = {"file": blob_name, "mime": mime, "name": name}
+                self._draft_ops += 1
+                self._recompute_dirty()
+                self._sync_recovery_draft(ops_delta=0)
+                self.rev.bump(f"uploaded {name}")
+                return {"path": key, "asset_id": key}
+
         folder = self.dir / "figures"
         self._guard(folder / name, follow=False)          # figures/ itself linked into a protected folder
         folder.mkdir(exist_ok=True)
@@ -456,8 +1212,15 @@ class Session:
         if not target.exists():
             self._guard(target)
             target.write_bytes(data)
+        rel_path = target.relative_to(self.dir).as_posix()
+        if self.storage == "html" and self.deck is not None:
+            from . import bundle as bundle_mod
+            mime = bundle_mod._guess_mime(target, data)
+            self.deck.add_asset_bytes(data, mime, name=rel_path)
+            self._recompute_dirty()
+            self._sync_recovery_draft(ops_delta=1)
         self.watcher.resync()
-        return {"path": target.relative_to(self.dir).as_posix()}
+        return {"path": rel_path}
 
     def _guard(self, path: Path, follow: bool = True) -> None:
         """409 when the folder ``path`` goes in (and, with ``follow``, ``path`` itself) resolves into a folder that
@@ -472,7 +1235,7 @@ class Session:
     def _figure_el(self, key, figure) -> tuple[dict, dict]:
         from . import figs
         if self.deck is None:
-            raise HttpError(409, f"deck.yaml does not load: {self.error}")
+            raise HttpError(409, f"deck does not load: {self.error}")
         try:
             slide = figs.find_slide(self.deck.resolved(), str(key or ""))
             return slide, figs.pick_figure(slide, str(key or ""), figure or None)
@@ -529,9 +1292,61 @@ class Session:
             self.fig_lock.release()
 
     def _after_figure(self, message: str) -> None:
+        if self.storage == "html":
+            self.fig_refresh({"message": message})
+            return
         with self.lock:
             self.reload(message)
             self.watcher.resync()
+
+    def fig_refresh(self, body: dict | None = None) -> dict:
+        """Refresh embedded asset bytes from ``self.sidecar`` (or ``self.dir``) in memory, update dirty & recovery, bump SSE."""
+        from . import figs
+        with self.lock:
+            if self.deck is None or self.error:
+                raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+            if self.storage != "html":
+                self.reload("fig-refresh")
+                return {"updated": [], "dirty": False, "rev": self.rev.rev}
+            body = body or {}
+            base_dir = (self.sidecar if self._has_sidecar() else (self.path.parent if self.storage == "html" else self.dir)).resolve()
+            if not base_dir.is_dir():
+                raise HttpError(409, f"no sidecar or deck directory found: {base_dir}")
+            raw_srcs: list[str] = []
+            if body.get("src"):
+                raw_srcs.append(str(body["src"]))
+            if isinstance(body.get("srcs"), list):
+                raw_srcs.extend(str(s) for s in body["srcs"] if s)
+            srcs = raw_srcs if raw_srcs else None
+            updated = figs.refresh_html_assets(self.deck, srcs, base_dir=base_dir)
+            if self.recovery_dir is not None and updated:
+                assets_dir = self.recovery_dir / "assets"
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                for rel in updated:
+                    key = self.deck.asset_index.get(rel)
+                    if key and key in self.deck.assets:
+                        raw = self.deck.read_asset_bytes(key)
+                        if raw is not None:
+                            mime = _asset_mime(self.deck, key, raw)
+                            ext = _MIME_EXT.get(mime) or (Path(rel).suffix.lower() or ".bin")
+                            digest = key.split(":", 1)[1]
+                            blob_name = f"{digest}{ext}"
+                            (assets_dir / blob_name).write_bytes(raw)
+                            self._pending_asset_refs[key] = {"file": blob_name, "mime": mime, "name": rel}
+            if body.get("slide") and body.get("figure") and "recipe" in body and body.get("kept_in") == "recipe":
+                figs._sync_html_recipe(self.deck, str(body["slide"]), str(body["figure"]), body.get("recipe"))
+            self.deck.findings = self.deck.check()
+            self._recompute_dirty()
+            self._sync_recovery_draft(ops_delta=1 if updated else 0)
+            msg = str(body.get("message") or (f"refreshed {', '.join(updated[:4])}" if updated else "refreshed figures"))
+            self.watcher.resync()
+            self.rev.bump(msg)
+            return {
+                "rev": self.rev.rev,
+                "updated": updated,
+                "dirty": self.dirty,
+                "asset_index": dict(self.deck.asset_index),
+            }
 
     def figure_before(self, query: dict):
         """The file the last redraw of a figure replaced, for the before/after toggle."""
@@ -541,12 +1356,11 @@ class Session:
             path = figs.previous_file(self.deck, el)
         if path is None:
             return 404, b"no earlier drawing", "text/plain", {}
-        import mimetypes
         return 200, path.read_bytes(), mimetypes.guess_type(str(path))[0] or "application/octet-stream", {}
 
     def _default_pdf_name(self, handout: bool) -> str:
         meta = (self.deck.plain().get("meta") or {}) if self.deck else {}
-        title = str(meta.get("title") or self.dir.name)
+        title = str(meta.get("title") or (self.path.stem if self.storage == "html" else self.dir.name))
         slug = re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower() or "deck"
         return f"{slug}{'-handout' if handout else ''}.pdf"
 
@@ -560,6 +1374,16 @@ def _inline_page(name: str, data: dict, extra: dict | None = None) -> bytes:
         % (str(f.get("family", "")).replace('"', ""), urllib.parse.quote(str(f.get("src", ""))), f.get("weight", 400), f.get("style", "normal"))
         for f in (((data.get("deck") or {}).get("theme") or {}).get("font_faces") or []) if isinstance(f, dict))
     return html.replace("/*LIVEDECK_FONTS*/", faces).replace("/*LIVEDECK_DATA*/null", payload).encode("utf-8")
+
+
+def _asset_mime(deck: Deck, key_or_rest: str, raw: bytes) -> str:
+    uri_key = key_or_rest if key_or_rest.startswith("sha256:") else deck.asset_index.get(key_or_rest, "")
+    uri = deck.assets.get(uri_key, "")
+    m = re.match(r"^data:([^;,]+)", uri, re.IGNORECASE)
+    if m:
+        return m.group(1).strip().lower()
+    from . import bundle as bundle_mod
+    return bundle_mod._guess_mime(Path(key_or_rest) if not key_or_rest.startswith("sha256:") else None, raw)
 
 
 def build_app(session: Session) -> App:
@@ -583,16 +1407,37 @@ def build_app(session: Session) -> App:
         return 200, _inline_page("index.html", session.payload(), {"query": query}), "text/html; charset=utf-8", {}
 
     def files(rest: str, query: dict):
-        target = Path(os.path.abspath(session.dir / rest))     # collapses ".." but keeps links: figures/ may be one
-        if session.dir not in target.parents or not target.is_file():
-            return 404, b"no such file", "text/plain", {}
-        import mimetypes
-        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        stat = target.stat()
-        etag = f'"{stat.st_mtime_ns}-{stat.st_size}"'
-        return 200, target.read_bytes(), ctype, {"Cache-Control": "no-cache", "ETag": etag}
+        with session.lock:
+            base_dir = session.dir
+            deck = session.deck
+            if session.storage == "yaml" or session._has_sidecar():
+                target = Path(os.path.abspath(base_dir / rest))     # collapses ".." but keeps links: figures/ may be one
+                if base_dir in target.parents and target.is_file():
+                    ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+                    stat = target.stat()
+                    etag = f'"{stat.st_mtime_ns}-{stat.st_size}"'
+                    return 200, target.read_bytes(), ctype, {"Cache-Control": "no-cache", "ETag": etag}
+            if deck is not None and (rest.startswith("sha256:") or rest in deck.asset_index):
+                raw = deck.read_asset_bytes(rest)
+                if raw is not None:
+                    ctype = _asset_mime(deck, rest, raw)
+                    etag = f'"{hashlib.sha256(raw).hexdigest()}"'
+                    return 200, raw, ctype, {"Cache-Control": "no-cache", "ETag": etag}
+        return 404, b"no such file", "text/plain", {}
 
     app.raw["/files/"] = files
+
+    def exported_pdf(rest: str, query: dict):
+        with session.lock:
+            pdf = session.exported_pdf
+        if pdf and pdf.is_file():
+            return 200, pdf.read_bytes(), "application/pdf", {
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'inline; filename="{pdf.name}"',
+            }
+        return 404, b"no exported pdf", "text/plain", {}
+
+    app.raw["/api/exported-pdf"] = exported_pdf
 
     def favicon(rest: str, query: dict):
         """A browser (headless Chrome too) asks for the page's icon once: there is none, and no 404 line for it."""
@@ -602,22 +1447,32 @@ def build_app(session: Session) -> App:
 
     app.raw["/favicon.ico"] = favicon
     app.get["/api/deck"] = lambda q: session.payload()
-    app.get["/api/health"] = lambda q: {"ok": True, "rev": session.rev.rev, "dir": str(session.dir)}
-    app.post["/api/op"] = session.apply
-    app.post["/api/ops"] = session.apply
-    app.post["/api/undo"] = lambda b: session.step("undo")
-    app.post["/api/redo"] = lambda b: session.step("redo")
-    app.post["/api/state"] = session.set_state
+    app.get["/api/health"] = lambda q: session.health_info()
+    app.get["/api/remote-info"] = lambda q: session.remote_info()
+    app.post["/api/trust"] = _post_wrap(session.trust_deck)
+    app.post["/api/op"] = _post_wrap(session.apply)
+    app.post["/api/ops"] = _post_wrap(session.apply)
+    app.post["/api/undo"] = _post_wrap(lambda b: session.step("undo"))
+    app.post["/api/redo"] = _post_wrap(lambda b: session.step("redo"))
+    app.post["/api/state"] = _post_wrap(session.set_state)
     app.get["/api/state"] = lambda q: session.state_info()
-    app.post["/api/layout"] = session.set_layout
-    app.post["/api/save"] = lambda b: session.save_git(str(b.get("message", "")))
-    app.post["/api/export"] = lambda b: session.export(bool(b.get("final")), bool(b.get("handout")), b.get("out"))
-    app.post["/api/reload"] = lambda b: (session.reload("reloaded"), {})[1]
+    app.post["/api/layout"] = _post_wrap(session.set_layout)
+    app.post["/api/save"] = _post_wrap(session.save)
+    app.post["/api/save-as"] = _post_wrap(session.save_as)
+    app.post["/api/recover"] = _post_wrap(session.recover)
+    app.post["/api/new"] = _post_wrap(session.new_deck)
+    app.post["/api/open"] = _post_wrap(session.open_deck)
+    app.post["/api/dialog/open"] = _post_wrap(session.dialog_open)
+    app.post["/api/dialog/save"] = _post_wrap(session.dialog_save)
+    app.post["/api/export-html"] = _post_wrap(session.export_html)
+    app.post["/api/export"] = _post_wrap(lambda b: session.export(bool(b.get("final")), bool(b.get("handout")), b.get("out")))
+    app.post["/api/reload"] = _post_wrap(lambda b: (session.reload("reloaded"), {})[1])
     app.get["/api/files"] = lambda q: session.list_files()
-    app.post["/api/upload"] = session.upload
+    app.post["/api/upload"] = _post_wrap(session.upload)
     app.get["/api/figure"] = session.figure_info
-    app.post["/api/figure/set"] = session.figure_set
-    app.post["/api/figure/undo"] = session.figure_undo
+    app.post["/api/fig-refresh"] = _post_wrap(session.fig_refresh)
+    app.post["/api/figure/set"] = _post_wrap(session.figure_set)
+    app.post["/api/figure/undo"] = _post_wrap(session.figure_undo)
     app.raw["/api/figure/before"] = lambda rest, query: session.figure_before(query)
 
     def events(handler, query):
@@ -669,22 +1524,98 @@ def build_app(session: Session) -> App:
     return app
 
 
+# --------------------------------------------------------------------------------------------- server registry ---
+def _servers_dir() -> Path:
+    return cache_dir() / "servers"
+
+
+def _registry_payload(session: Session, port: int) -> dict:
+    return {
+        "pid": os.getpid(),
+        "port": port,
+        "file": str(session.path.resolve()),
+        "dir": str(session.dir.resolve()),
+        "storage": session.storage,
+        "started_at": _now(),
+    }
+
+
+def _register_server(session: Session, port: int) -> Path:
+    from .yamlio import write_atomic
+    sdir = _servers_dir()
+    sdir.mkdir(parents=True, exist_ok=True)
+    reg = sdir / f"{os.getpid()}-{port}.json"
+    write_atomic(reg, json.dumps(_registry_payload(session, port), ensure_ascii=False))
+    session._registry_path = reg
+    with _REGISTRY_LOCK:
+        _ACTIVE_REGISTRIES.add(reg)
+    return reg
+
+
+def _update_registry(session: Session) -> None:
+    if session._registry_path is None or session.port is None:
+        return
+    from .yamlio import write_atomic
+    try:
+        write_atomic(session._registry_path, json.dumps(_registry_payload(session, session.port), ensure_ascii=False))
+    except OSError:
+        pass
+
+
+def _unregister_server(session: Session) -> None:
+    reg = session._registry_path
+    session._registry_path = None
+    if reg is None:
+        return
+    with _REGISTRY_LOCK:
+        _ACTIVE_REGISTRIES.discard(reg)
+    try:
+        reg.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _pid_alive(pid) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def bind_editor(session: Session, port: int = DEFAULT_PORT):
     """(server or None, notes): bind this deck's editor on ``port``, or on the next free port when it is busy, with a
     note saying what holds it.  None when this deck's own editor already answers on ``port`` (no second one there);
     a note too when an editor of this deck runs on another port."""
-    here = str(session.dir)
+    here_dir = str(session.dir)
+    here_file = str(session.path)
     holder = health(port)
-    if holder and holder.get("dir") == here:
+    same_holder = bool(holder) and (
+        holder.get("file") == here_file if session.storage == "html" else holder.get("dir") == here_dir
+    )
+    if same_holder:
         url = f"http://127.0.0.1:{port}/"
-        return None, [f"{session.dir.name} is already served at {url} (projector at {url}present); "
+        label = session.path.name if session.storage == "html" else session.dir.name
+        return None, [f"{label} is already served at {url} (projector at {url}present); "
                       "not starting a second editor (stop that one to restart it)"]
     notes = []
+    target_for_find = session.path if session.storage == "html" else session.dir
     nearby = [*range(port + 1, port + PORT_TRIES), *editor_ports(session.dir)]
-    other = find_running(session.dir, [p for p in dict.fromkeys(nearby) if p != port])
+    other = find_running(target_for_find, [p for p in dict.fromkeys(nearby) if p != port])
+    if not other:
+        other_reg = find_running(target_for_find)
+        if other_reg and not other_reg.endswith(f":{port}"):
+            other = other_reg
     if other:
         notes.append(f"this deck is also served at {other}/: two editors, each with its own undo")
     server = serve(build_app(session), port)
+    _wrap_post_extras(server)
     session.port = server.server_port
     if server.server_port != port:
         what = f"the editor of {holder['dir']} runs there" if holder else "another program listens there"
@@ -704,7 +1635,7 @@ def log_access(server) -> bool:
 
 
 def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, present: bool = False) -> None:
-    session = Session(deck_dir)
+    session = Session(deck_dir, register=True)
     server, notes = bind_editor(session, port)
     for note in notes:
         print(f"livedeck: {note}", flush=True)
@@ -713,12 +1644,14 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
             webbrowser.open(f"http://127.0.0.1:{port}/" + ("present" if present else ""))
         return
     log_access(server)                                  # the published editor only: one on another port logs nothing
+    _register_server(session, server.server_port)
     url = f"http://127.0.0.1:{server.server_port}/"
     threading.Thread(target=session.watcher.run, daemon=True).start()
     n = len(session.deck.plain().get("slides") or []) if session.deck else 0
-    print(f"livedeck: {url}  ({session.dir.name}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
+    label = session.path.name if session.storage == "html" else session.dir.name
+    print(f"livedeck: {url}  ({label}: {n} slides; projector at {url}present; Ctrl-C stops)", flush=True)
     if session.error:
-        print(f"  deck.yaml does not load yet: {session.error}", flush=True)
+        print(f"  {session.path.name} does not load yet: {session.error}", flush=True)
     if open_browser:
         webbrowser.open(url + ("present" if present else ""))
     try:
@@ -726,17 +1659,22 @@ def run(deck_dir: Path, port: int = DEFAULT_PORT, open_browser: bool = True, pre
     except KeyboardInterrupt:
         pass
     finally:
+        session.watcher.stop()
+        _unregister_server(session)
         server.server_close()
 
 
 class Background:
     """A server on a free port in a daemon thread, for exports and tests without a running editor."""
 
-    def __init__(self, deck_dir: Path, port: int = 8900):
-        self.session = Session(deck_dir)
+    def __init__(self, deck_dir: Path, port: int = 8900, *, register: bool = False):
+        self.session = Session(deck_dir, register=register)
         self.app = build_app(self.session)
         self.server = serve(self.app, port)
+        _wrap_post_extras(self.server)
         self.session.port = self.server.server_port
+        if register:
+            _register_server(self.session, self.server.server_port)
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         self.thread.start()
@@ -744,6 +1682,7 @@ class Background:
 
     def close(self) -> None:
         self.session.watcher.stop()
+        _unregister_server(self.session)
         self.server.shutdown()
         self.server.server_close()
 
@@ -755,7 +1694,7 @@ class Background:
 
 
 def health(port: int, timeout: float = 0.3) -> dict | None:
-    """What a livedeck editor on 127.0.0.1:``port`` says of itself (``{ok, rev, dir}``); None when none answers."""
+    """What a livedeck editor on 127.0.0.1:``port`` says of itself (``{ok, rev, dir, file, storage, dirty, pid}``); None when none answers."""
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
@@ -779,12 +1718,57 @@ def editor_ports(deck_dir: Path) -> list[int]:
     return list(dict.fromkeys(ports))
 
 
+def _matches_target(info: dict, target_path: Path, target_real: str, target_yaml: str | None) -> bool:
+    if not isinstance(info, dict):
+        return False
+    info_file = info.get("file")
+    info_dir = info.get("dir")
+    if target_path.suffix.lower() in (".html", ".htm"):
+        return info_file == target_real
+    return (
+        info_dir == target_real
+        or info_file == target_real
+        or (target_yaml is not None and info_file == target_yaml)
+    )
+
+
 def find_running(deck_dir: Path, ports=None) -> str | None:
-    """The base URL of an editor already serving this deck, if any (so the CLI can talk to it); ``ports`` defaults to
-    ``editor_ports``."""
-    target = str(Path(deck_dir).resolve())
-    for port in editor_ports(deck_dir) if ports is None else ports:
+    """The base URL of an editor already serving ``deck_dir`` (folder or ``.html``), if any.
+    When ``ports`` is None, scans ``<cache_dir>/servers/*.json`` first, then falls back to ``editor_ports`` for folders."""
+    target_path = Path(deck_dir)
+    target_real = str(target_path.resolve())
+    target_yaml = str((target_path / "deck.yaml").resolve()) if target_path.is_dir() else None
+
+    if ports is None:
+        sdir = _servers_dir()
+        if sdir.is_dir():
+            for reg_file in sorted(sdir.glob("*.json")):
+                try:
+                    entry = json.loads(reg_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                pid = entry.get("pid")
+                port = entry.get("port")
+                if not _pid_alive(pid):
+                    try:
+                        reg_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+                if not _matches_target(entry, target_path, target_real, target_yaml):
+                    continue
+                if isinstance(port, int) and not isinstance(port, bool):
+                    info = health(port)
+                    if info and info.get("ok") and _matches_target(info, target_path, target_real, target_yaml):
+                        return f"http://127.0.0.1:{port}"
+        if target_path.suffix.lower() in (".html", ".htm"):
+            return None
+
+    probe_ports = editor_ports(target_path if target_path.is_dir() else target_path.parent) if ports is None else ports
+    for port in probe_ports:
         info = health(port)
-        if info and info.get("dir") == target:
+        if info and _matches_target(info, target_path, target_real, target_yaml):
             return f"http://127.0.0.1:{port}"
     return None

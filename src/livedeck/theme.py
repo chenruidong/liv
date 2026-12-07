@@ -104,17 +104,36 @@ def merge(base: dict, override: dict | None) -> dict:
     return out
 
 
-def load_theme(deck_dir: Path, spec, kind: str | None = None) -> dict:
-    """``spec`` is the deck's ``theme`` value: None, a file name relative to the deck folder, or a mapping.  ``kind``
-    is the deck's ``kind``: ``weekly`` starts from the weekly template's look (WEEKLY) instead of the talk's."""
+def _normalize_font_faces(theme: dict, asset_index: dict[str, str] | None = None) -> None:
+    """Normalize ``theme['font_faces']`` entries whether ``src`` is a relative path or ``sha256:...``."""
+    faces = theme.get("font_faces")
+    if not isinstance(faces, list):
+        return
+    normalized = []
+    for f in faces:
+        if not isinstance(f, dict):
+            continue
+        entry = dict(f)
+        src = str(entry.get("src") or "")
+        entry["family"] = str(entry.get("family") or "")
+        entry["src"] = src
+        entry["weight"] = entry.get("weight", 400)
+        entry["style"] = str(entry.get("style") or "normal")
+        if src.startswith("sha256:"):
+            entry.setdefault("asset_id", src)
+        elif asset_index and src in asset_index:
+            entry.setdefault("asset_id", asset_index[src])
+        normalized.append(entry)
+    theme["font_faces"] = normalized
+
+
+def load_theme_dict(raw: dict | None, deck_dir: Path | None = None, *, kind: str | None = None,
+                    asset_index: dict[str, str] | None = None) -> dict:
+    """Resolve an inline theme mapping against DEFAULTS (or WEEKLY when ``kind == 'weekly'``)."""
     from . import yamlio
-    if spec is None:
+    override = yamlio.plain(raw) or {} if raw is not None else {}
+    if not isinstance(override, dict):
         override = {}
-    elif isinstance(spec, str):
-        path = deck_dir / spec
-        override = yamlio.plain(yamlio.load(path)) or {} if path.exists() else {}
-    else:
-        override = yamlio.plain(spec)
     theme = merge(merge(DEFAULTS, WEEKLY) if kind == "weekly" else DEFAULTS, override)
     theme["page"] = list(PAGE)
     # a deck's own `floor` (smallest audience text; 18 unless the theme says: an imported deck sets its original's smallest
@@ -122,7 +141,23 @@ def load_theme(deck_dir: Path, spec, kind: str | None = None) -> dict:
     for key in ("appendix_floor", "annotation_floor"):
         if isinstance(theme.get(key), (int, float)) and isinstance(theme.get("floor"), (int, float)):
             theme[key] = min(theme[key], theme["floor"])
+    _normalize_font_faces(theme, asset_index=asset_index)
     return theme
+
+
+def load_theme(deck_dir: Path | None, spec, kind: str | None = None, *,
+               asset_index: dict[str, str] | None = None) -> dict:
+    """``spec`` is the deck's ``theme`` value: None, a file name relative to the deck folder, or a mapping.  ``kind``
+    is the deck's ``kind``: ``weekly`` starts from the weekly template's look (WEEKLY) instead of the talk's."""
+    from . import yamlio
+    if spec is None:
+        override = {}
+    elif isinstance(spec, str):
+        path = Path(deck_dir) / spec if deck_dir is not None else None
+        override = yamlio.plain(yamlio.load(path)) or {} if (path is not None and path.exists()) else {}
+    else:
+        override = yamlio.plain(spec)
+    return load_theme_dict(override, deck_dir, kind=kind, asset_index=asset_index)
 
 
 def role_style(theme: dict, role: str, *overrides: dict | None) -> dict:

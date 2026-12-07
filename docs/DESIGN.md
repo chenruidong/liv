@@ -1,4 +1,4 @@
-# livedeck: design (v1, 2026-10-06)
+# livedeck: design (v2, 2026-12-06)
 
 Decided from a three-way design panel (speed / communication coach / ownership) and two judges; the panel's full
 synthesis is in `docs/DESIGN_PANEL.md`. Changes the lead made are marked *(lead)*.
@@ -52,12 +52,17 @@ font too small, built for the author's own iteration rather than for an audience
     box width / figure width; below 14 pt printed is an error with fixes "crop one panel" or "split into n slides".
 11. **Provenance inline on the figure** (`source`, `recipe`, `sha`); `cite` auto-fills from `source` when absent.
 12. **Deck-level `agenda`;** agenda slides pick `focus` by id; `extends` copies a slide for variants.
-13. **Fonts** *(lead)*: Liberation Serif (Times metrics) for titles and Liberation Sans (Helvetica metrics) for the
-    rest, vendored under `web/fonts/` (OFL). They reproduce the talk's look exactly, so nothing changes visibly, and
-    Chrome embeds them in the PDF. Carlito is bundled for the v0 (Calibri) theme. Inter and Space Grotesk (SIL OFL, variable, from
-    github.com/google/fonts) are bundled for imported Claude Slides decks (decision 25).
-14. **Dependencies.** Runtime: Python 3.11+, ruamel.yaml, Pillow, a Chromium-family browser. Dev only *(lead)*: pytest,
-    pypdf (page-size assertions), Playwright (UI tests). Nothing to build for the web page: vanilla ES modules.
+13. **Fonts** *(lead)*: Liberation Serif (Times metrics) for titles, Liberation Sans (Helvetica metrics) for the
+    rest, and Liberation Mono for monospace stacks, vendored under `web/fonts/` (OFL). They reproduce the talk's look
+    exactly, so nothing changes visibly, and Chrome embeds them in the PDF. Carlito is bundled for the v0 (Calibri)
+    theme. Inter and Space Grotesk (SIL OFL, variable, from github.com/google/fonts) are bundled for imported Claude
+    Slides decks (decision 25). Every vendored TTF also ships a pre-converted `.woff2` beside it (`NOTICE.md`), so
+    standalone `.html` decks embed only the exact families, weights, and styles the deck uses without requiring
+    `fonttools` or `brotli` at runtime.
+14. **Dependencies.** Runtime: Python 3.11+, ruamel.yaml, Pillow, a Chromium-family browser. Zero extra runtime
+    dependencies for WOFF2 bundling or widgets. Dev only *(lead)*: pytest, pypdf (page-size assertions), Playwright
+    (UI tests). Nothing to build for the web page: vanilla ES modules (bundled into a single IIFE for `file://`
+    standalone `.html` export).
 15. **Layout by computed boxes** *(lead)*: every template computes a box in pt for each of its elements; a pinned box
     replaces the computed one without reflowing siblings; everything is absolutely positioned on a 960 x 540 pt stage
     scaled with `transform: scale(k)`. The measured page model is therefore the boxes plus measured text overflow.
@@ -437,6 +442,54 @@ font too small, built for the author's own iteration rather than for an audience
       filters, blend modes, `backdrop-filter`, masks and `clip-path` shapes (the element is drawn without them), a run's
       own weight or colour inside a line (the largest part's is used, and counted), `content: counter()`, background
       images, several stages on one page, and a platform without Chrome and a pipe (Windows).
+32. **Self-contained `<html data-livedeck="2">` as a first-class artifact alongside folder mode** *(2026-12-06)*.
+    Standalone talks should double-click to present offline in any browser with zero server, yet stay lossless and
+    editable in livedeck without splitting into two formats. `bundle.py` + `htmldoc.py` emit `<html data-livedeck="2">`
+    holding the editable source (`#livedeck-doc`), SHA-256 deduplicated base64 assets (`#livedeck-assets`, preserving
+    original bytes by default or optional `--compact` WebP when smaller while keeping DPI metadata), selective WOFF2
+    `@font-face` rules (`#livedeck-fonts`, omitted under `--system-fonts`), `@scope`-isolated widget CSS
+    (`#livedeck-widget-css`), optional vendored `slides-remote` (`#livedeck-remote-js`), and an ES-module-free IIFE
+    runtime (`#livedeck-runtime-js`) so `file://` playback runs with zero CORS or network errors. `render.js` remains
+    the single layout/render engine everywhere via `fileUrl(src, el, opts)`. Opening and saving an older livedeck
+    `.html` preserves `#livedeck-doc` and `#livedeck-assets` while upgrading CSS/runtime in place. Folder mode
+    (`deck.yaml`, `kind: weekly`, `figures/<id>/draw.py`, `livedeck build`, `livedeck fig`) keeps its exact workflow
+    and can export standalone `.html` with an optional `sidecar: {dir}` link (`livedeck build --html`).
+33. **Keynote-style explicit save, recovery journal, and CLI-to-server routing** *(2026-12-06)*. Re-bundling a whole
+    multi-megabyte `.html` file on every click or keystroke would cause stalls and risk partial-file loss. Therefore
+    `.html` sessions edit in memory with a `• Edited` dirty indicator (`clean_doc_sha` + `clean_assets_sha`) and write
+    a crash-recovery snapshot (`draft.json` + `journal.jsonl` + pending blobs) under `~/.cache/livedeck/recovery/`,
+    never creating `.livedeck/` beside a user's `.html` file (e.g. in `~/Downloads`). Explicit `⌘S` / `⇧⌘S` flushes
+    pending edits and notes, checks `disk_sha256` under `deck_lock`, re-parses the generated HTML to verify round-trip
+    equivalence (`verify_roundtrip`), and writes atomically via `os.replace()`. When an editor server is running for a
+    deck (`<cache_dir>/servers/<pid>-<port>.json` -> `server.find_running`), CLI commands (`op`, `callout`, `show`,
+    `lint`, `outline`, `sel`, `export`, `shot`, `fig` via `/api/fig-refresh`) route through the live server so agent
+    ops and unsaved browser edits never collide.
+34. **First-class `type: html` interactive widgets with `@scope` isolation and trust gate** *(2026-12-06)*. Interactive
+    demos (sliders, live `<canvas>`, psychophysics fits, phone-controlled widgets) live natively as `extras` with
+    `type: "html"`, `box`, `html`, scoped `css`, optional `js` (`mount(root, ctx)` returning `{onStep, onAction,
+    destroy}`), `poster`, and `controls`. Widget CSS is wrapped in `@scope ([data-slide="..."] [data-el="..."] >
+    .widget-root)` with `:root`/`html`/`body` rewritten to `:scope`; thumbnails never execute widget scripts. In the
+    editor, `.widget-shield` enables normal select/drag/resize/marquee (preserving live `<canvas>` DOM during
+    drag/resize), while double-click or **Interact** unlocks live controls (`Esc` exits), and `#ins-widget-code` edits
+    code via `set_html` with `expect`. Because a downloaded `.html` could carry widget XSS (`<img onerror=...>` or
+    `js`), untrusted files gate raw `el.html` and `el.js` behind `trust.py` (`~/.config/livedeck/trusted.json`,
+    auto-trusted on local save/create/import, approved via editor banner or `livedeck allow FILE.html`), while foreign
+    HTML imports (`livedeck import`) continue running strictly inside `htmlrender.Sandbox`.
+35. **Native `slides-remote` integration, derived credentials, and `--public` leak verification** *(2026-12-06)*.
+    `remote.js` is vendored from `slides-remote` and wired into `/present` and standalone `.html` via
+    `SlideRemote.init(...)`, connecting `controls` and `onAction` to `type: html` widgets, `#remote-dot`, laser/spotlight,
+    slide picker, speaker notes, and the Phone Simulator. Local relay settings (`PRIMARY_RELAY`, `BACKUP_RELAY`,
+    `PRESENTER_KEY`) come from env / `~/.config/livedeck/remote.json` / optional read-only `.env`, and `⌘S` embeds
+    only relay URLs plus SHA-256 derived `room` (`pk_...`) and `token` (never raw `PRESENTER_KEY`). **Export Public
+    HTML** (`--public`, optional `--strip-notes`) emits `{ publicMode: true }` and enforces `assert_no_public_leaks`
+    before touching disk.
+36. **Browser-presents, Open-With-edits UX (`Livedeck.app` & `livedeck open`)** *(2026-12-06)*. Double-clicking a
+    `.html` deck in Finder opens the default browser directly to present offline; right-click **Open With → Livedeck**
+    runs `Livedeck.app` (`LSHandlerRank = Alternate` for `public.html`) which launches `livedeck open FILE.html` (reusing
+    an existing editor server or starting one). The editor top bar adds `File ▾` (`New…`, `Open… ⌘O`, `Save ⌘S`,
+    `Save As… ⇧⌘S`, `Export Public HTML…`, `Export PDF ⌘E`) using native macOS `osascript` file dialogs with a
+    `<dialog id="path-dialog">` fallback. `livedeck import FILE -o talk.html` imports directly to a self-contained v2
+    `.html` deck.
 
 ## Spec: `deck.yaml`
 
@@ -565,8 +618,12 @@ sans Liberation Sans, mono Liberation Mono. Keys that decks made by `import` use
 | missing_source | a figure with neither source nor recipe | fill source |
 | stale_figure | recipe or inputs newer than `sha`; a cached figure's original changed (warning) | redraw; `livedeck add` again |
 
+| widget_bounds | `type: html` box extends outside 960 x 540 slide (warning) | resize/move box |
+| widget_empty | `type: html` has empty html, js, and no poster (warning) | add markup/js/poster |
+| widget_syntax | widget JS fails syntax check or runtime `widget_error` (error) | fix JS in inspector |
+
 Weekly decks run overflow, min_pt (annotations 14), title_lines, figure_text, too_many (2 figures), missing_source,
-stale_figure and four rules of their own:
+stale_figure, widget rules (`widget_bounds`, `widget_empty`, `widget_syntax`), and five rules of their own:
 
 | rule | threshold | fix |
 | --- | --- | --- |
@@ -583,7 +640,12 @@ stale_figure and four rules of their own:
 2. Editing loop: ops with expect, inline text, N/T/A, steps, agenda focus, font stepper, undo/redo, notes pane, lint
    panel, filmstrip reorder, add/duplicate/delete slides, Save = git commit.
 3. Geometry: drag, resize, snap, inspector, extras, figure drop and crop; outline view; handout; shot/show for agents.
-4. Later: PPTX export from the page model, multi-select align/distribute, visual diff between commits, recipes GUI.
+4. **v2 HTML-first (2026-12-06):** `<html data-livedeck="2">` single-file bundling (`bundle.py`, `htmldoc.py`, selective
+   WOFF2, `--compact` WebP, runtime upgrade), `Deck` dual storage + sidecar builds, Keynote save semantics + recovery
+   journal + running-server CLI routing, `type: html` widgets (`widgets.js`, `@scope`, Interact mode, code inspector,
+   trust gate), native `slides-remote` integration + derived credentials + `--public` leak verification, `livedeck open`,
+   `livedeck import ... -o talk.html`, and macOS `Livedeck.app` (`LSHandlerRank = Alternate`).
+5. Later: PPTX export from the page model, multi-select align/distribute, visual diff between commits, recipes GUI.
 
 ## Cut
 

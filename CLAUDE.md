@@ -1,10 +1,11 @@
 # livedeck: guide for Claude Code working in this repository
 
-livedeck is a browser editor that turns figures into a presentation. A deck is a folder with `deck.yaml`; the
-server edits it through ops, the browser renders it, headless Chrome prints the PDF. The user (Ruidong Chen,
-neuroscientist) edits decks with Claude Code. This file is about changing livedeck itself. The guide for Claude Code
-editing a *deck* is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck as `CLAUDE.md`. Weekly
-decks (`kind: weekly`, the lab's template; `livedeck new --weekly`) get `src/livedeck/web/CLAUDE_WEEKLY.md` instead,
+livedeck is a browser editor and offline presentation format that turns figures and interactive widgets into a
+presentation. A deck is either a self-contained `<html data-livedeck="2">` file (double-click to present offline in any
+browser, right-click **Open With → Livedeck** or `livedeck open` to edit) or a folder with `deck.yaml`; the server edits
+either through ops, `render.js` renders it, headless Chrome prints the PDF. The user (Ruidong Chen, neuroscientist)
+edits decks with Claude Code. This file is about changing livedeck itself. The guide for Claude Code editing a *deck*
+is `src/livedeck/web/CLAUDE_DECK.md`; `livedeck new` copies it into each deck folder as `CLAUDE.md`. Weekly decks (`kind: weekly`, the lab's template; `livedeck new --weekly`) get `src/livedeck/web/CLAUDE_WEEKLY.md` instead,
 the procedure for building one in a conversation from figure paths through the figure cache (`cache.py`). How a
 session that is not in a deck yet makes one (from an analysis repository, or from a .pptx) is
 `src/livedeck/web/CLAUDE_MAKING.md`, printed by `livedeck guide --print making`; no guide names a path of one
@@ -42,9 +43,11 @@ Every command run on an example folder creates a gitignored `.livedeck/` there; 
 ## Read before changing a JSON shape
 
 `docs/CONTRACT.md` is the agreement between the Python modules and the browser: §1 resolved deck JSON
-(`Deck.resolved()` in `model.py`, weekly slides included), §2 ops (`ops.py`), §3 server routes, §4 measured layout,
+(`Deck.resolved()` in `model.py`, weekly slides and `type: html` widgets included), §2 ops (`ops.py`), §3 server routes, §4 measured layout,
 §5 lint findings, §6 CLI, §7 rendered DOM, §8 figures (`protect`, the figure provider protocol, `fig`; `figs.py`; the
-figure cache and its built-in provider; `cache.py`). `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
+figure cache and its built-in provider; `cache.py`), §9 native `<html data-livedeck="2">` format & dual storage,
+§10 Keynote save semantics & running-server CLI routing, §11 `type: html` widgets & trust gate, §12 `slides-remote` &
+`--public` leak verification, §13 `Livedeck.app` & import-to-HTML. `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
 touches `model.py`, `render.js`, `editor.js`, `lint.py` and the tests together; change the contract text in the same
 commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_ops.py`.
 
@@ -70,39 +73,49 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
   the stage. Word budget 30 warn / 50 error.
 - **Lint is a badge, never a blocker.** Only `livedeck lint` turns errors into an exit code.
 
-## Ops, undo, and writing the file
+## Ops, undo, and writing the deck (dual storage & running-server routing)
 
-- Every op that changes existing text, a box or notes carries `expect` (what the caller saw). `ops.apply` refuses a
-  stale one (`OpError`, HTTP 409) and writes nothing. Lint fixes carry `expect` too.
-- The server then calls `Deck.save()`, which dumps the ruamel document, reloads the text and refuses to write unless it
-  parses to the same data (so a round-trip bug cannot corrupt a deck), then writes atomically (`yamlio.write_atomic`).
-- Undo/redo restore the exact previous file text and refuse when `deck.yaml` changed since (a hand edit or Claude).
-- The watcher polls `deck.yaml`, `theme.yaml` and the figure folders every 0.3 s; the server's own writes are
-  recognised by their SHA and not reloaded. A YAML error keeps the last good deck and sends `error` with the line.
-- Ops are applied atomically as a list; each is journalled to `.livedeck/journal.jsonl`.
+- Every op that changes existing text, a box, widget code (`set_html`), or notes carries `expect` (what the caller saw).
+  `ops.apply` refuses a stale one (`OpError`, HTTP 409) and writes nothing. Lint fixes carry `expect` too.
+- `Deck.load`/`Deck.save()` handle both folder (`storage = "yaml"`) and standalone HTML (`storage = "html"`, `htmldoc.py` +
+  `bundle.py`): YAML saves verify reload equivalence before `yamlio.write_atomic`; HTML saves bundle `<html data-livedeck="2">`,
+  re-parse `#livedeck-doc` and `#livedeck-assets` via `htmldoc.verify_roundtrip`, check `disk_sha256` under `deck_lock`
+  (`<cache_dir>/locks/` for `.html` files so no `.livedeck/` folder is created beside `.html`), and write atomically.
+- In HTML mode, the browser editor uses Keynote-style explicit `⌘S` Save / `⇧⌘S` Save As with an in-memory working copy,
+  a `• Edited` dirty indicator, and a crash-recovery snapshot (`<cache_dir>/recovery/`). When an editor server is running
+  for a deck (`server.find_running` via `<cache_dir>/servers/<pid>-<port>.json`), CLI `op`, `callout`, `show`, `lint`,
+  `outline`, `sel`, `export`, `shot`, and `fig` (via `/api/fig-refresh`) route through the running server so agent ops and
+  unsaved browser edits never collide.
+- Folder decks keep immediate-write-on-op (`Session.catch_up` + watcher polling `deck.yaml`/`theme.yaml`/figures every 0.3 s);
+  a folder deck can also export standalone `.html` with `sidecar: {dir}` (`livedeck build --html OUT.html`,
+  `livedeck export DIR --html`), allowing `livedeck fig talk.html` to redraw in the sidecar folder and refresh `#livedeck-assets`.
+- Undo/redo restore the exact previous snapshot/file state and refuse when `deck.yaml` changed since (folder mode).
+- Ops are applied atomically as a list; each is journalled to `journal.jsonl` under `state_dir_for(target)`.
 - Several writers share a deck (parallel agents, the editor, a redraw). `Deck.save()` refuses (`DeckChanged`) when
-  deck.yaml is no longer the text it was read from, checking and writing under the deck lock (`model.deck_lock`:
-  threads, and an flock on `.livedeck/lock` across processes). A writer holding ops goes through `ops.commit`, which
-  reads the file again and re-applies them (`expect` refuses a real conflict); the server reads the file before each
-  op (`Session.catch_up`) instead of waiting for the watcher. Every new writer of deck.yaml goes through these.
-  `livedeck build` (`build.py`, CONTRACT §6) is such a writer in a deck that has a `deck.py`: it writes through
-  `Deck.save()`, replaces a deck.yaml only while that still fits the stamp the build put in it (`meta.built`, a hash of
-  the deck's data), refuses an edited one and names the edits, and keeps what it replaces under `.livedeck/build/`;
-  `build --init` writes only that stamp, the same way, into a deck that has no `deck.py` yet. `build --keep-edits`
-  (`writeback.py`) is the one writer of a deck's source: it writes the edits of deck.yaml into the file `deck.py`
-  names (`# fixed: slides.json`), all or none, each with the last-built value as its `expect`, atomically under the
-  deck lock and in the file's own layout; `deck.py` must then print exactly the deck wanted or the file is put back;
-  deck.yaml follows through `Deck.save()` against the text the edits were read from. The server and the editor never
-  write a source.
+  the target changed on disk since it was read, checking and writing under `model.deck_lock`. A CLI writer holding ops
+  goes through `ops.commit`, which reads the file again and re-applies them (`expect` refuses a real conflict).
+  `livedeck build` (`build.py`, CONTRACT §6) writes through `Deck.save()` in a deck with `deck.py`, stamped with `meta.built`.
+
+## Widgets, trust gate & remote export
+
+- First-class `type: html` widgets (`model.py`, `ops.py`, `widgets.js`) render inside `.el-html > .widget-root` with
+  `@scope`-isolated CSS (`:root`/`html`/`body` -> `:scope`), `mount(root, ctx)` lifecycle (`onStep`, `onAction`, `destroy`),
+  editor selection shield vs Interact mode, code inspector (`set_html`), and `/print` PDF wait.
+- Downloaded or externally modified `.html` decks with widget HTML/JS are gated by `trust.py` (`trusted.json`,
+  `scripts_digest` over `(slide_id, el_id, html, css, js)`); approve via the editor banner or `livedeck allow FILE.html`.
+  Never bypass `htmlrender.Sandbox` for foreign HTML imports (`livedeck import external.html`, even with `-o talk.html`).
+- `slides-remote` is vendored in `web/remote/` (`remote_sync.py`) and configured via `remote_cfg.py` (env -> `~/.config/livedeck/remote.json` -> optional read-only `.env`).
+  Presenter saves embed only derived `room`/`token` (`pk_...`) and relay URLs (never raw `PRESENTER_KEY`).
+  `livedeck export --public` / **Export Public HTML…** enforces `remote_cfg.assert_no_public_leaks` before writing.
 
 ## Where state lives
 
-Per deck, in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` (slide, step, selection open in the
-editor), `layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `lock` (the deck's write lock), `guide-<time>/`
-(guide files `livedeck guide` replaced), `figs/<stem>-<hash>/` (what each `livedeck fig`
-replaced, for `--undo`, and the last `diff.png`). Exports go to `<deck>/build/` (PDFs are
-gitignored; the repo keeps no golden PDFs). In server memory only: the undo and redo stacks, the revision counter, the
-SSE subscribers. Browser-only: the projector's last slide in `localStorage`.
+For folder decks, per deck in `<deck>/.livedeck/` (gitignored, never edit by hand): `state.json` (selection record),
+`layout.json` (measured boxes), `lint.json`, `journal.jsonl`, `lock`, `guide-<time>/`, `figs/<stem>-<hash>/`.
+For standalone `.html` decks, state never pollutes the `.html` file's folder: `state_dir_for` stores `state.json`,
+`layout.json`, `journal.jsonl`, locks, recovery drafts (`recovery/`), and server registry (`servers/`) under
+`LIVEDECK_CACHE_DIR` / `$XDG_CACHE_HOME/livedeck` (default `~/.cache/livedeck/`). Exports go to `<deck>/build/` for
+folders or beside the `.html` when standalone. Browser-only: the projector's last slide in `localStorage`.
 
 ## Imports keep the original's look
 
@@ -124,9 +137,9 @@ The extractor knows no deck's names (no `SLIDES`, no `show()`). An HTML file fro
 ## Conventions
 
 - Web: vanilla ES modules, no build step, no npm, no framework. The page data is inlined into the HTML by
-  `server._inline_page` (`/*LIVEDECK_DATA*/null`), then updates arrive over `/events`.
-- Python 3.11+, stdlib `http.server` (`httpbase.py`), `ruamel.yaml` for every read and write of a deck (never PyYAML,
-  never `yaml.dump`; use `yamlio`), Pillow for image sizes and the importer's crop detection. No numpy, no pandas.
+  `server._inline_page` (`/*LIVEDECK_DATA*/null`), then updates arrive over `/events`. Standalone `.html` decks inline
+  `render.js` + `widgets.js` + `present.js` into a single IIFE (`#livedeck-runtime-js`) with zero ES module network imports.
+- Python 3.11+, stdlib `http.server` (`httpbase.py`), `ruamel.yaml` for every read and write of YAML decks, `htmldoc.py` + `bundle.py` for `<html data-livedeck="2">` decks, Pillow for image sizes, WebP `--compact`, and the importer's crop detection. No numpy, no pandas, no `fonttools`/`brotli` at runtime (WOFF2 fonts are pre-converted in `web/fonts/`).
   pypdf and Playwright are test-only. Fonts are vendored under `web/fonts/` (OFL), so nothing needs the network.
 - The server listens on 127.0.0.1 and accepts local requests, or the tailnet node's owner through `tailscale serve`
   (`httpbase.Tailnet`, CONTRACT §3); POSTs need the header `X-Livedeck: 1`.

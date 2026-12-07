@@ -1,14 +1,17 @@
 # livedeck
 
-A fast browser editor that turns figures into a presentation. The deck is one plain-text file, `deck.yaml`, so you can
-edit it in the browser, in any editor, or with Claude Code, and the other views follow within a second.
+A fast browser editor and offline presentation format that turns figures and interactive HTML widgets into a
+presentation. A deck can be either a self-contained single-file `<html data-livedeck="2">` presentation (double-click to
+present offline in any browser with zero server, right-click **Open With → Livedeck** or run `livedeck open` to edit)
+or a plain-text `deck.yaml` folder for code-linked figures and weekly meetings.
 
 ## What it is
 
-You bring figures; livedeck gives you a presentation with one message per slide: a claim as the title, one big figure,
-a takeaway bar, and everything dense in the speaker notes. The browser is the layout engine: one renderer
-(`web/js/render.js`) draws the editor, the projector window and the PDF, so what you edit is what you present. The PDF
-is printed by headless Chrome from that same page, in a second or two.
+You bring figures (and optional live `type: html` demos); livedeck gives you a presentation with one message per slide:
+a claim as the title, one big figure, a takeaway bar, and everything dense in the speaker notes. The browser is the
+layout engine: one renderer (`web/js/render.js`) draws the editor, the projector window, the standalone `.html` player,
+and the PDF, so what you edit is what you present. The PDF is printed by headless Chrome from that same page, in a
+second or two.
 
 ## Why it looks the way it does
 
@@ -46,9 +49,20 @@ Without installing, `PYTHONPATH=src .venv/bin/python -m livedeck ...` runs the s
 ## Quick start
 
 ```bash
-livedeck new mydeck --from path/to/figures    # one figure slide per image, plus a title slide
-livedeck serve mydeck                         # editor at http://127.0.0.1:8781/ (opens your browser)
-livedeck export mydeck                        # PDF to mydeck/build/mydeck.pdf
+# Single-file HTML-first deck (double-click presents offline; `open` launches editor)
+livedeck new talk.html --from path/to/figures  # self-contained <html data-livedeck="2">
+livedeck open talk.html                         # opens editor (reusing running server if any)
+livedeck export talk.html --html --public -o talk-public.html  # zero-leak public HTML
+livedeck export talk.html                       # PDF beside talk.html
+
+# Folder deck (code-linked figures, weekly template, git history)
+livedeck new mydeck --from path/to/figures      # one figure slide per image, plus a title slide
+livedeck serve mydeck                           # editor at http://127.0.0.1:8781/ (opens your browser)
+livedeck export mydeck                          # PDF to mydeck/build/mydeck.pdf
+livedeck export mydeck --html -o talk.html      # export folder deck to self-contained .html
+
+# macOS Finder integration: double-click .html -> browser; right-click Open With -> Livedeck -> editor
+livedeck install-app                            # installs ~/Applications/Livedeck.app (LSHandlerRank = Alternate)
 ```
 
 ### From a PowerPoint, Google Slides, Keynote or Claude Slides deck
@@ -93,8 +107,9 @@ import never replaces a deck you have edited.
 ### From an HTML deck
 
 ```bash
-livedeck import talk.html -o mydeck           # runs the page, presses its key, writes a deck folder
-livedeck import talk.html -o mydeck --stage '#frame' --key PageDown     # when it cannot tell which box or which key
+livedeck import external.html -o talk.html    # runs in sandbox and outputs a self-contained <html data-livedeck="2">
+livedeck import external.html -o mydeck       # runs the page, presses its key, writes a deck folder
+livedeck import external.html -o mydeck --stage '#frame' --key PageDown     # when it cannot tell which box or which key
 ```
 
 A deck made as one HTML file (a script draws the slides) is run to be read, so the page runs in a sandbox that reaches
@@ -106,6 +121,23 @@ the same free-slide deck a .pptx gives, checked in the same way. Importing twice
 that starts, a counter) is not a step: the slide shows how it opens and its notes name what changed. A monospace stack is
 drawn in the vendored Liberation Mono, a weight or colour that changes inside one line takes the largest part's, and
 the import prints each of these. It needs Chrome or Chromium (the same one `livedeck export` uses) on macOS or Linux.
+
+### Interactive `type: html` widgets & Phone Remote
+
+Slides can include first-class `type: html` widget boxes (`extras` with `type: "html"`, `box`, `html`, `@scope`-isolated
+`css`, optional `js` exporting `mount(root, ctx)`, optional `poster`, and `controls`). In the editor, widgets have a
+selection shield by default for clicking/dragging/resizing; **double-click** (or click **Interact** in the inspector)
+to operate live sliders, buttons, and canvases, and press **Esc** (or click outside) to exit Interact mode. Edit
+widget code directly in the inspector (`HTML`, `CSS`, `JS` → **Apply Code**), or via `livedeck op ... set_html`.
+Downloaded `.html` files containing widget scripts or markup start untrusted until approved via the editor trust
+banner (**Allow & Run Scripts**) or `livedeck allow FILE.html`.
+
+Both `/present` and standalone `.html` decks wire [`slides-remote`](https://github.com/chenruidong/slides-remote)
+(`SlideRemote.init`) natively (`R` or **Remote** button + status dot `#remote-dot`, slide picker, speaker notes, timer,
+touchpad laser/spotlight, Phone Simulator drawer, and declarative widget `controls`). Configure local relay credentials
+via env (`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`) or `~/.config/livedeck/remote.json`; `⌘S` embeds only relay
+URLs and derived `room`/`token` (never raw `PRESENTER_KEY`), and `livedeck export ... --html --public` (or **File →
+Export Public HTML…**) strips remote secrets and enforces an automated zero-leak check before writing.
 
 ### The projector
 
@@ -151,9 +183,11 @@ the editor on 8781 logs which kind of request came from which device (never what
   or a key that does nothing (Cmd-Z with nothing to undo, N with no text selected, `[` at the floor). A red message
   says why an edit was not saved (deck.yaml changed under it: your text and "Apply anyway"; deck.yaml does not load)
   or why an undo, a redraw, an upload, a save or an export failed.
-- **Top bar:** Undo, Redo, Present, Export PDF, Save (a git commit of the deck files), Talk view (just the slide) and `?`.
-  Export PDF reads "Exporting…" while it prints, then "Open PDF" beside it opens the file (`build/`); the status pill
-  shows the commit a Save made.
+- **Top bar:** `File ▾` menu (`New…`, `Open… ⌘O`, `Save ⌘S`, `Save As… ⇧⌘S`, `Export Public HTML…`, `Export PDF ⌘E`),
+  `• Edited` / `Saved` indicator (HTML decks use Keynote-style explicit `⌘S` Save with local crash recovery), Undo,
+  Redo, Present, Remote (`R`), Export PDF, Save, Talk view, and `?`.
+  Export PDF reads "Exporting…" while it prints, then "Open PDF" beside it opens the file (`build/` for folders, or
+  beside the `.html` file).
   The chip "Claude sees: p6 · auc" is what "this" means to Claude Code: the page and the element you last selected
   (the slide alone after Esc). With two editor windows it follows the one you last clicked in, and the other says so.
 
@@ -169,8 +203,9 @@ the editor on 8781 logs which kind of request came from which device (never what
 | `,` `.` | previous / next step (rolls over to the previous / next slide); Up / Down with nothing selected: slides |
 | Alt-`1`-`6`, Alt-N | template: title, figure, agenda, text, appendix, free (weekly decks: last week, this week, overview, point, summary, free); add a slide (weekly: a point of this section) |
 | Shift-S | split the body lines into one step each |
+| Double-click widget, `Esc` | enter Interact mode on a `type: html` widget (or click Interact in the inspector) to operate live controls; `Esc` (or click outside) exits Interact mode |
 | Cmd-Z (or Ctrl-Z), Shift-Cmd-Z | undo, redo |
-| Cmd-S, Cmd-E, Cmd-D | save (git commit); export PDF; duplicate selected element(s), or duplicate slide when nothing is selected |
+| Cmd-S, Shift-Cmd-S, Cmd-O, Cmd-E, Cmd-D | save (`⌘S`: writes `.html` or git commit), Save As…, Open…, export PDF, duplicate selected element(s) or slide |
 | Cmd-C, Cmd-X, Cmd-V, Cmd-A | copy / cut / paste selected element(s) across slides; select all unlocked elements on the slide |
 | Cmd-B, Cmd-I, Cmd-U, Alt-Cmd-C/V | bold, italic, underline; copy style / paste style |
 | Cmd-G, Shift-Cmd-G, Cmd-L | group / ungroup elements; lock / unlock selected element(s) |
@@ -178,7 +213,7 @@ the editor on 8781 logs which kind of request came from which device (never what
 | Cmd-F, Cmd-K, Cmd-= / -, Cmd-0 | deck-wide find & replace; command palette; zoom in / out / fit (Cmd+wheel zooms, Space+drag pans) |
 | Alt-drag, Shift-drag, Right-click | duplicate on drag; constrain move to horizontal/vertical axis (Shift snaps rotate 15°, line endpoints 45°); context menu on elements and filmstrip slides |
 | Drag an arrow / endpoints | moves it, or drags its start/end handles (arrow keys nudge it) |
-| `P`, Tab, `Z` | projector window (`G` go to slide, `O` slide overview grid, `N` presenter notes + timer + next preview, `P` laser pointer, `B` blackout, `W` whiteout); talk view; back-row preview |
+| `P`, `R`, Tab, `Z` | projector window (`G` go to slide, `O` slide overview grid, `N` presenter notes + timer + next preview, `P` laser pointer, `R` phone remote, `B` blackout, `W` whiteout); phone remote status & simulator; talk view; back-row preview |
 | Tab, Shift-Tab | weekly decks, with a bullet selected or being edited: one level in or out (on This week a point becomes a section and back; + bullet there adds a point below the selected line) |
 | Alt-Up, Alt-Down, drag | a This week or Overview line one place up or down, or dragged where the bar shows: the point (into the next section at the ends) or section moves, and its slides with it. Dragging a point slide in the filmstrip into another section moves its point there |
 | `B` | selected figure: the drawing before its last redraw, and back |
@@ -462,24 +497,29 @@ PDF test needs Chrome and `pypdf`.
 
 ```
 src/livedeck/
-  model.py       loads deck.yaml (ruamel), checks it, resolves every slide into positioned elements
+  model.py       loads deck.yaml or native .html (dual storage), checks it, resolves every slide into positioned elements
+  htmldoc.py     parses #livedeck-doc / #livedeck-assets, verifies round-trip equivalence, saves atomically
+  bundle.py      bundles <html data-livedeck="2"> (selective WOFF2, --compact WebP, scoped widget CSS, IIFE runtime)
+  trust.py       script trust store (~/.config/livedeck/trusted.json) for type: html widgets (`livedeck allow FILE.html`)
+  remote_cfg.py  relay credential resolution, SHA-256 room/token derivation, and --public leak verification
+  remote_sync.py compares/syncs vendored web/remote/ against sibling slides-remote checkout
+  macos.py       builds Livedeck.app droplet (`livedeck install-app`, LSHandlerRank = Alternate for .html)
   layout.py      template geometry: where each element sits, in pt on the 960 x 540 page
   theme.py       type scale, colours, bands, budgets and the other defaults
-  ops.py         the edit operations (set_text, set_box, demote_to_notes, ...), each checked against `expect`
-  lint.py        the communication lint (words, floor, takeaway, figure text, overflow, ...)
-  server.py      the editor server: ops, undo, live updates, git save, export
+  ops.py         the edit operations (set_text, set_html, set_box, demote_to_notes, ...), each checked against `expect`
+  lint.py        the communication lint (words, floor, takeaway, figure text, overflow, widget_*, ...)
+  server.py      the editor server: ops, undo, live updates, Keynote HTML save/recovery, registry, git save, export
   httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
   yamlio.py      round-trip YAML with atomic writes
-  export.py      PDF, screenshots and the measured layout through headless Chrome; chrome.py finds the browser
-  importer.py    `livedeck import`: a .pptx (through pptx.py), an HTML deck (htmlrender.py, html_read.py, html_build.py) or a v0 slides.py
-                 into a livedeck folder; refuses the rest
+  export.py      PDF, standalone HTML (`--public`, `--compact`, `--no-remote`), screenshots and measured layout
+  importer.py    `livedeck import`: a .pptx, an HTML deck, or a v0 slides.py into a folder or standalone .html
   htmlrender.py  the sandbox that runs an HTML deck (headless Chrome over a pipe, every request refused, its own clock); html_read.py
                  presses the deck's key and reads each press (web/import/extract.js, in the page); html_build.py writes the deck
   pptx.py        reads a .pptx with the standard library and maps its slides onto the templates; pictures into the cache
   figs.py        figures for agents: the lookup of slides and figures, `protect`, the provider, redraw, pixel diff, undo
   cache.py       the figure cache: `livedeck add` and its leads, `cache check`, `py`, the built-in provider, the pull of new tables
   writeback.py   `livedeck build --keep-edits`: the edits of deck.yaml written into the file deck.py names as its fixed part
-  build.py       `livedeck build`: deck.yaml from deck.py (stamped, never over an edited deck), the figures, check, lint, the PDF;
+  build.py       `livedeck build`: deck.yaml from deck.py, the figures, check, lint, PDF, and optional `--html OUT.html`;
                  `--init`: the source (slides.json, deck.py) of a deck that has none
   handoff.py     `livedeck fill`: figure folders filled from a handoff folder's manifest (scripts, tables, settings); runs nothing
   weekly.py      `livedeck new --weekly`: the template, last week carried over, ./ld, .claude/launch.json (both also for a plain deck)
@@ -488,13 +528,18 @@ src/livedeck/
   selection.py   `livedeck sel`: the editor's selection record, how current it is, the hook's one line
   cli.py         the `livedeck` command
   web/           index.html (editor), present.html, print.html, handout.html; CLAUDE_WEEKLY.md; js/render.js (the one
-                 renderer), js/editor.js; css/; fonts/ (Liberation and Carlito, OFL); CLAUDE_DECK.md;
-                 CLAUDE_ORCHESTRATOR.md and agents/ (the main conversation routes, subagents work)
+                 renderer), js/widgets.js, js/editor.js; remote/ (vendored remote.js); css/; fonts/ (WOFF2 + TTF, OFL);
+                 CLAUDE_DECK.md; CLAUDE_ORCHESTRATOR.md and agents/ (the main conversation routes, subagents work)
 docs/            DESIGN.md (decisions), CONTRACT.md (shapes), DESIGN_BRIEF.md, DESIGN_PANEL.md
 examples/        talk, initial_neural_analysis          tests/   pytest, including Playwright UI tests
 ```
 
 ## Status and roadmap
+
+- **v2 HTML-first (2026-12-06):** self-contained `<html data-livedeck="2">` format with selective WOFF2 fonts & `--compact`
+  WebP, dual storage + sidecar builds, Keynote-style `⌘S` save & recovery + running-server CLI routing, first-class
+  `type: html` widgets + trust gate, native `slides-remote` integration + `--public` leak check, `livedeck open`,
+  `livedeck import ... -o talk.html`, and macOS `Livedeck.app` (`LSHandlerRank = Alternate`).
 
 - **Phases 1 and 2, done:** model, theme, the one renderer, `/print` export and `/present`, file watcher, lint, the v0
   importer, both examples; the editing loop with ops and `expect`, inline text, N/T/A, build steps, agenda focus,

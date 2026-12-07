@@ -22,6 +22,7 @@ body.fit .page { break-after: auto; }
 <pre id="layout" data-ready="0"></pre>
 <script type="module">
 import { renderSlide, measureSlide, settle } from "/web/js/render.js";
+import { mountSlideWidgets } from "/web/js/widgets.js";
 const data = JSON.parse(document.getElementById("livedeck-data").textContent);
 const q = data.query || {};
 const deck = data.deck || { slides: [], theme: {} };
@@ -48,12 +49,19 @@ for (const { slide, step } of pages) {
   const stage = document.createElement("div"); stage.className = "stage";
   const section = renderSlide(slide, deck.theme, step, { print: true });
   stage.appendChild(section); page.appendChild(stage); frag.appendChild(page);
-  rendered.push({ slide, step, section });
+  rendered.push({ stage, slide, step, section });
 }
 document.body.insertBefore(frag, document.getElementById("layout"));
+const hasWidgets = rendered.some(({ slide }) => (slide.elements || []).some(e => e.kind === "html"));
+if (hasWidgets) {
+  await Promise.all(rendered.map(({ stage, slide, step }) => mountSlideWidgets(stage, slide, step, { mode: "print", trusted: !data.untrusted })));
+}
 const images = [...document.images];
 await Promise.all([document.fonts.ready, ...images.map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; }))]);
 for (const { slide, section } of rendered) settle(section, slide);
+if (hasWidgets && !measure) {
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+}
 if (measure) {
   const slides = {};
   for (const { slide, step, section } of rendered) {

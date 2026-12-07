@@ -15,7 +15,7 @@ from typing import Any
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
-from .model import FIGURE_LOOK, OBJECT_KEYS, SHAPE_KEYS, Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
+from .model import EXTRA_TYPES, FIGURE_LOOK, OBJECT_KEYS, SHAPE_KEYS, Deck, DeckChanged, WEEKLY_TEMPLATES, _figures as _plain_figures, sections_of, weekly_text_path
 
 TEXT_KEYS = ("title", "subtitle", "byline", "cite")
 DEFAULT_SLIDE = {"template": "figure", "title": "Claim…", "takeaway": "So what…"}
@@ -865,9 +865,21 @@ def op_add_element(deck, op):
     sid = str(op.get("slide", ""))
     slide = slide_node(deck, sid)
     element = op.get("element") or {}
+    if not isinstance(element, dict):
+        raise OpError("element must be a mapping")
     et = element.get("type", "text")
-    if et not in ("text", "image", "rect", "path", "line", "arrow"):
+    if et not in EXTRA_TYPES:
         raise OpError(f"unknown element type {et!r}")
+    existing_extras = slide.get("extras") if isinstance(slide.get("extras"), list) else []
+    if op.get("expect") is not None:
+        exp = op["expect"]
+        cur_ids = [str(e.get("id") or f"extra{k + 1}") for k, e in enumerate(existing_extras) if isinstance(e, dict)]
+        if isinstance(exp, list):
+            _expect(cur_ids, exp, f"{sid}/extras")
+        elif isinstance(exp, int) and not isinstance(exp, bool):
+            _expect(len(existing_extras), exp, f"{sid}/extras count")
+        else:
+            _expect(_plain(existing_extras), _plain(exp), f"{sid}/extras")
     extras = slide.get("extras")
     if not isinstance(extras, list):
         extras = CommentedSeq()
@@ -881,16 +893,81 @@ def op_add_element(deck, op):
         item["text"] = _clean(element.get("text", "Text"))
     if et == "image":
         item["src"] = str(element.get("src", ""))
+    if et == "html":
+        html_val = "" if element.get("html") is None else element.get("html")
+        if not isinstance(html_val, str):
+            raise OpError("html must be a string")
+        item["html"] = html_val
+        for key in ("css", "js", "poster"):
+            if element.get(key) is not None:
+                if not isinstance(element[key], str):
+                    raise OpError(f"{key} must be a string")
+                item[key] = element[key]
+        if element.get("controls") is not None:
+            if not isinstance(element["controls"], dict):
+                raise OpError("controls must be a mapping")
+            item["controls"] = _node(element["controls"])
     if et in ("line", "arrow"):
         item["from"] = _flow(CommentedSeq([float(v) for v in element.get("from", [100, 100])]))
         item["to"] = _flow(CommentedSeq([float(v) for v in element.get("to", [300, 200])]))
     else:
-        item["box"] = _box(element.get("box") or [360, 240, 240, 60])
+        default_box = [48, 110, 864, 370] if et == "html" else [360, 240, 240, 60]
+        item["box"] = _box(element.get("box") or default_box)
     for key in ("role", "style", "step", "until", "width", "crop", "lines") + SHAPE_KEYS + OBJECT_KEYS:
         if element.get(key) is not None:
             item[key] = _node(element[key])
     extras.append(item)
     return f"{_page(deck, sid)}: {et} {eid} added"
+
+
+def op_set_html(deck, op):
+    """Update ``html``, ``css``, ``js``, ``poster``, and/or ``controls`` on a ``type: html`` widget extra."""
+    t = Target(deck, str(op.get("at", "")))
+    hit = t.extra()
+    if hit is None or hit[0][hit[1]].get("type") != "html":
+        raise OpError(f"{t.sid}/{t.eid} is not an html widget")
+    item = hit[0][hit[1]]
+    if "expect" in op and op["expect"] is not None:
+        exp = op["expect"]
+        if isinstance(exp, str):
+            _expect(str(item.get("html") or ""), exp, f"{t.sid}/{t.eid} html")
+        elif isinstance(exp, dict):
+            for key, val in exp.items():
+                if key not in ("html", "css", "js", "poster", "controls"):
+                    raise OpError(f"unknown html field {key!r} in expect")
+                cur = item.get(key)
+                if key in ("html", "css", "js"):
+                    cur_cmp = "" if cur is None else str(cur)
+                    exp_cmp = "" if val is None else str(val)
+                    if cur_cmp != exp_cmp:
+                        raise OpError(f"{t.sid}/{t.eid} {key} changed since you saw it; reload and try again")
+                else:
+                    if _plain(cur) != _plain(val):
+                        raise OpError(f"{t.sid}/{t.eid} {key} changed since you saw it; reload and try again")
+        else:
+            raise OpError("expect must be a string or a mapping")
+    for key in ("html", "css", "js", "poster"):
+        if key not in op:
+            continue
+        val = op[key]
+        if val is None:
+            if key == "html":
+                item["html"] = ""
+            else:
+                item.pop(key, None)
+        elif isinstance(val, str):
+            item[key] = val
+        else:
+            raise OpError(f"{key} must be a string")
+    if "controls" in op:
+        controls = op["controls"]
+        if controls is None:
+            item.pop("controls", None)
+        elif isinstance(controls, dict):
+            item["controls"] = _node(controls)
+        else:
+            raise OpError("controls must be a mapping")
+    return f"{_page(deck, t.sid)}: {t.eid} html updated"
 
 
 def op_remove_element(deck, op):
@@ -1834,7 +1911,7 @@ def op_set_level(deck, op):
 
 OPS = {
     "set_deco": op_set_deco, "reorder_element": op_reorder_element, "set_background": op_set_background,
-    "set_text": op_set_text, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
+    "set_text": op_set_text, "set_html": op_set_html, "set_box": op_set_box, "set_points": op_set_points, "reset_box": op_reset_box, "set_style": op_set_style,
     "set_step": op_set_step, "set_notes": op_set_notes, "set_takeaway": op_set_takeaway, "set_cite": op_set_cite,
     "set_figure": op_set_figure, "set_recipe": op_set_recipe, "add_figure": op_add_figure, "add_element": op_add_element,
     "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,

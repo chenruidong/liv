@@ -31,9 +31,11 @@ from .model import words
 Finding = dict[str, Any]
 
 RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "figure_text",
-         "figure_area", "too_many", "missing_source", "stale_figure")
+         "figure_area", "too_many", "missing_source", "stale_figure",
+         "widget_bounds", "widget_empty", "widget_syntax")
 WEEKLY_RULES = ("overflow", "min_pt", "title_lines", "figure_text", "too_many", "missing_source", "stale_figure",
-                "bullet_words", "one_new_thing", "first_build_text", "figure_fit", "figure_checklist")
+                "bullet_words", "one_new_thing", "first_build_text", "figure_fit", "figure_checklist",
+                "widget_bounds", "widget_empty", "widget_syntax")
 LEVELS = ("error", "warning", "info")
 
 #: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
@@ -178,6 +180,9 @@ class _Slide:
 
     def figures(self) -> list[dict]:
         return [e for e in self.elements if e.get("kind") == "image" and e.get("role") == "figure"]
+
+    def widgets(self) -> list[dict]:
+        return [e for e in self.elements if e.get("kind") == "html"]
 
     def takeaway(self) -> dict | None:
         return self.by_id("takeaway")
@@ -472,11 +477,227 @@ def _rule_figure_checklist(s: _Slide) -> list[Finding]:
     return out
 
 
+# ------------------------------------------------------------------------------------------- html widgets ---
+def _rule_widget_bounds(s: _Slide) -> list[Finding]:
+    """A ``type: html`` widget whose box extends outside the 960 x 540 slide canvas."""
+    page_w, page_h = (s.theme.get("page") or theme_mod.PAGE)[:2]
+    out: list[Finding] = []
+    for w in s.widgets():
+        box = w.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        x, y, bw, bh = (_number(v) for v in box)
+        if None in (x, y, bw, bh):
+            continue
+        assert x is not None and y is not None and bw is not None and bh is not None
+        if x < -1e-6 or y < -1e-6 or x + bw > page_w + 1e-6 or y + bh > page_h + 1e-6:
+            message = f"widget box {[round(v, 1) for v in (x, y, bw, bh)]} extends outside {int(page_w)}x{int(page_h)} slide"
+            out.append(s.finding("widget_bounds", "warning", list(box), message, el=str(w.get("id"))))
+    return out
+
+
+def _rule_widget_empty(s: _Slide) -> list[Finding]:
+    """A ``type: html`` widget with no html, no js, and no poster."""
+    out: list[Finding] = []
+    for w in s.widgets():
+        if str(w.get("html") or "").strip() or str(w.get("js") or "").strip() or str(w.get("poster") or "").strip():
+            continue
+        out.append(s.finding("widget_empty", "warning", None, "html widget has empty html, empty js, and no poster",
+                             el=str(w.get("id"))))
+    return out
+
+
+def _rule_widget_syntax(s: _Slide) -> list[Finding]:
+    """A ``type: html`` widget whose JS fails basic syntax sanity or reported a runtime ``widget_error``."""
+    out: list[Finding] = []
+    for w in s.widgets():
+        eid = str(w.get("id"))
+        m_err = (s.measured.get(eid) or {}).get("widget_error")
+        if m_err:
+            out.append(s.finding("widget_syntax", "error", str(m_err), f"widget script error: {m_err}", el=eid))
+            continue
+        js = str(w.get("js") or "")
+        if js.strip():
+            err = _check_js_syntax(js)
+            if err:
+                out.append(s.finding("widget_syntax", "error", err, f"widget JS syntax error: {err}", el=eid))
+    return out
+
+
+_REGEX_AFTER_KEYWORDS = frozenset({
+    "return", "throw", "case", "delete", "void", "typeof", "in", "instanceof",
+    "new", "else", "do", "yield", "await", "of",
+})
+_BRACKET_MATCH = {"(": ")", "[": "]", "{": "}"}
+
+
+def _check_js_syntax(source: str) -> str | None:
+    """Fast lexical JS syntax sanity check: balanced delimiters, closed strings/templates/comments/regexes."""
+    n = len(source)
+    i = 0
+    stack: list[str] = []
+    allow_regex = True
+
+    def scan_template(pos: int) -> tuple[int, bool, str | None]:
+        """Scan inside a template literal starting after `` ` `` or ``}``. Returns (next_pos, hit_interp, err)."""
+        while pos < n:
+            ch = source[pos]
+            if ch == "\\":
+                if pos + 1 >= n:
+                    return n, False, "unterminated escape in template literal"
+                pos += 2
+                continue
+            if ch == "`":
+                return pos + 1, False, None
+            if ch == "$" and pos + 1 < n and source[pos + 1] == "{":
+                return pos + 2, True, None
+            pos += 1
+        return n, False, "unterminated template literal"
+
+    while i < n:
+        ch = source[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch == "/":
+            if i + 1 < n and source[i + 1] == "/":
+                nl = source.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if i + 1 < n and source[i + 1] == "*":
+                end = source.find("*/", i + 2)
+                if end == -1:
+                    return "unterminated block comment"
+                i = end + 2
+                continue
+            if allow_regex:
+                i += 1
+                in_class = False
+                closed = False
+                while i < n:
+                    rc = source[i]
+                    if rc == "\\":
+                        if i + 1 >= n or source[i + 1] in ("\n", "\r"):
+                            return "unterminated regular expression"
+                        i += 2
+                        continue
+                    if rc in ("\n", "\r"):
+                        return "unterminated regular expression"
+                    if rc == "[":
+                        in_class = True
+                    elif rc == "]" and in_class:
+                        in_class = False
+                    elif rc == "/" and not in_class:
+                        i += 1
+                        while i < n and source[i].isalpha():
+                            i += 1
+                        closed = True
+                        break
+                    i += 1
+                if not closed:
+                    return "unterminated regular expression"
+                allow_regex = False
+                continue
+            i += 1
+            if i < n and source[i] == "=":
+                i += 1
+            allow_regex = True
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            closed = False
+            while i < n:
+                sc = source[i]
+                if sc == "\\":
+                    if i + 1 >= n:
+                        return "unterminated string literal"
+                    i += 2
+                    continue
+                if sc in ("\n", "\r"):
+                    return "unterminated string literal"
+                if sc == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return "unterminated string literal"
+            allow_regex = False
+            continue
+        if ch == "`":
+            i, interp, err = scan_template(i + 1)
+            if err:
+                return err
+            if interp:
+                stack.append("${")
+                allow_regex = True
+            else:
+                allow_regex = False
+            continue
+        if ch in ("(", "[", "{"):
+            stack.append(ch)
+            i += 1
+            allow_regex = True
+            continue
+        if ch in (")", "]", "}"):
+            if not stack:
+                return f"unexpected '{ch}'"
+            top = stack.pop()
+            if ch == "}" and top == "${":
+                i, interp, err = scan_template(i + 1)
+                if err:
+                    return err
+                if interp:
+                    stack.append("${")
+                    allow_regex = True
+                else:
+                    allow_regex = False
+                continue
+            if _BRACKET_MATCH.get(top) != ch:
+                return f"mismatched '{ch}'"
+            i += 1
+            allow_regex = ch == "}"
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (source[i].isalnum() or source[i] in ("_", "$")):
+                i += 1
+            ident = source[start:i]
+            allow_regex = ident in _REGEX_AFTER_KEYWORDS
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and source[i + 1].isdigit()):
+            i += 1
+            while i < n and (source[i].isalnum() or source[i] in (".", "_")):
+                i += 1
+            allow_regex = False
+            continue
+        if ch in ("+", "-") and i + 1 < n and source[i + 1] == ch:
+            i += 2
+            allow_regex = False
+            continue
+        if ch == "=" and i + 1 < n and source[i + 1] == ">":
+            i += 2
+            allow_regex = True
+            continue
+        if ch in (",", ";", ":", "!", "?", "~", "=", "&", "|", "^", "+", "-", "*", "%", "<", ">"):
+            i += 1
+            allow_regex = True
+            continue
+        i += 1
+
+    if stack:
+        return f"unclosed '{stack[-1]}'"
+    return None
+
+
 _RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim,
-          _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure)
+          _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure,
+          _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)
 _WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _rule_too_many, _rule_missing_source,
            _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_fit,
-           _rule_figure_checklist)
+           _rule_figure_checklist, _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)
 
 
 # ====================================================================================================== helpers ===

@@ -6,7 +6,19 @@ const PT = 0.75;                                       // CSS px -> pt (96 px = 
 export const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 // numbers joined by a hyphen or a dash (09-15, 0.30-0.31, 2-3 s) never break across lines (the text is unchanged)
 const keepNumbers = (html) => html.replace(/\d+(?:[.,]\d+)*(?:[-\u2013]\d+(?:[.,]\d+)*)+/g, (m) => `<span class="nb">${m}</span>`);
-export const fileUrl = (src) => "/files/" + String(src).split("/").map(encodeURIComponent).join("/");
+export function fileUrl(src, el = null, opts = {}) {
+  const s = String(src ?? "");
+  if (!s) return "";
+  if (s.startsWith("data:")) return s;
+  const assets = opts.assets || (typeof window !== "undefined" ? window.__LIVEDECK_ASSETS__ : null);
+  const assetIndex = opts.assetIndex || (typeof window !== "undefined" ? window.__LIVEDECK_ASSET_INDEX__ : null);
+  if (assets) {
+    const key = (el && el.asset_id) || (s.startsWith("sha256:") ? s : assetIndex && assetIndex[s]);
+    if (key && assets[key]) return assets[key];
+  }
+  if (s.startsWith("sha256:")) return "/files/" + encodeURIComponent(s);
+  return "/files/" + s.split("/").map(encodeURIComponent).join("/");
+}
 const pt = (v) => `${Math.round(v * 100) / 100}pt`;
 const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: "middle", cite: "middle", label: "bottom", byline: "middle", subtitle: "middle" };
 
@@ -85,8 +97,9 @@ export function drawnRect(el) {
   return [x + (w - dw) / 2, y + (h - dh) / 2, dw, dh];
 }
 
-function imageHTML(el, opts) {
-  const src = el.src ? fileUrl(el.src) + (el.version ? `?v=${el.version}` : "") : "";
+function imageHTML(el, opts = {}) {
+  const raw = el.src ? fileUrl(el.src, el, opts) : "";
+  const src = raw ? (raw.startsWith("data:") ? raw : raw + (el.version ? `?v=${el.version}` : "")) : "";
   if (!el.natural || !src) return src ? `<img class="contain" src="${esc(src)}" alt="">` : `<div class="missing" style="width:100%;height:100%;background:#f1f3f5"></div>`;
   const [x, y, w, h] = el.box;
   const [dx, dy, dw, dh] = drawnRect(el);
@@ -120,6 +133,16 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   }
   if (el.kind === "rect") {
     return `<div class="el el-rect role-${esc(el.role)}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity};${decoStyle(el)}${el.stroke ? "" : ";border:0"}"></div>`;
+  }
+  if (el.kind === "html") {
+    const deco = decoStyle(el);
+    let inner = '<div class="widget-root"></div>';
+    if (opts.thumb) {
+      const psrc = el.poster ? fileUrl(el.poster, el.poster_asset_id ? { asset_id: el.poster_asset_id } : null, opts) : "";
+      inner = `<div class="widget-root">${psrc ? `<img class="widget-poster" src="${esc(psrc)}" alt="" draggable="false">` : '<div class="widget-thumb-placeholder">HTML Widget</div>'}</div>`;
+    }
+    const shieldHTML = opts.editor ? '<div class="widget-shield" title="Double-click or click Interact to operate widget"></div>' : "";
+    return `<div class="el el-html role-${esc(el.role || "widget")}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}${deco ? ";" + deco : ""}${el.stroke ? "" : ";border:0"}">${inner}${shieldHTML}</div>`;
   }
   if (el.kind === "path") {
     const [vw, vh] = el.view || [el.box[2], el.box[3]];
@@ -177,7 +200,9 @@ export function bulletStyle(st, margin, indent) {
 export function slideHTML(slide, theme, step = 1, opts = {}) {
   const inner = (slide.elements || []).filter(e => !e.parent).map(e => elementHTML(e, slide, theme, step, opts)).join("");
   const bg = slide.background || {};
-  const paper = (bg.color ? (/gradient\(/.test(bg.color) ? `;background:${bg.color}` : `;background-color:${bg.color}`) : "") + (bg.image ? `;background-image:url(${fileUrl(bg.image)});background-size:${bg.fit || "cover"};background-position:center;background-repeat:no-repeat` : "");
+  const bgUrl = bg.image ? fileUrl(bg.image, bg.asset_id ? { asset_id: bg.asset_id } : null, opts) : "";
+  const paper = (bg.color ? (/gradient\(/.test(bg.color) ? `;background:${bg.color}` : `;background-color:${bg.color}`) : "")
+    + (bgUrl ? `;background-image:url('${bgUrl.replace(/'/g, "%27")}');background-size:${bg.fit || "cover"};background-position:center;background-repeat:no-repeat` : "");
   return `<section class="slide tpl-${esc(slide.template)}" data-slide="${esc(slide.id)}" data-step="${step}" data-steps="${slide.steps || 1}" style="${themeVars(theme)}${paper}">${inner}</section>`;
 }
 
@@ -228,6 +253,9 @@ export function measureSlide(section, slide) {
       }
     } else if (el.kind === "image") {
       rec.drawn = drawnRect(el).map(v => Math.round(v * 100) / 100);
+    } else if (el.kind === "html") {
+      const err = node.dataset.widgetError || el._widgetError;
+      if (err) rec.widget_error = String(err);
     }
     out[id] = rec;
   });

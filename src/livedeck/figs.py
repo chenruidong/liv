@@ -706,14 +706,146 @@ def _code_back(prov: dict, deck_dir: Path, name: str, code: dict) -> dict:
                 *(["--unset", json.dumps(added)] if added else []))
 
 
+def _replace_asset_key_in_doc(doc, old_key: str, new_key: str) -> None:
+    if not isinstance(doc, dict) or not old_key or old_key == new_key:
+        return
+    theme = doc.get("theme")
+    if isinstance(theme, dict):
+        for cf in theme.get("font_faces") or []:
+            if isinstance(cf, dict) and cf.get("src") == old_key:
+                cf["src"] = new_key
+    for slide in doc.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        if slide.get("hero") == old_key:
+            slide["hero"] = new_key
+        bg = slide.get("background")
+        if isinstance(bg, dict) and bg.get("image") == old_key:
+            bg["image"] = new_key
+        if slide.get("figure") == old_key:
+            slide["figure"] = new_key
+        elif isinstance(slide.get("figure"), dict) and slide["figure"].get("src") == old_key:
+            slide["figure"]["src"] = new_key
+        for k, fig in enumerate(slide.get("figures") or []):
+            if fig == old_key:
+                slide["figures"][k] = new_key
+            elif isinstance(fig, dict) and fig.get("src") == old_key:
+                fig["src"] = new_key
+        for ex in slide.get("extras") or []:
+            if not isinstance(ex, dict):
+                continue
+            if ex.get("src") == old_key:
+                ex["src"] = new_key
+            if ex.get("poster") == old_key:
+                ex["poster"] = new_key
+
+
+def _candidate_asset_srcs(deck: Deck) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def add(val) -> None:
+        if not isinstance(val, str):
+            return
+        s = val.strip()
+        if not s or s.startswith(("sha256:", "data:")):
+            return
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+
+    for k in (deck.asset_index or {}):
+        add(k)
+    plain = deck.plain()
+    theme = plain.get("theme")
+    if isinstance(theme, dict):
+        for cf in theme.get("font_faces") or []:
+            if isinstance(cf, dict):
+                add(cf.get("src"))
+    for slide in plain.get("slides") or []:
+        if not isinstance(slide, dict):
+            continue
+        add(slide.get("hero"))
+        bg = slide.get("background")
+        if isinstance(bg, dict):
+            add(bg.get("image"))
+        fig = slide.get("figure")
+        if isinstance(fig, str):
+            add(fig)
+        elif isinstance(fig, dict):
+            add(fig.get("src"))
+        for f in slide.get("figures") or []:
+            if isinstance(f, str):
+                add(f)
+            elif isinstance(f, dict):
+                add(f.get("src"))
+        for ex in slide.get("extras") or []:
+            if isinstance(ex, dict):
+                add(ex.get("src"))
+                add(ex.get("poster"))
+    return out
+
+
+def refresh_html_assets(deck: Deck, srcs: list[str] | None = None, *, base_dir: Path | None = None) -> list[str]:
+    """Reload updated asset bytes from ``base_dir`` (default: ``deck.sidecar or deck.dir``) into ``deck.assets``
+    and ``deck.asset_index``. Returns the list of relative ``src`` paths whose bytes changed or were added."""
+    from . import bundle
+    root = Path(base_dir).resolve() if base_dir is not None else (deck.sidecar or deck.dir).resolve()
+    if not root.is_dir():
+        return []
+    if srcs is None:
+        candidates = _candidate_asset_srcs(deck)
+    else:
+        candidates = [str(s) for s in srcs if isinstance(s, str) and s.strip() and not str(s).startswith(("sha256:", "data:"))]
+    updated: list[str] = []
+    for rel in candidates:
+        file_path = Path(os.path.abspath(root / rel))
+        if root not in file_path.parents or not file_path.is_file():
+            continue
+        raw = file_path.read_bytes()
+        mime = bundle._guess_mime(file_path, raw)
+        new_key = "sha256:" + hashlib.sha256(raw).hexdigest()
+        old_key = deck.asset_index.get(rel)
+        if old_key != new_key or new_key not in deck.assets:
+            deck.add_asset_bytes(raw, mime, name=rel)
+            if old_key and old_key != new_key:
+                _replace_asset_key_in_doc(deck.doc, old_key, new_key)
+            updated.append(rel)
+    return updated
+
+
+def _sync_html_recipe(deck: Deck, slide_id: str, figure_id: str, recipe) -> None:
+    from . import ops
+    try:
+        ops.apply_all(deck, [{"op": "set_recipe", "at": f"{slide_id}/{figure_id}", "recipe": recipe}])
+    except ops.OpError:
+        pass
+
+
 def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_given: dict | None = None,
            unset: list[str] | tuple = (), reset: bool = False, dry: bool = False, control: bool = True,
            sheet: bool = True, via: str = "cli") -> dict:
     """Redraw one figure through the deck's provider with settings changed, swap it in and keep the settings: in the
     figure's ``recipe.set`` (deck.yaml), or, with ``figure_provider.settings: code``, in the drawing code itself (the
     provider's ``set``).  Returns the report (docs/CONTRACT.md §8)."""
-    from . import ops
-    deck = Deck.load(Path(deck_dir))
+    from . import htmldoc, ops, trust
+    target_path = Path(deck_dir)
+    if target_path.suffix.lower() in (".html", ".htm"):
+        html_deck = Deck.load(target_path)
+        if html_deck.sidecar is None or not html_deck.sidecar.is_dir():
+            raise FigError(f"{html_deck.path.name} has no linked sidecar deck folder, so figures cannot be redrawn")
+        report = redraw(html_deck.sidecar, key, figure, settings_given=settings_given, unset=unset, reset=reset,
+                        dry=dry, control=control, sheet=sheet, via=via)
+        if not dry:
+            html_deck = Deck.load(target_path)
+            refresh_html_assets(html_deck, [report["src"]], base_dir=html_deck.sidecar)
+            if report.get("kept_in") == "recipe":
+                _sync_html_recipe(html_deck, report["slide"], report["figure"], report.get("recipe"))
+            html_deck.findings = html_deck.check()
+            htmldoc.save_html(html_deck, html_deck.path)
+            trust.allow_file(html_deck.path, html_deck)
+        return report
+    deck = Deck.load(target_path)
     slide = find_slide(deck.resolved(), key)
     el = pick_figure(slide, key, figure)
     roots = protected_roots(deck)
@@ -863,8 +995,23 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
 
 def undo_redraw(deck_dir: Path, key: str, figure: str | None = None, force: bool = False, via: str = "cli") -> dict:
     """Put back what the last redraw replaced: the file (or link), the recipe, and the settings it wrote into the code."""
-    from . import ops
-    deck = Deck.load(Path(deck_dir))
+    from . import htmldoc, ops, trust
+    target_path = Path(deck_dir)
+    if target_path.suffix.lower() in (".html", ".htm"):
+        html_deck = Deck.load(target_path)
+        if html_deck.sidecar is None or not html_deck.sidecar.is_dir():
+            raise FigError(f"{html_deck.path.name} has no linked sidecar deck folder, so redraws cannot be undone")
+        out = undo_redraw(html_deck.sidecar, key, figure, force=force, via=via)
+        html_deck = Deck.load(target_path)
+        src = (out.get("restored") or {}).get("src")
+        if src:
+            refresh_html_assets(html_deck, [src], base_dir=html_deck.sidecar)
+        _sync_html_recipe(html_deck, out["slide"], out["figure"], out.get("recipe"))
+        html_deck.findings = html_deck.check()
+        htmldoc.save_html(html_deck, html_deck.path)
+        trust.allow_file(html_deck.path, html_deck)
+        return out
+    deck = Deck.load(target_path)
     slide = find_slide(deck.resolved(), key)
     el = pick_figure(slide, key, figure)
     roots = protected_roots(deck)
