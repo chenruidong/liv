@@ -1,5 +1,5 @@
 // The editor: one slide on a scaled stage, a filmstrip, speaker notes, lint, and every edit as one op to the server.
-import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, PAGE_W, PAGE_H, esc, fileUrl, textStyle, bulletStyle } from "/web/js/render.js";
+import { renderSlide, applyStep, measureSlide, elementMap, drawnRect, settle, isOn, PAGE_W, PAGE_H, esc, fileUrl, textStyle, bulletStyle } from "/web/js/render.js";
 import { mountSlideWidgets, unmountSlideWidgets } from "/web/js/widgets.js";
 
 import { objectHandles, editableObject, equalSpacing, hud, hideHud, isLine } from "./canvas.js";
@@ -7,6 +7,7 @@ import { navigation } from "./navigation.js";
 import { formatPanel } from "./format.js";
 import { objectCommands, layerMoves } from "./object-commands.js";
 import { initAgentChat } from "./chat.js";
+import { initAnimationPane, canStep } from "./animation.js";
 
 const initial = JSON.parse(document.getElementById("liv-data").textContent) || {};
 const $ = (id) => document.getElementById(id);
@@ -178,7 +179,8 @@ function selectAfter(sid, ids) {
   else S.pendingSelection = {sid, ids};
 }
 const commands = objectCommands({current, picks, selectMany, selectAfter, groupable, op,
-  duplicateSlides:() => action("duplicate"), remove:() => multi().length ? removeMany() : removeSelected()});
+  duplicateSlides:() => action("duplicate"), remove:() => multi().length ? removeMany() : removeSelected(),
+  step:() => S.step, boxOf:(el) => elBox(el, current()), theme});
 const isCropping = () => { const s = current(), e = selected(); return !!(s && e && e.kind === "image" && S.cropKey === `${s.id}/${e.id}`); };
 function toggleCrop() {
   const s = current(), e = selected();
@@ -204,7 +206,7 @@ function toast(text, kind = "info", action = null) {
 
 // -------------------------------------------------------------------------------------------------- render ---
 function renderAll() {
-  renderBar(); renderFilm(); renderSlideView(); renderSide(); nav.layers(); nav.refreshFind();
+  renderBar(); renderFilm(); renderSlideView(); renderSide(); nav.layers(); anim.render(); nav.refreshFind();
 }
 
 function renderBar() {
@@ -377,6 +379,7 @@ function renderSlideView(force = false) {
   } else if (fsel) fsel.remove();
   document.querySelector('[data-act="hide"]').textContent = slide.hidden ? "Show" : "Hide";
   renderSteps(slide);
+  anim.render();
   measureCurrent(slide);
   renderOverlay(slide);
   if (chan) chan.postMessage({ type: "goto", slide: slide.id, step: S.step });
@@ -500,6 +503,7 @@ function renderOverlay(slide) {
   const dotted = new Map();
   for (const f of lintFor(slide.id)) if (f.el && map[f.el]) dotted.set(f.el, (dotted.get(f.el) || []).concat(f));
   for (const [eid, fs] of dotted) {
+    if (!isOn(map[eid], S.step)) continue;
     const box = elBox(map[eid], slide); if (!box) continue;
     const p = pxBox(box), level = lintLevel(fs);
     const dot = document.createElement("div"); dot.className = `lint-dot dot ${level}`; dot.dataset.el = eid;
@@ -528,7 +532,7 @@ function renderOverlay(slide) {
   // selection
   if (multi().length > 1) return renderManyOverlay(ov, slide);
   const el = selected();
-  if (el) {
+  if (el && isOn(el, S.step)) {
     const box = elBox(el, slide); if (!box) return;
     const p = pxBox(box);
     const sel = document.createElement("div"); sel.className = "sel" + (el.kind === "image" ? " image" : "");
@@ -743,7 +747,7 @@ function select(eid) {
   if (!slide) return;
   $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
   if (eid) { const n = $("stage").querySelector(`.el[data-el="${CSS.escape(eid)}"]`); if (n) n.classList.add("selected"); }
-  renderOverlay(slide); renderInspector(); scheduleState(); renderChip();
+  renderOverlay(slide); renderInspector(); anim.render(); scheduleState(); renderChip();
 }
 
 // --------------------------------------------------------------------------------------------- side panel ---
@@ -1415,7 +1419,7 @@ function selectMany(ids) {
   if (keep.length < 2) return select(keep[0] || null);
   S.sel = null; S.multi = { slide: slide.id, ids: keep }; LINK.picked = true;
   $("stage").querySelectorAll(".el.selected").forEach(n => n.classList.remove("selected"));
-  renderOverlay(slide); renderInspector(); scheduleState(); renderChip();
+  renderOverlay(slide); renderInspector(); anim.render(); scheduleState(); renderChip();
 }
 function pruneMulti() {                                   // another slide, or some of them gone: what is left of it
   if (!S.multi) return;
@@ -1424,14 +1428,14 @@ function pruneMulti() {                                   // another slide, or s
   S.multi = null; if (left.length === 1) S.sel = left[0];
 }
 function touched(slide, r) {                              // the elements with a part in the rectangle r (pt)
-  return slide.elements.filter(groupable).filter(el => {
+  return slide.elements.filter(el => groupable(el) && isOn(el, S.step)).filter(el => {
     const b = elBox(el, slide);
     return b && b[0] < r[0] + r[2] && b[0] + b[2] > r[0] && b[1] < r[1] + r[3] && b[1] + b[3] > r[1];
   });
 }
 function renderManyOverlay(ov, slide) {
-  const boxes = [];
-  for (const el of multi()) {
+  const boxes = [], vis = multi().filter(el => isOn(el, S.step));
+  for (const el of vis) {
     const box = elBox(el, slide); if (!box) continue;
     boxes.push(box);
     const d = document.createElement("div"); d.className = "sel many" + (el.kind === "image" ? " image" : ""); d.dataset.el = el.id;
@@ -1439,15 +1443,33 @@ function renderManyOverlay(ov, slide) {
   }
   if (!boxes.length) return;
   const g = document.createElement("div"); g.className = "sel-group"; placePx(g, pxBox(unionBox(boxes))); ov.appendChild(g);
-  extraHandles(slide,multi());
+  extraHandles(slide,vis);
 }
 function renderManyInspector() {
   const many = multi();
   $("sel-id").textContent = `${many.length} elements`;
   $("panel-figure").hidden = true;
+  const buildable = many.filter(canStep);
+  const steps = [...new Set(buildable.map(e => e.step || 1))];
+  const untils = [...new Set(buildable.map(e => e.until ?? null))];
+  const sameStep = steps.length === 1 ? steps[0] : "";
+  const sameUntil = untils.length === 1 && untils[0] != null ? untils[0] : "";
+  const stepRow = buildable.length ? `<div class="row"><label>step</label><input type="number" id="ins-step" value="${sameStep}" placeholder="–" min="1" max="9"><label>until</label><input type="number" id="ins-until" value="${sameUntil}" placeholder="–" min="2" max="10"><span class="muted">for ${buildable.length} selected</span></div>` : "";
   $("inspector").innerHTML = `<div class="row"><span class="mono">${many.map(e => esc(e.id)).join(", ")}</span></div>
+    ${stepRow}
     <div class="muted">Drag one of them to move them all; arrows nudge them (⇧ 10 pt); ⌫ removes them; ⇧-click adds or drops one; Esc selects none. Each is one undo.</div>
     <div class="actions"><button class="btn small danger" id="ins-remove" title="⌫">Remove ${many.length}</button></div>`;
+  const stp = $("ins-step");
+  if (stp) stp.onchange = () => {
+    const v = parseInt(stp.value, 10);
+    if (!v || v < 1 || v > 9) return;
+    op(buildable.map(e => ({ op: "set_step", at: `${current().id}/${e.id}`, step: v })), { toastText: false });
+  };
+  const unt = $("ins-until");
+  if (unt) unt.onchange = () => {
+    const v = unt.value ? parseInt(unt.value, 10) : null;
+    op(buildable.map(e => ({ op: "set_step", at: `${current().id}/${e.id}`, until: v })), { toastText: false });
+  };
   $("ins-remove").onclick = () => removeMany();
 }
 // Shift-click: an element in or out of the selection. A press on one of several selected: they move together, and
@@ -1650,6 +1672,7 @@ async function action(act) {
     S.zoom = act === "zoom-fit" ? null : act === "zoom-100" ? 1 : Math.min(4,Math.max(0.1,S.scale * (act === "zoom-in" ? 1.25 : 0.8)));
     fitStage(); renderOverlay(slide); return;
   }
+  if (act === "animation-pane") { openAnimation(); return; }
   if (act === "prev-step") { if (S.step > 1) { S.step--; renderSlideView(); } else gotoSlide(-1, true); }
   else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
   else if (!slide) return;
@@ -2294,7 +2317,13 @@ document.addEventListener("keydown", async (e) => {
     case "z": case "Z": if (!mod) { e.preventDefault(); $("back-row").hidden = !$("back-row").hidden; if (!$("back-row").hidden) renderBackRow(); } return;
     case "?": $("help-box").hidden = !$("help-box").hidden; return;
     default:
-      if (/^[1-9]$/.test(e.key) && el && slide && el.id !== "number" && el.id !== "title" && el.role !== "agenda") { e.preventDefault(); return op({ op: "set_step", at: `${slide.id}/${el.id}`, step: +e.key }); }
+      if (/^[1-9]$/.test(e.key) && slide) {
+        const targets = multi().length > 1 ? multi().filter(canStep) : (el && canStep(el) ? [el] : []);
+        if (targets.length) {
+          e.preventDefault();
+          return op(targets.map(t => ({ op: "set_step", at: `${slide.id}/${t.id}`, step: +e.key })));
+        }
+      }
       if (e.key.toLowerCase() === "s" && e.shiftKey && !mod && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
   }
 });
@@ -2340,8 +2369,20 @@ const agentChat = initAgentChat({
   toast,
   onToggle: () => { setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20); },
 });
+function setStep(s) {
+  const slide = current(); if (!slide) return;
+  const clamped = Math.max(1, Math.min(s, slide.steps || 1));
+  if (S.step === clamped) return;
+  S.step = clamped;
+  renderSlideView();
+}
+function openAnimation() {
+  toggleProperties(true);
+  anim.open();
+}
 function jump(id, step = 1) { exitInteract(); S.slideId = id; S.step = step; S.sel = null; S.multi = null; renderAll(); }
-const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,jump,
+const anim = initAnimationPane({ current, step: () => S.step, setStep, picks, select, selectMany, groupable, op });
+const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,jump,setStep,openAnimation,
   remove:()=>multi().length ? removeMany() : removeSelected()});
 document.querySelector('[data-act="grid"]').onclick = nav.grid;
 if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
