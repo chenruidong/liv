@@ -296,6 +296,30 @@ def test_a_plain_deck_gets_ld_and_a_launch_entry(tmp_path: Path, capsys):
     assert not (bare / ".claude" / "launch.json").exists()                  # `guide` writes no launch entry
 
 
+def test_ld_and_the_hook_fall_back_to_the_clone_the_making_guide_names(tmp_path: Path):
+    """Where the python and the source that wrote a deck are gone (another machine, a removed checkout), its ``ld`` and
+    its selection hook run the standard clone that CLAUDE_MAKING.md names, ~/code/liv."""
+    assert "the standard clone `~/code/liv`" in " ".join((guide.WEB / "CLAUDE_MAKING.md").read_text().split())
+    clone = tmp_path / "home" / "code" / "liv"
+    (clone / "src").mkdir(parents=True)
+    python = clone / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\necho "the clone: $PYTHONPATH $*"\n')
+    python.chmod(0o755)
+    deck = (tmp_path / "deck").resolve()
+    (deck / ".claude" / "hooks").mkdir(parents=True)
+    (deck / "deck.yaml").write_text("liv: 1\nslides: []\n")
+    gone = {"python": str(tmp_path / "gone" / "bin" / "python"), "src": str(tmp_path / "gone" / "src")}
+    (deck / "ld").write_text(weekly.WRAPPER.format(made_by="liv new", **gone))
+    (deck / guide.HOOK).write_text(guide.HOOK_SCRIPT.format(**gone))
+    env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"]}
+    for script, expected in (("ld", "-m liv lint ."), (guide.HOOK, f"-m liv sel {deck} --hook")):
+        (deck / script).chmod(0o755)
+        args = [str(deck / script)] + (["lint", "."] if script == "ld" else [])
+        done = subprocess.run(args, cwd=deck, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        assert done.stdout == f"the clone: {clone / 'src'} {expected}\n", (script, done.stdout, done.stderr)
+
+
 def test_the_guides_name_no_path_of_one_machine_and_keep_the_rules():
     """The making guide goes to other machines with the kit skill: no home folder, no clone path.  It states the
     rules the deck guide has, in the same sense, and adds none about direct edits of deck.yaml."""
@@ -304,7 +328,8 @@ def test_the_guides_name_no_path_of_one_machine_and_keep_the_rules():
         text = (guide.WEB / name).read_text()
         assert "/Users/" not in text, name
         # the standard clone is named once, where the making guide says what a deck's ld falls back to
-        assert text.count("code/presentation") == (1 if name == "CLAUDE_MAKING.md" else 0), name
+        assert text.count("~/code/liv") == (1 if name == "CLAUDE_MAKING.md" else 0), name
+        assert "code/presentation" not in text, name                  # the clone's old folder
     flat = " ".join(making.split())
     for rule in ("`liv allow` is the user's; you never run it", "--keep-edits` when every edit in that list is one the user asked for",
                  "Never `--discard-edits` on your own", "Read anything, write only inside DECK", "nothing shrinks to fit",

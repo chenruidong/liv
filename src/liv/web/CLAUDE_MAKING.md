@@ -25,7 +25,7 @@ settings, so that `liv build` makes the deck again with no agent, and the user e
 - Every command works without a running editor. To show the deck: `DECK/ld serve DECK` (in the background).
 - `DECK/ld` and `DECK/.claude/launch.json` record, as absolute paths of this machine, the python and the liv
   source that made the deck. Where either is gone (another machine, a removed checkout) `ld` falls back, without a
-  word, to the standard clone `~/code/presentation`; to bind a deck to another liv, delete `DECK/ld` and run
+  word, to the standard clone `~/code/liv`; to bind a deck to another liv, delete `DECK/ld` and run
   that liv's `guide DECK` (it writes a new `ld`; `launch.json` is written by `new` alone and keeps its paths).
 - `DECK/CLAUDE.md` opens with routing (every request goes to a background subagent; `.claude/orchestrator.md`).
   That part is for a session opened in the deck folder. From another repository you do the work yourself, and use

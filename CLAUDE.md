@@ -24,7 +24,7 @@ under `examples/` go to `deck-edit`.
 ## Run it
 
 ```bash
-cd /Users/rc/code/presentation
+cd ~/code/liv                                           # this clone; a task worktree has no .venv: use ~/code/liv/.venv
 export PYTHONPATH=src                                   # or: .venv/bin/pip install -e '.[test]'
 .venv/bin/python -m liv --help                     # every command works without a running server
 .venv/bin/python -m liv serve examples/talk --no-open --port 8766   # foreground: run it in the background
