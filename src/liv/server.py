@@ -25,6 +25,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -610,9 +611,13 @@ class Session:
             }
 
     def health_info(self) -> dict:
+        from . import __version__
+        web_ok = (WEB / "index.html").is_file()
         with self.lock:
             return {
-                "ok": True,
+                "ok": web_ok,
+                "web_ok": web_ok,
+                "version": __version__,
                 "rev": self.rev.rev,
                 "dir": str(self.dir),
                 "file": str(self.path),
@@ -2012,16 +2017,23 @@ def bind_editor(session: Session, port: int = DEFAULT_PORT):
     a note too when an editor of this deck runs on another port."""
     here_dir = str(session.dir)
     here_file = str(session.path)
+    notes = []
     holder = health(port)
     same_holder = bool(holder) and (
         holder.get("file") == here_file if session.storage == "html" else holder.get("dir") == here_dir
     )
     if same_holder:
-        url = f"http://127.0.0.1:{port}/"
-        label = session.path.name if session.storage == "html" else session.dir.name
-        return None, [f"{label} is already served at {url} (projector at {url}present); "
-                      "not starting a second editor (stop that one to restart it)"]
-    notes = []
+        if holder.get("ok"):
+            url = f"http://127.0.0.1:{port}/"
+            label = session.path.name if session.storage == "html" else session.dir.name
+            return None, [f"{label} is already served at {url} (projector at {url}present); "
+                          "not starting a second editor (stop that one to restart it)"]
+        if _stop_stale_server(port, holder):
+            notes.append(f"restarted stale liv server on port {port} (web assets missing after upgrade)")
+            holder = None
+        else:
+            reason = "it has unsaved edits" if holder.get("dirty") else "it did not stop"
+            notes.append(f"port {port} holds a stale liv server whose web assets are missing ({reason})")
     target_for_find = session.path if session.storage == "html" else session.dir
     nearby = [*range(port + 1, port + PORT_TRIES), *editor_ports(session.dir)]
     other = find_running(target_for_find, [p for p in dict.fromkeys(nearby) if p != port])
@@ -2148,15 +2160,98 @@ class Background:
         self.close()
 
 
+def _probe_web_index(port: int, timeout: float = 0.3) -> bool:
+    """Check whether a running liv server's ``/web/index.html`` is still on disk (detects pre-upgrade zombies)."""
+    import urllib.request
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/web/index.html", method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def _stop_stale_server(port: int, info: dict, reg_file: Path | None = None, timeout: float = 2.0) -> bool:
+    """Stop a clean pre-upgrade server whose web assets disappeared on disk; returns True once the port is clear."""
+    if info.get("web_ok") is not False or info.get("dirty"):
+        return False
+    pid = info.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
+        return False
+    if not _pid_alive(pid):
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid) or health(port, timeout=0.15) is None:
+            break
+        time.sleep(0.05)
+    if health(port, timeout=0.15) is not None:
+        return False
+    for candidate in (reg_file, _servers_dir() / f"{pid}-{port}.json"):
+        if candidate is not None:
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return True
+
+
+def retire_stale_servers(deck_dir: Path) -> list[str]:
+    """Stop any registered clean server for ``deck_dir`` whose web assets vanished after an upgrade."""
+    target_path = Path(deck_dir)
+    target_real = str(target_path.resolve())
+    target_yaml = str((target_path / "deck.yaml").resolve()) if target_path.is_dir() else None
+    notes: list[str] = []
+    sdir = _servers_dir()
+    if not sdir.is_dir():
+        return notes
+    for reg_file in sorted(sdir.glob("*.json")):
+        try:
+            entry = json.loads(reg_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        pid = entry.get("pid")
+        port = entry.get("port")
+        if not _pid_alive(pid):
+            try:
+                reg_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        if not _matches_target(entry, target_path, target_real, target_yaml):
+            continue
+        if isinstance(port, int) and not isinstance(port, bool):
+            info = health(port)
+            if info and info.get("web_ok") is False and _matches_target(info, target_path, target_real, target_yaml):
+                if _stop_stale_server(port, info, reg_file=reg_file):
+                    notes.append(f"stopped stale liv server on port {port} (web assets missing after upgrade)")
+    return notes
+
+
 def health(port: int, timeout: float = 0.3) -> dict | None:
-    """What a liv editor on 127.0.0.1:``port`` says of itself (``{ok, rev, dir, file, storage, dirty, pid}``); None when none answers."""
+    """What a liv editor on 127.0.0.1:``port`` says of itself (``{ok, web_ok, version, rev, dir, file, storage, dirty, pid}``); None when none answers."""
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
             info = json.loads(resp.read().decode("utf-8"))
     except Exception:                                   # noqa: BLE001
         return None
-    return info if isinstance(info, dict) and isinstance(info.get("dir"), str) else None
+    if not (isinstance(info, dict) and isinstance(info.get("dir"), str)):
+        return None
+    if "web_ok" not in info:
+        web_ok = _probe_web_index(port, timeout=timeout)
+        info["web_ok"] = web_ok
+        if not web_ok:
+            info["ok"] = False
+    return info
 
 
 def editor_ports(deck_dir: Path) -> list[int]:
@@ -2224,6 +2319,6 @@ def find_running(deck_dir: Path, ports=None) -> str | None:
     probe_ports = editor_ports(target_path if target_path.is_dir() else target_path.parent) if ports is None else ports
     for port in probe_ports:
         info = health(port)
-        if info and _matches_target(info, target_path, target_real, target_yaml):
+        if info and info.get("ok") and _matches_target(info, target_path, target_real, target_yaml):
             return f"http://127.0.0.1:{port}"
     return None

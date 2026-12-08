@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import yamlio
 from .httpbase import DEFAULT_PORT
+from .macos import editable_src_dir, stable_python_exe
 from .model import Deck, DeckError, sections_of
 
 EXAMPLE = "example"
@@ -125,11 +126,16 @@ def write_launch(folder: Path, port: int = DEFAULT_PORT, name: str | None = None
     path = folder / ".claude" / "launch.json"
     if path.exists():
         return None
-    src = Path(__file__).resolve().parents[1]
-    config = {"version": "0.0.1", "configurations": [{
-        "name": name or f"weekly-{folder.name}", "runtimeExecutable": sys.executable,
+    py_exe = stable_python_exe()
+    src = editable_src_dir(__file__)
+    entry = {
+        "name": name or f"weekly-{folder.name}", "runtimeExecutable": py_exe,
         "runtimeArgs": ["-m", "liv", "serve", str(folder), "--port", str(port), "--no-open"],
-        "env": {"PYTHONPATH": str(src)}, "port": port}]}
+        "port": port,
+    }
+    if src is not None:
+        entry["env"] = {"PYTHONPATH": str(src)}
+    config = {"version": "0.0.1", "configurations": [entry]}
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return path
@@ -140,8 +146,11 @@ def write_wrapper(folder: Path, made_by: str = "liv new --weekly") -> Path:
     ~/code/liv on a machine where the one that made the deck is not.  ``made_by``: the command named in its
     first comment (``liv new`` and ``liv guide`` write one into a deck of any kind)."""
     path = folder / "ld"
-    src = Path(__file__).resolve().parents[1]
-    path.write_text(WRAPPER.format(python=sys.executable, src=src, made_by=made_by), encoding="utf-8")
+    src = editable_src_dir(__file__)
+    path.write_text(
+        WRAPPER.format(python=stable_python_exe(), src=str(src) if src is not None else "", made_by=made_by),
+        encoding="utf-8",
+    )
     path.chmod(0o755)
     return path
 
@@ -149,8 +158,9 @@ def write_wrapper(folder: Path, made_by: str = "liv new --weekly") -> Path:
 WRAPPER = """#!/bin/sh
 # liv for this deck (written by `{made_by}`): ./ld add . PATH, ./ld serve ., ./ld lint . ...
 PY="{python}"; SRC="{src}"
-if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
-PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" exec "$PY" -m liv "$@"
+if [ ! -x "$PY" ] || [ -n "$SRC" -a ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
+if [ -n "$SRC" ]; then PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" exec "$PY" -m liv "$@"; fi
+exec "$PY" -m liv "$@"
 """
 
 HEADER = """\

@@ -375,6 +375,122 @@ def test_find_running_asks_the_ports_launch_json_names_first(deck_dir: Path):
         assert server.health(port)["dir"] == str(deck_dir.resolve())
 
 
+def test_stale_server_with_missing_web_assets_is_not_reused_and_gets_replaced(deck_dir: Path, tmp_path: Path, monkeypatch):
+    """After a brew upgrade deletes an older Cellar version's web/ folder, an already-running server must not be
+    reused by find_running/bind_editor (including older 0.1.0 servers whose /api/health omits web_ok), and a clean
+    separate-process stale server is stopped and cleanly replaced on the same port."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import threading
+    import time
+    import urllib.error
+    import urllib.request
+
+    from liv import server
+    from liv.httpbase import App, serve
+
+    # 1. Legacy 0.1.0-style server: /api/health returns {ok: True, ...} without web_ok, while HEAD /web/index.html is 404
+    legacy_app = App()
+    legacy_app.static["/web/"] = tmp_path / "deleted-0.1.0-web"
+    legacy_app.get["/api/health"] = lambda _q: {
+        "ok": True,
+        "rev": 1,
+        "dir": str(deck_dir.resolve()),
+        "file": str((deck_dir / "deck.yaml").resolve()),
+        "storage": "yaml",
+        "dirty": False,
+        "pid": os.getpid(),
+    }
+    legacy_srv = serve(legacy_app, 8940)
+    legacy_port = legacy_srv.server_port
+    t = threading.Thread(target=legacy_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    t.start()
+    try:
+        info = server.health(legacy_port)
+        assert info is not None and info["web_ok"] is False and info["ok"] is False
+        assert server.find_running(deck_dir, ports=[legacy_port]) is None
+        # Same-PID or dirty stale server is never killed; bind_editor moves to a fresh port with a note
+        srv_alt, alt_notes = server.bind_editor(Session(deck_dir), legacy_port)
+        try:
+            assert srv_alt is not None and srv_alt.server_port != legacy_port
+            assert any("stale liv server" in n for n in alt_notes)
+        finally:
+            if srv_alt is not None:
+                srv_alt.server_close()
+    finally:
+        legacy_srv.shutdown()
+        t.join(timeout=5)
+        legacy_srv.server_close()
+
+    # 2. Real separate-process server whose WEB folder is deleted while running (reproducing `brew upgrade liv`)
+    fake_web = tmp_path / "cellar-0.1.0-web"
+    shutil.copytree(server.WEB, fake_web)
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("LIV_CACHE_DIR", str(cache_dir))
+
+    helper = (
+        "import sys; from pathlib import Path; from liv import server; "
+        f"server.WEB = Path({str(fake_web)!r}); "
+        f"server.run(Path({str(deck_dir)!r}), port=8945, open_browser=False, keep_alive=True)"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(server.__file__).resolve().parents[1]),
+        "LIV_CACHE_DIR": str(cache_dir),
+    }
+    proc = subprocess.Popen([sys.executable, "-c", helper], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        stale_port = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            regs = list((cache_dir / "servers").glob("*.json")) if (cache_dir / "servers").is_dir() else []
+            if regs:
+                stale_port = json.loads(regs[0].read_text(encoding="utf-8"))["port"]
+                if server.health(stale_port):
+                    break
+            time.sleep(0.05)
+        assert stale_port is not None
+        assert server.find_running(deck_dir) == f"http://127.0.0.1:{stale_port}"
+
+        # Delete the old server's web/ folder (exact effect of `brew upgrade liv`)
+        shutil.rmtree(fake_web)
+
+        # Reproduce the exact user-reported HTTP 500 FileNotFoundError on the old server
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(f"http://127.0.0.1:{stale_port}/", timeout=5)
+        assert exc.value.code == 500
+        err_payload = json.loads(exc.value.read().decode("utf-8"))
+        assert err_payload["ok"] is False and "FileNotFoundError" in err_payload["error"]
+
+        # New client detects the broken server, refuses to reuse it, stops it, and binds cleanly on the same port
+        info = server.health(stale_port)
+        assert info is not None and info["ok"] is False and info["web_ok"] is False
+        assert server.find_running(deck_dir) is None
+
+        srv, notes = server.bind_editor(Session(deck_dir), stale_port)
+        try:
+            assert srv is not None and srv.server_port == stale_port
+            assert any("restarted stale liv server" in n for n in notes)
+            t2 = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            t2.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{stale_port}/", timeout=5) as resp:
+                    assert resp.status == 200 and b"<!doctype html>" in resp.read().lower()
+            finally:
+                srv.shutdown()
+                t2.join(timeout=5)
+        finally:
+            if srv is not None:
+                srv.server_close()
+        assert proc.wait(timeout=5) is not None
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 # -------------------------------------------------------------------------------------------- access log ---
 def test_the_access_log_is_attached_on_8781_only(deck_dir: Path, tmp_path_factory, monkeypatch):
     """run() attaches the tailnet access log (accesslog.py, apps-dashboard's) only to an editor bound on 8781, the port

@@ -6,6 +6,7 @@ present, while right-click **Open With → Liv** launches ``liv open <file>`` in
 """
 from __future__ import annotations
 
+import os
 import plistlib
 import shlex
 import shutil
@@ -15,6 +16,42 @@ import tempfile
 from pathlib import Path
 
 BUNDLE_ID = "io.github.chenruidong.liv"
+
+
+def stable_python_exe(python_exe: str | Path | None = None) -> str:
+    """Return a version-stable Python path for persisted launchers.
+
+    Under Homebrew, ``sys.executable`` resolves into a versioned Cellar path such as
+    ``/opt/homebrew/Cellar/liv/0.2.1/libexec/bin/python`` which disappears on ``brew upgrade``.
+    When the corresponding ``<prefix>/opt/<formula>/...`` symlink exists, rewrite to it
+    (preferring ``python`` / ``python3`` over ``python3.X`` so Python minor-version bumps survive too).
+    """
+    raw = str(python_exe or sys.executable)
+    parts = Path(raw).parts
+    if "Cellar" in parts:
+        idx = parts.index("Cellar")
+        if len(parts) >= idx + 4:
+            prefix = Path(*parts[:idx])
+            formula = parts[idx + 1]
+            rest = parts[idx + 3:]
+            candidate = prefix / "opt" / formula / Path(*rest)
+            candidates = (
+                [candidate.with_name("python"), candidate.with_name("python3"), candidate]
+                if candidate.name.startswith("python3.")
+                else [candidate]
+            )
+            for c in candidates:
+                if os.access(c, os.X_OK):
+                    return str(c)
+    return raw
+
+
+def editable_src_dir(module_file: str | Path = __file__) -> Path | None:
+    """Return the editable ``src/`` directory containing ``liv``, or ``None`` for site-packages installs."""
+    raw_src = Path(module_file).resolve().parents[1]
+    if any(part in ("site-packages", "dist-packages") for part in raw_src.parts):
+        return None
+    return raw_src
 
 DOCUMENT_TYPES = [
     {
@@ -79,9 +116,8 @@ def build_app(
     """Build ``Liv.app`` in ``out_dir`` (default ``~/Applications``, or exact ``.app`` path)."""
     target = Path(out_dir).expanduser() if out_dir is not None else (Path.home() / "Applications")
     bundle_path = target if target.suffix.lower() == ".app" else (target / f"{app_name}.app")
-    py_exe = str(python_exe or sys.executable)
-    raw_src = Path(__file__).resolve().parents[1]
-    src_dir = None if any(part in ("site-packages", "dist-packages") for part in raw_src.parts) else raw_src
+    py_exe = stable_python_exe(python_exe)
+    src_dir = editable_src_dir(__file__)
     script_text = applescript_source(py_exe, src_dir=src_dir)
 
     if bundle_path.exists():

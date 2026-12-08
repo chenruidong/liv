@@ -107,6 +107,80 @@ def test_build_app_exact_app_path_and_cli_install_app(tmp_path: Path, capsys):
     assert (expected / "Contents" / "MacOS" / pl2["CFBundleExecutable"]).is_file()
 
 
+def test_homebrew_cellar_paths_resolve_to_opt_and_survive_upgrade(tmp_path: Path, monkeypatch):
+    """Liv.app and deck wrappers rewrite Homebrew Cellar paths to stable opt/ symlinks so brew upgrade never breaks them."""
+    import shutil
+    import subprocess
+    from liv import guide, weekly
+
+    brew = tmp_path / "homebrew"
+    v1_bin = brew / "Cellar" / "liv" / "0.2.1" / "libexec" / "bin"
+    v1_bin.mkdir(parents=True)
+    v1_py = v1_bin / "python"
+    v1_py.write_text('#!/bin/sh\necho "v0.2.1: $*"\n', encoding="utf-8")
+    v1_py.chmod(0o755)
+    v1_py315 = v1_bin / "python3.15"
+    v1_py315.symlink_to("python")
+
+    opt_dir = brew / "opt"
+    opt_dir.mkdir(parents=True)
+    opt_liv = opt_dir / "liv"
+    opt_liv.symlink_to(Path("..") / "Cellar" / "liv" / "0.2.1")
+
+    expected_opt_py = str(opt_liv / "libexec" / "bin" / "python")
+    assert macos.stable_python_exe(v1_py315) == expected_opt_py
+    assert macos.stable_python_exe(v1_py) == expected_opt_py
+    assert macos.stable_python_exe("/custom/bin/python3") == "/custom/bin/python3"
+
+    # Build Liv.app, ld wrapper, launch.json, and selection hook as if installed in Homebrew site-packages
+    fake_site_file = brew / "Cellar" / "liv" / "0.2.1" / "libexec" / "lib" / "python3.15" / "site-packages" / "liv" / "macos.py"
+    assert macos.editable_src_dir(fake_site_file) is None
+
+    monkeypatch.setattr(macos, "editable_src_dir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(weekly, "editable_src_dir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(guide, "editable_src_dir", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sys, "executable", str(v1_py315))
+
+    bundle = macos.build_app(tmp_path / "apps", app_name="Liv", compile_script=False)
+    scpt_text = (bundle / "Contents" / "Resources" / "Scripts" / "main.applescript").read_text(encoding="utf-8")
+    launcher = bundle / "Contents" / "MacOS" / "Liv"
+    assert expected_opt_py in scpt_text
+    assert "Cellar" not in scpt_text and "0.2.1" not in scpt_text and "PYTHONPATH" not in scpt_text
+    assert expected_opt_py in launcher.read_text(encoding="utf-8")
+
+    deck = tmp_path / "deck"
+    deck.mkdir()
+    (deck / "deck.yaml").write_text("liv: 1\nslides: []\n", encoding="utf-8")
+    ld = weekly.write_wrapper(deck, made_by="liv new")
+    launch = weekly.write_launch(deck, port=8781)
+    hook_path = deck / guide.HOOK
+    hook_path.parent.mkdir(parents=True, exist_ok=True)
+    hook_path.write_text(guide.hook_script(), encoding="utf-8")
+    hook_path.chmod(0o755)
+    assert "Cellar" not in ld.read_text(encoding="utf-8")
+    assert "Cellar" not in hook_path.read_text(encoding="utf-8")
+    launch_cfg = json.loads(launch.read_text(encoding="utf-8"))["configurations"][0]
+    assert launch_cfg["runtimeExecutable"] == expected_opt_py
+    assert "env" not in launch_cfg
+
+    # Simulate `brew upgrade liv`: install 0.3.0, repoint opt/liv, delete 0.2.1
+    v2_bin = brew / "Cellar" / "liv" / "0.3.0" / "libexec" / "bin"
+    v2_bin.mkdir(parents=True)
+    v2_py = v2_bin / "python"
+    v2_py.write_text('#!/bin/sh\necho "v0.3.0: $*"\n', encoding="utf-8")
+    v2_py.chmod(0o755)
+    opt_liv.unlink()
+    opt_liv.symlink_to(Path("..") / "Cellar" / "liv" / "0.3.0")
+    shutil.rmtree(brew / "Cellar" / "liv" / "0.2.1")
+
+    res_app = subprocess.run([str(launcher), "talk.html"], capture_output=True, text=True, check=True, timeout=10)
+    assert res_app.stdout.strip() == "v0.3.0: -m liv open talk.html"
+    res_ld = subprocess.run([str(ld), "check", "."], cwd=deck, capture_output=True, text=True, check=True, timeout=10)
+    assert res_ld.stdout.strip() == "v0.3.0: -m liv check ."
+    res_hook = subprocess.run([str(hook_path)], cwd=deck, capture_output=True, text=True, check=True, timeout=10)
+    assert res_hook.stdout.strip() == f"v0.3.0: -m liv sel {deck.resolve()} --hook"
+
+
 def test_cli_version_and_vivid_easter_egg(capsys):
     from liv import __version__
 
