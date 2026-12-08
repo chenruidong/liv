@@ -1,4 +1,4 @@
-"""Check and sync vendored ``src/liv/web/remote/`` against a local ``slides-remote`` checkout."""
+"""Check and sync vendored ``src/liv/web/remote/`` against ``ptr`` (Phone To Remote / ``slides-remote``)."""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +7,39 @@ import subprocess
 from pathlib import Path
 
 VENDOR_DIR = Path(__file__).resolve().parent / "web" / "remote"
+DEFAULT_PTR_DIR = Path.home() / "code" / "ptr"
 DEFAULT_SLIDES_REMOTE_DIR = Path.home() / "code" / "slides-remote"
+_SENTINEL = object()
+
+
+def resolve_ptr_dir() -> Path | None:
+    """Find a local ``ptr`` / ``slides-remote`` checkout or Homebrew ``ptr`` installation containing ``remote.js``."""
+    for candidate in (
+        DEFAULT_PTR_DIR,
+        DEFAULT_SLIDES_REMOTE_DIR,
+        Path("/opt/homebrew/opt/ptr/libexec"),
+        Path("/opt/homebrew/opt/ptr/share/ptr"),
+        Path("/usr/local/opt/ptr/libexec"),
+        Path("/usr/local/opt/ptr/share/ptr"),
+    ):
+        if (candidate / "remote.js").is_file():
+            return candidate
+    if ptr_bin := shutil.which("ptr"):
+        try:
+            res = subprocess.run(
+                [ptr_bin, "path", "root"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                p = Path(res.stdout.strip())
+                if (p / "remote.js").is_file():
+                    return p
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
 
 
 def _sha256(path: Path) -> str:
@@ -15,19 +47,20 @@ def _sha256(path: Path) -> str:
 
 
 def check_sync(
-    slides_remote_dir: Path | str | None = DEFAULT_SLIDES_REMOTE_DIR,
+    slides_remote_dir: Path | str | None = _SENTINEL,  # type: ignore[assignment]
     vendor_dir: Path | str | None = None,
 ) -> dict:
-    """Compare vendored ``remote.js`` (and ``LICENSE``) against ``slides_remote_dir``.
+    """Compare vendored ``remote.js`` (and ``LICENSE``) against ``ptr`` / ``slides_remote_dir``.
 
-    Returns ``{"status": "missing", "in_sync": None, ...}`` gracefully when ``slides_remote_dir`` is absent.
+    Returns ``{"status": "missing", "in_sync": None, ...}`` gracefully when no source directory is found.
     """
     vdir = Path(vendor_dir) if vendor_dir is not None else VENDOR_DIR
     v_remote = vdir / "remote.js"
     v_license = vdir / "LICENSE"
     vendor_sha = _sha256(v_remote) if v_remote.is_file() else None
 
-    if slides_remote_dir is None:
+    resolved_src = resolve_ptr_dir() if slides_remote_dir is _SENTINEL else slides_remote_dir
+    if resolved_src is None:
         return {
             "status": "missing",
             "in_sync": None,
@@ -36,7 +69,7 @@ def check_sync(
             "license_in_sync": None,
         }
 
-    sdir = Path(slides_remote_dir)
+    sdir = Path(resolved_src)
     s_remote = sdir / "remote.js"
     if not sdir.is_dir() or not s_remote.is_file():
         return {

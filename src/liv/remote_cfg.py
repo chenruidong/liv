@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .model import DeckError
 
+DEFAULT_PTR_DOTENV_PATH = Path.home() / "code" / "ptr" / ".env"
 DEFAULT_DOTENV_PATH = Path.home() / "code" / "slides-remote" / ".env"
 _PLACEHOLDER_WORKERS_HOST = "slides-remote.you.workers.dev"
 _PLACEHOLDER_TSNET_HOST = "machine.tailnet.ts.net"
@@ -22,6 +23,22 @@ def config_file_path() -> Path:
         return Path(env_cfg).expanduser()
     base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
     return base / "liv" / "remote.json"
+
+
+def ptr_config_file_path() -> Path:
+    """Resolve the ``ptr`` (Phone To Remote) config path, respecting ``PTR_CONFIG`` and ``XDG_CONFIG_HOME``."""
+    if env_cfg := os.environ.get("PTR_CONFIG"):
+        return Path(env_cfg).expanduser()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+    return base / "ptr" / "config.json"
+
+
+def ptr_dotenv_path() -> Path:
+    """Resolve the ``ptr`` dotenv path, respecting ``PTR_ENV_FILE`` and ``XDG_CONFIG_HOME``."""
+    if env_file := os.environ.get("PTR_ENV_FILE"):
+        return Path(env_file).expanduser()
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser()
+    return base / "ptr" / ".env"
 
 
 def _read_json_config(path: Path) -> dict[str, object]:
@@ -83,6 +100,7 @@ def load_config(
     backup: str | None = None,
     key: str | None = None,
     config_path: Path | None = None,
+    ptr_config_path: Path | None = None,
     dotenv_path: Path | None = DEFAULT_DOTENV_PATH,
 ) -> dict:
     """Resolve ``primary_relay``, ``backup_relay``, and ``presenter_key`` (plus optional pre-derived ``room``/``token``
@@ -91,11 +109,35 @@ def load_config(
     1. Explicit overrides (``primary``, ``backup``, ``key``)
     2. Environment variables (``PRIMARY_RELAY``, ``BACKUP_RELAY``, ``PRESENTER_KEY``)
     3. ``~/.config/liv/remote.json`` (or ``LIV_REMOTE_CONFIG`` / ``XDG_CONFIG_HOME``)
-    4. Optional read-only ``~/code/slides-remote/.env`` (unless ``LIV_DISABLE_DOTENV_FALLBACK=1``)
+    4. ``~/.config/ptr/config.json`` and ``~/.config/ptr/.env`` (unless ``config_path`` / ``LIV_REMOTE_CONFIG``
+       explicitly isolates the config without an explicit ``ptr_config_path`` / ``PTR_CONFIG``)
+    5. Optional read-only ``~/code/ptr/.env`` or legacy ``~/code/slides-remote/.env``
+       (unless ``LIV_DISABLE_DOTENV_FALLBACK=1``)
     """
     cfg_path = Path(config_path) if config_path is not None else config_file_path()
     file_cfg = _read_json_config(cfg_path)
-    dotenv = _read_dotenv(Path(dotenv_path)) if dotenv_path is not None else {}
+
+    explicit_liv_cfg = config_path is not None or bool(os.environ.get("LIV_REMOTE_CONFIG"))
+    explicit_ptr_cfg = ptr_config_path is not None or bool(os.environ.get("PTR_CONFIG"))
+    if ptr_config_path is not None:
+        ptr_cfg = _read_json_config(Path(ptr_config_path))
+    elif explicit_ptr_cfg or not explicit_liv_cfg:
+        ptr_cfg = _read_json_config(ptr_config_file_path())
+    else:
+        ptr_cfg = {}
+
+    ptr_env = (
+        _read_dotenv(ptr_dotenv_path())
+        if (os.environ.get("PTR_ENV_FILE") or not explicit_liv_cfg)
+        else {}
+    )
+
+    dotenv: dict[str, str] = {}
+    if dotenv_path is not None:
+        if dotenv_path == DEFAULT_DOTENV_PATH and DEFAULT_PTR_DOTENV_PATH.is_file():
+            dotenv = _read_dotenv(DEFAULT_PTR_DOTENV_PATH)
+        if not dotenv:
+            dotenv = _read_dotenv(Path(dotenv_path))
 
     def pick(override: str | None, env_name: str, json_key: str, *, is_url: bool) -> str:
         if override is not None:
@@ -106,6 +148,12 @@ def load_config(
         json_val = str(file_cfg.get(json_key) or "").strip()
         if json_val:
             return _norm_url(json_val) if is_url else json_val.strip()
+        ptr_val = str(ptr_cfg.get(json_key) or "").strip()
+        if ptr_val:
+            return _norm_url(ptr_val) if is_url else ptr_val.strip()
+        ptr_dot = ptr_env.get(env_name)
+        if ptr_dot:
+            return _norm_url(ptr_dot) if is_url else ptr_dot.strip()
         dot_val = dotenv.get(env_name)
         if dot_val:
             return _norm_url(dot_val) if is_url else dot_val.strip()
@@ -119,15 +167,19 @@ def load_config(
     if not out["presenter_key"]:
         if file_cfg.get("room"):
             out["room"] = str(file_cfg["room"])
+        elif ptr_cfg.get("room"):
+            out["room"] = str(ptr_cfg["room"])
         if file_cfg.get("token"):
             out["token"] = str(file_cfg["token"])
-        if file_cfg.get("persistent") and (out.get("room") or out.get("token")):
+        elif ptr_cfg.get("token"):
+            out["token"] = str(ptr_cfg["token"])
+        if (file_cfg.get("persistent") or ptr_cfg.get("persistent")) and (out.get("room") or out.get("token")):
             out["persistent"] = True
     return out
 
 
 def derive_key_credentials(presenter_key: str) -> dict | None:
-    """Derive deterministic ``room`` and ``token`` matching ``slides-remote/pwa.mjs``."""
+    """Derive deterministic ``room`` and ``token`` matching ``ptr`` (``slides-remote/pwa.mjs``)."""
     key = (presenter_key or "").strip()
     if len(key) < 8:
         return None

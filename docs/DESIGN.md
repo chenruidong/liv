@@ -448,7 +448,7 @@ font too small, built for the author's own iteration rather than for an audience
     holding the editable source (`#liv-doc`), SHA-256 deduplicated base64 assets (`#liv-assets`, preserving
     original bytes by default or optional `--compact` WebP when smaller while keeping DPI metadata), selective WOFF2
     `@font-face` rules (`#liv-fonts`, omitted under `--system-fonts`), `@scope`-isolated widget CSS
-    (`#liv-widget-css`), optional vendored `slides-remote` (`#liv-remote-js`), and an ES-module-free IIFE
+    (`#liv-widget-css`), optional vendored `ptr` (`slides-remote`, `#liv-remote-js`), and an ES-module-free IIFE
     runtime (`#liv-runtime-js`) so `file://` playback runs with zero CORS or network errors. `render.js` remains
     the single layout/render engine everywhere via `fileUrl(src, el, opts)`. Opening and saving an older liv
     `.html` preserves `#liv-doc` and `#liv-assets` while upgrading CSS/runtime in place. Folder mode
@@ -475,11 +475,11 @@ font too small, built for the author's own iteration rather than for an audience
     `js`), untrusted files gate raw `el.html` and `el.js` behind `trust.py` (`~/.config/liv/trusted.json`,
     auto-trusted on local save/create/import, approved via editor banner or `liv allow FILE.html`), while foreign
     HTML imports (`liv import`) continue running strictly inside `htmlrender.Sandbox`.
-35. **Native `slides-remote` integration, derived credentials, and `--public` leak verification** *(2026-12-06)*.
-    `remote.js` is vendored from `slides-remote` and wired into `/present` and standalone `.html` via
+35. **Native `ptr` (`slides-remote`) integration, derived credentials, and `--public` leak verification** *(2026-12-06)*.
+    `remote.js` is vendored from `ptr` (Phone To Remote, formerly `slides-remote`) and wired into `/present` and standalone `.html` via
     `SlideRemote.init(...)`, connecting `controls` and `onAction` to `type: html` widgets, `#remote-dot`, laser/spotlight,
     slide picker, speaker notes, and the Phone Simulator. Local relay settings (`PRIMARY_RELAY`, `BACKUP_RELAY`,
-    `PRESENTER_KEY`) come from env / `~/.config/liv/remote.json` / optional read-only `.env`, and `⌘S` embeds
+    `PRESENTER_KEY`) come from env / `~/.config/liv/remote.json` / `~/.config/ptr/{config.json,.env}` / optional read-only `.env`, and `⌘S` embeds
     only relay URLs plus SHA-256 derived `room` (`pk_...`) and `token` (never raw `PRESENTER_KEY`). **Export Public
     HTML** (`--public`, optional `--strip-notes`) emits `{ publicMode: true }` and enforces `assert_no_public_leaks`
     before touching disk.
@@ -643,7 +643,7 @@ stale_figure, widget rules (`widget_bounds`, `widget_empty`, `widget_syntax`), a
 4. **v2 HTML-first (2026-12-06):** `<html data-liv="2">` single-file bundling (`bundle.py`, `htmldoc.py`, selective
    WOFF2, `--compact` WebP, runtime upgrade), `Deck` dual storage + sidecar builds, Keynote save semantics + recovery
    journal + running-server CLI routing, `type: html` widgets (`widgets.js`, `@scope`, Interact mode, code inspector,
-   trust gate), native `slides-remote` integration + derived credentials + `--public` leak verification, `liv open`,
+   trust gate), native `ptr` (`slides-remote`) integration + derived credentials + `--public` leak verification, `liv open`,
    `liv import ... -o talk.html`, and macOS `Liv.app` (`LSHandlerRank = Alternate`).
 5. Later: PPTX export from the page model, multi-select align/distribute, visual diff between commits, recipes GUI.
 

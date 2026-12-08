@@ -90,11 +90,21 @@ Slides can include first-class `type: html` widget boxes (`@scope`-isolated CSS,
 and declarative controls). Double-click a widget in the editor (or click **Interact** in the inspector) to operate live
 controls, and approve downloaded HTML widget scripts via the editor trust banner or `liv allow FILE.html`.
 
-Both `/present` and standalone `.html` decks wire [`slides-remote`](https://github.com/chenruidong/slides-remote)
-natively (`R` or **Remote** button for phone control, speaker notes, timer, laser pointer, and widget controls).
-Configure relay credentials via env (`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`) or `~/.config/liv/remote.json`,
-and use `liv export ... --html --public` (or **File → Export Public HTML…**) to strip remote secrets with an automated
-zero-leak check.
+Both `/present` and standalone `.html` decks wire [`ptr`](https://github.com/chenruidong/slides-remote)
+(**P**hone **T**o **R**emote, pronounced *pointer*; formerly `slides-remote`) natively (`R` or **Remote** button for
+phone control, speaker notes, timer, laser pointer, and widget controls). To deploy your own Cloudflare Worker relay
+or run a local Tailscale Funnel relay, install the optional companion CLI:
+
+```bash
+brew install chenruidong/tap/ptr
+ptr init --backup https://slides-remote.<you>.workers.dev
+ptr deploy --secret
+ptr setup
+```
+
+Liv automatically reads `~/.config/liv/remote.json`, `~/.config/ptr/config.json`, environment variables
+(`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`), or a legacy `.env`. Use `liv export ... --html --public`
+(or **File → Export Public HTML…**) to strip remote secrets with an automated zero-leak check.
 
 ## The deck format
 
@@ -146,7 +156,7 @@ src/liv/
   agent.py       built-in Agent Chat runner (agy, claude, codex, warm streaming, fast direct ops)
   trust.py       script trust store (~/.config/liv/trusted.json) for type: html widgets (`liv allow FILE.html`)
   remote_cfg.py  relay credential resolution, SHA-256 room/token derivation, and --public leak verification
-  remote_sync.py compares/syncs vendored web/remote/ against sibling slides-remote checkout
+  remote_sync.py compares/syncs vendored web/remote/ against ptr (Phone To Remote) checkout or Homebrew install
   macos.py       builds Liv.app droplet (`liv install-app`, LSHandlerRank = Alternate for .html)
   layout.py      template geometry: where each element sits, in pt on the 960 x 540 page
   theme.py       type scale, colours, bands, budgets and the other defaults
@@ -178,7 +188,7 @@ tests/           pytest suite, including Playwright UI tests
 
 - **v2 HTML-first (2026-12-06):** self-contained `<html data-liv="2">` format with selective WOFF2 fonts & `--compact`
   WebP, dual storage + sidecar builds, Keynote-style `⌘S` save & recovery + running-server CLI routing, built-in Agent
-  Chat (`⌘J`), first-class `type: html` widgets + trust gate, native `slides-remote` integration + `--public` leak check,
+  Chat (`⌘J`), first-class `type: html` widgets + trust gate, native `ptr` (`slides-remote`) integration + `--public` leak check,
   `liv open`, `liv import ... -o talk.html`, and macOS `Liv.app`.
 - **Core editor & lint (done):** model, theme, one renderer, `/print` export and `/present`, file watcher, lint, ops
   with `expect`, inline text editing, build steps, undo/redo, notes pane, lint badges and dots, drag/resize/snap,

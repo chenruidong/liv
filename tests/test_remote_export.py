@@ -48,7 +48,7 @@ def _make_folder_deck(tmp_path: Path) -> Path:
 def _isolate_remote_env(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
     monkeypatch.setenv("LIV_REMOTE_CONFIG", str(tmp_path / "no-such-remote.json"))
-    for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME"):
+    for var in ("PRIMARY_RELAY", "BACKUP_RELAY", "PRESENTER_KEY", "XDG_CONFIG_HOME", "PTR_CONFIG", "PTR_ENV_FILE"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -216,6 +216,41 @@ def test_remote_cfg_precedence(monkeypatch, tmp_path: Path):
         "primary_relay": "",
         "backup_relay": "",
         "presenter_key": "",
+    }
+
+
+def test_remote_cfg_reads_ptr_config_fallback(monkeypatch, tmp_path: Path):
+    xdg = tmp_path / "xdg"
+    ptr_cfg = xdg / "ptr" / "config.json"
+    ptr_cfg.parent.mkdir(parents=True)
+    ptr_cfg.write_text(
+        json.dumps(
+            {
+                "primary_relay": "https://ptr-primary.invalid/",
+                "backup_relay": "https://ptr-backup.invalid/",
+                "presenter_key": "srk_ptr_config_key_12345",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("LIV_REMOTE_CONFIG", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    cfg = remote_cfg.load_config(dotenv_path=None)
+    assert cfg == {
+        "primary_relay": "https://ptr-primary.invalid",
+        "backup_relay": "https://ptr-backup.invalid",
+        "presenter_key": "srk_ptr_config_key_12345",
+    }
+
+    # liv's remote.json overrides ptr's config.json on conflicting fields while inheriting others
+    liv_cfg = xdg / "liv" / "remote.json"
+    liv_cfg.parent.mkdir(parents=True)
+    liv_cfg.write_text(json.dumps({"primary_relay": "https://liv-wins.invalid/"}), encoding="utf-8")
+    merged = remote_cfg.load_config(dotenv_path=None)
+    assert merged == {
+        "primary_relay": "https://liv-wins.invalid",
+        "backup_relay": "https://ptr-backup.invalid",
+        "presenter_key": "srk_ptr_config_key_12345",
     }
 
 
