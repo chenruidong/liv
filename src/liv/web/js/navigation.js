@@ -15,20 +15,31 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   const chosen = new Set();
   let anchor = null, dragged = null, cursor = 0;
   const slides = () => state.deck.slides;
-  function chooseSlide(id, range=false) {
+  function selectSlide(id, range=false) {
     const start = slides().findIndex(s=>s.id === anchor), end = slides().findIndex(s=>s.id === id);
     chosen.clear();
-    if (range && start >= 0) slides().slice(Math.min(start,end),Math.max(start,end)+1).forEach(s => chosen.add(s.id));
-    else {anchor = id; chosen.add(id);}
+    if (range && start >= 0 && end >= 0) slides().slice(Math.min(start,end),Math.max(start,end)+1).forEach(s => chosen.add(s.id));
+    else if (end >= 0) {anchor = id; chosen.add(id);}
+  }
+  function chooseSlide(id, range=false) {
+    selectSlide(id, range);
     jump(id);
   }
+  function hasSelection() {
+    return chosen.has(current()?.id);
+  }
+  function clearSelection() {
+    if (!chosen.size) return;
+    chosen.clear();
+    anchor = null;
+    document.querySelectorAll("#thumbs .thumb.selected").forEach(n => n.classList.remove("selected"));
+  }
   function targets() {
-    return chosen.has(current()?.id) ? slides().filter(s => chosen.has(s.id)) : [current()].filter(Boolean);
+    return hasSelection() ? slides().filter(s => chosen.has(s.id)) : [current()].filter(Boolean);
   }
   function slideAction(act) {
     const list = targets(); if (!list.length) return;
     if (act === "new-slide") return $("add-slide").click();
-    if (act === "delete-slide" && !confirm("Delete "+list.length+" slide(s)? Undo brings them back.")) return;
     if (act === "move-up" || act === "move-down") {
       const dir = act === "move-up" ? -1 : 1;
       if (!slides()[list[0].index+dir] || !slides()[list.at(-1).index+dir]) return;
@@ -160,5 +171,5 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
     input.onkeydown=e=>{if(e.key==="Enter") {e.preventDefault();$("palette-list").firstElementChild?.click();} if(e.key==="ArrowDown") $("palette-list").firstElementChild?.focus();};
   }
   for (const dlg of document.querySelectorAll("dialog")) dlg.querySelector("[data-close]").onclick = ()=>dlg.close();
-  return {chooseSlide,chosen,slideAction,layers,grid,palette,findOpen,refreshFind:()=>{if ($("find-dialog").open) find(0,false);}};
+  return {chooseSlide,selectSlide,hasSelection,clearSelection,chosen,slideAction,layers,grid,palette,findOpen,refreshFind:()=>{if ($("find-dialog").open) find(0,false);}};
 }

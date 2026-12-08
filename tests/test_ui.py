@@ -1627,3 +1627,68 @@ def test_takeaway_default_transparent_edit_style_and_apply_to_all(page, fx):
     goto_slide(page, "fig")
     page.keyboard.press(".")
     assert page.locator('#stage [data-el="takeaway"] .bar').evaluate("n => getComputedStyle(n).backgroundColor") == "rgba(0, 0, 0, 0)"
+
+
+def test_delete_selected_slide_on_left_pane_without_confirm(page, fx):
+    """Selecting a slide (or range) in the left filmstrip and pressing Delete/Backspace removes it immediately with no
+    confirmation dialog; leaving the filmstrip clears slide selection so Delete never removes a slide by mistake."""
+    dialogs = []
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    open_editor(page, fx)
+    assert [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS
+
+    # Before selecting a slide in the left pane, Backspace/Delete does not delete the active slide.
+    expect(page.locator("#thumbs .thumb.selected")).to_have_count(0)
+    page.keyboard.press("Backspace")
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(150)
+    assert [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS
+
+    # Select a slide on the left pane and press Delete: removed immediately without any confirm dialog.
+    goto_slide(page, "fig")
+    expect(page.locator('.thumb[data-id="fig"]')).to_have_class(re.compile(r"\bselected\b"))
+    page.keyboard.press("Delete")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == ["title", "agenda_one", "summary"], what="fig deleted via Delete")
+    assert dialogs == [], f"unexpected confirm dialog(s): {dialogs}"
+
+    # The replacement slide stays selected in the left pane so Backspace deletes it too; Undo restores both.
+    expect(page.locator('.thumb[data-id="agenda_one"]')).to_have_class(re.compile(r"\bselected\b"))
+    page.keyboard.press("Backspace")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == ["title", "summary"], what="agenda_one deleted via Backspace")
+    page.keyboard.press("ControlOrMeta+z")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == ["title", "agenda_one", "summary"], what="agenda_one restored")
+    page.keyboard.press("ControlOrMeta+z")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS, what="fig restored")
+
+    # Arrow navigation from a selected slide keeps left-pane selection; Shift-click range deletes all selected slides.
+    goto_slide(page, "title")
+    page.keyboard.press("ArrowDown")
+    expect(page.locator('.thumb[data-id="fig"]')).to_have_class(re.compile(r"\bselected\b"))
+    page.locator('.thumb[data-id="agenda_one"]').click(modifiers=["Shift"])
+    expect(page.locator("#thumbs .thumb.selected")).to_have_count(2)
+    page.keyboard.press("Backspace")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == ["title", "summary"], what="range deleted in one step")
+    page.keyboard.press("ControlOrMeta+z")
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS, what="range restored in one undo")
+
+    # Clicking empty stage or pressing Escape clears left-pane slide selection so Backspace won't delete the slide.
+    goto_slide(page, "fig")
+    expect(page.locator('.thumb[data-id="fig"]')).to_have_class(re.compile(r"\bselected\b"))
+    page.keyboard.press("Escape")
+    expect(page.locator("#thumbs .thumb.selected")).to_have_count(0)
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(150)
+    assert [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS
+
+    goto_slide(page, "fig")
+    box = page.locator("#stage-box").bounding_box()
+    page.mouse.click(box["x"] - 10, box["y"] + 20)
+    expect(page.locator("#thumbs .thumb.selected")).to_have_count(0)
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(150)
+    assert [s["id"] for s in fx.doc()["slides"]] == SLIDE_IDS
+
+    # Clicking the toolbar Del button also deletes without a confirm dialog.
+    page.locator('#slide-head [data-act="delete-slide"]').click()
+    poll(lambda: [s["id"] for s in fx.doc()["slides"]] == ["title", "agenda_one", "summary"], what="fig deleted via Del button")
+    assert dialogs == [], f"unexpected confirm dialog(s): {dialogs}"
