@@ -1,4 +1,4 @@
-import { renderSlide, settle } from "./render.js";
+import { renderSlide, settle, isOn } from "./render.js";
 import { editableObject } from "./canvas.js";
 import { layerMoves } from "./object-commands.js";
 
@@ -11,7 +11,7 @@ function fuzzy(name, query) {
   for (const c of query.toLowerCase()) { pos = name.toLowerCase().indexOf(c,pos+1); if (pos < 0) return false; }
   return true;
 }
-export function navigation({state,current,select,selectMany,picks,jump,action,op,commands,remove,renderFilm}) {
+export function navigation({state,current,select,selectMany,picks,jump,action,op,commands,remove,renderFilm,setStep,openAnimation}) {
   const chosen = new Set();
   let anchor = null, dragged = null, cursor = 0;
   const slides = () => state.deck.slides;
@@ -51,6 +51,7 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
       {op:act === "duplicate" ? "duplicate_slide":"remove_slide",slide:s.id}));
   }
   function selectObject(el) {
+    if (el && !isOn(el, state.step) && setStep) setStep(el.step || 1);
     if (el.group && !el.locked) selectMany(current().elements.filter(e=>e.group === el.group && !e.locked).map(e=>e.id));
     else select(el.id);
   }
@@ -161,6 +162,7 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   for (const a of ["duplicate-selection","select-all","copy","cut","paste","copy-style","paste-style","group","ungroup","toggle-lock",...Object.keys(layerMoves),...["left","center","right","top","middle","bottom"].map(a=>"align-"+a),"dist-h","dist-v"]) actions.set(a.startsWith("dist-") ? "distribute "+(a.endsWith("h")?"horizontally":"vertically") : a.replaceAll("-"," "),()=>commands.run(a));
   for (const [label,id] of [["Present","present"],["Phone remote","remote-btn"],["Properties","props-btn"],["Agent chat","agent-btn"],["New deck","menu-new"],["Open deck","menu-open"],["Save","save"],["Save As","menu-save-as"],["Export Public HTML","menu-export-html"],["Export PDF","export"],["Talk view","view"],["New slide","add-slide"],["Undo","undo"],["Redo","redo"]]) actions.set(label,()=>$(id)?.click());
   actions.set("Find and replace",findOpen); actions.set("Slide grid",grid);
+  actions.set("Animation pane", () => openAnimation?.());
   function palette() {
     const dlg = $("palette"), input = $("palette-input"); dlg.showModal(); input.value=""; input.focus();
     function filter() {

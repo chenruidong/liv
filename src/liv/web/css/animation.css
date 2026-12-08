@@ -1,0 +1,34 @@
+#animation-panel summary { cursor: pointer; font-weight: 600; }
+#animation-panel summary .muted { font-weight: 400; font-size: 12px; margin-left: 6px; }
+#animation-list { max-height: 45vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+
+.anim-step { border: 1px solid var(--ui-line); border-left: 3px solid transparent; border-radius: 7px; padding: 6px 8px; background: #fff; }
+.anim-step.is-active { border-left-color: var(--ui-accent); background: var(--ui-accent-soft); }
+.anim-step.is-drop { outline: 2px dashed var(--ui-accent); outline-offset: -2px; }
+
+.anim-step-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.anim-step-go { flex: 1; text-align: left; border: 0; background: transparent; padding: 1px 2px; font-weight: 600; font-size: 12.5px; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anim-step-go:hover { color: var(--ui-accent); }
+.anim-step-go .muted { font-weight: 400; font-size: 11.5px; }
+.anim-step-head .btn.small { padding: 1px 6px; font-size: 11.5px; }
+
+.anim-items { display: flex; flex-direction: column; gap: 2px; }
+.anim-empty { font-size: 11.5px; padding: 2px 4px; }
+
+.anim-item { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 5px; cursor: grab; }
+.anim-item:hover { background: rgba(16, 24, 40, .05); }
+.anim-item.is-selected { background: rgba(11, 114, 133, .14); }
+.anim-item.is-dragging { opacity: .45; }
+
+.anim-name { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 2px 3px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.anim-item .btn.small { padding: 0 5px; font-size: 11.5px; line-height: 1.4; }
+
+.anim-until { border: 1px solid var(--ui-line); background: #fff; color: var(--ui-muted); border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 1.5; cursor: pointer; white-space: nowrap; flex: none; }
+.anim-until:hover { border-color: var(--ui-danger); color: var(--ui-danger); }
+
+.anim-exits { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--ui-line); font-size: 11.5px; }
+.anim-exit-chip { border: 1px solid var(--ui-line); background: #f8fafb; border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 1.5; cursor: pointer; color: var(--ui-ink); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anim-exit-chip:hover { border-color: var(--ui-accent); color: var(--ui-accent); }
+
+.anim-foot { margin-top: 2px; }
+.anim-new-step { width: 100%; }

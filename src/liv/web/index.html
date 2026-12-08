@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/web/css/stage.css">
 <style>/*LIV_FONTS*/</style>
 <link rel="stylesheet" href="/web/css/editor.css">
+<link rel="stylesheet" href="/web/css/animation.css">
 </head>
 <body class="work">
 <header id="bar">
@@ -99,6 +100,7 @@
       <span id="step-dots"></span>
       <button class="btn small" data-act="next-step" title="Next step (.)">▶</button>
       <span id="step-label" class="muted"></span>
+      <button class="btn small" id="animation-btn" data-act="animation-pane" title="Open the Animation pane to edit build steps">Animation</button>
       <span class="grow"></span>
       <button class="btn small" data-act="zoom-out" title="Zoom out">−</button><button class="btn small" data-act="zoom-in" title="Zoom in">+</button><button class="btn small" data-act="zoom-fit">Fit</button><button class="btn small" data-act="zoom-100">100%</button>
       <span id="zoom" class="muted"></span>
@@ -126,6 +128,7 @@
       <div id="figpanel"></div>
     </section>
     <details class="panel" id="object-panel"><summary data-act="layers">Layers</summary><div id="layers-list"></div></details>
+    <details class="panel" id="animation-panel"><summary data-act="animation">Animation <span id="animation-count" class="muted"></span></summary><div id="animation-list"></div></details>
     <section class="panel grow" id="panel-notes">
       <h3>Speaker notes <span class="muted">never projected</span></h3>
       <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>

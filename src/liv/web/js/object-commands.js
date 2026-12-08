@@ -1,33 +1,109 @@
 import { arrange, editableObject, isLine } from "./canvas.js";
+import { isOn } from "./render.js";
 
 export const layerMoves = {"send-back":"back", "send-backward":"backward", "bring-forward":"forward", "bring-front":"front"};
 const boxLook = ["fill","stroke","width","dash","radius","shadow","opacity","inset","rotate"];
 const pictureLook = ["radius","shadow","opacity","rotate"];
 const lineLook = ["stroke","width","dash","shadow","opacity"];
 const lookKeys = el => isLine(el) ? lineLook : el.kind === "image" ? pictureLook : boxLook;
-export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove}) {
-  let clipboard = [], style = null;
+const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: "middle", cite: "middle", label: "bottom", byline: "middle", subtitle: "middle" };
+const FIGURE_TEMPLATES = new Set(["figure", "free", "last-week", "this-week", "overview", "point", "summary"]);
+const IMAGE_KEYS = ["crop", "radius", "shadow", "opacity", "rotate", "group", "step", "until"];
+
+export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove, step = () => 1, boxOf = el => el.box, theme = () => ({})}) {
+  let clipboard = { items: [], sourceSlideId: null, wasCut: false }, style = null;
   const at = el => current().id+"/"+el.id;
   const deco = (el, values) => ({op:"set_deco", at:at(el), deco:values,
     expect:Object.fromEntries(Object.keys(values).map(k => [k, el.original?.[k] ?? null]))});
-  function paste(items, dx=16, dy=16) {
+  const copyable = e => !e.hint && !e.computed && (editableObject(e) || ((e.kind === "text" || e.kind === "image") && !!(e.box || boxOf(e))));
+
+  function paste(items, dx=16, dy=16, { crossSlide = false } = {}) {
     const slide = current(), groups = new Map(), ids = [], ops = [];
     const taken = new Set(slide.elements.map(el => el.id));
-    for (const el of items) {
-      if (!editableObject(el) && !(el.kind === "text" && el.box)) continue;
-      const figure = el.role === "figure";
-      const obj = structuredClone(el.original || {type:"text", text:el.text, style:el.style});
-      let id = el.id+"-copy", n = 2;
-      while (taken.has(id)) id = el.id+"-copy-"+n++;
-      taken.add(id); ids.push(id); obj.id = id;
+    const prepare = (obj, el, id) => {
+      obj.id = id;
       if (obj.group) {
         if (!groups.has(obj.group)) groups.set(obj.group, "group-"+crypto.randomUUID());
         obj.group = groups.get(obj.group);
       }
-      if (isLine(el)) {
-        obj.from = [el.start[0]+dx, el.start[1]+dy]; obj.to = [el.end[0]+dx, el.end[1]+dy];
-      } else obj.box = [el.box[0]+dx, el.box[1]+dy, ...el.box.slice(2)];
-      ops.push(figure ? {...obj, op:"add_figure", slide:slide.id} : {op:"add_element", slide:slide.id, element:obj});
+      delete obj.locked;
+      delete obj.z;
+      if (crossSlide) {
+        delete obj.until;
+        const curStep = step();
+        if (curStep > 1) obj.step = curStep;
+        else delete obj.step;
+      } else if (!el.original) {
+        if ((el.step || 1) > 1) obj.step = el.step;
+        if (el.until != null) obj.until = el.until;
+      }
+    };
+    for (const el of items) {
+      if (!copyable(el)) continue;
+      const line = isLine(el);
+      const box = line ? null : (el.box || boxOf(el));
+      if (!line && !box) continue;
+      let id = el.id+"-copy", n = 2;
+      while (taken.has(id)) id = el.id+"-copy-"+n++;
+      taken.add(id); ids.push(id);
+      if (el.role === "figure") {
+        const obj = structuredClone(el.original || {src:el.src});
+        obj.src = el.src;
+        prepare(obj, el, id);
+        obj.box = [box[0]+dx, box[1]+dy, box[2], box[3]];
+        if (FIGURE_TEMPLATES.has(slide.template)) {
+          ops.push({...obj, op:"add_figure", slide:slide.id});
+        } else {
+          const img = {id:obj.id, type:"image", src:el.src, box:obj.box};
+          for (const k of IMAGE_KEYS) if (obj[k] != null) img[k] = obj[k];
+          ops.push({op:"add_element", slide:slide.id, element:img});
+        }
+      } else if (el.kind === "image" && !el.extra) {
+        const obj = {id, type:"image", src:el.src, box:[box[0]+dx, box[1]+dy, box[2], box[3]]};
+        for (const k of ["crop", "radius", "shadow", "opacity", "rotate", "group"]) {
+          if (el[k] != null) obj[k] = structuredClone(el[k]);
+        }
+        prepare(obj, el, id);
+        ops.push({op:"add_element", slide:slide.id, element:obj});
+      } else if (el.kind === "text") {
+        const obj = structuredClone(el.original || {type:"text", text:el.text});
+        obj.type = "text";
+        obj.text = el.text;
+        if (!el.original && el.lines) obj.lines = structuredClone(el.lines);
+        prepare(obj, el, id);
+        const st = {};
+        for (const [k, v] of Object.entries(el.style || {})) {
+          if (v != null) st[k] = structuredClone(v);
+        }
+        if (!st.valign && VALIGN[el.role]) st.valign = VALIGN[el.role];
+        if (el.role === "takeaway") {
+          const effFill = st.fill != null ? st.fill : theme()?.colors?.bar;
+          if (effFill && effFill !== "none" && effFill !== "transparent") obj.fill = effFill;
+          if (st.stroke && st.stroke !== "none" && st.stroke !== "transparent") obj.stroke = st.stroke;
+          if (obj.stroke && st.width != null) obj.width = st.width;
+          if (obj.stroke && st.dash != null && st.dash !== "none") obj.dash = st.dash;
+          if (st.radius != null && st.radius !== 0) obj.radius = st.radius;
+          if (st.shadow != null) obj.shadow = st.shadow;
+          for (const k of ["bar", "fill", "stroke", "width", "dash", "radius", "shadow"]) delete st[k];
+          if (obj.fill || obj.stroke) obj.inset = obj.inset || [20, 5, 20, 5];
+        }
+        obj.style = st;
+        if (el.role === "annotation" || el.original?.style === "annotation") obj.role = "annotation";
+        obj.box = [box[0]+dx, box[1]+dy, box[2], box[3]];
+        ops.push({op:"add_element", slide:slide.id, element:obj});
+      } else if (line) {
+        const obj = structuredClone(el.original || {type:el.kind});
+        obj.type = el.kind;
+        prepare(obj, el, id);
+        obj.from = [el.start[0]+dx, el.start[1]+dy];
+        obj.to = [el.end[0]+dx, el.end[1]+dy];
+        ops.push({op:"add_element", slide:slide.id, element:obj});
+      } else {
+        const obj = structuredClone(el.original || {type:el.kind});
+        prepare(obj, el, id);
+        obj.box = [box[0]+dx, box[1]+dy, box[2], box[3]];
+        ops.push({op:"add_element", slide:slide.id, element:obj});
+      }
     }
     if (ops.length) return op(ops).then(r => { if (r.ok) selectAfter(slide.id,ids); });
   }
@@ -35,14 +111,25 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
     const slide = current(); if (!slide) return;
     const elements = picks(), el = elements[0], objects = elements.filter(editableObject);
     const unlocked = elements.filter(e => !e.locked);
-    if (act === "select-all") return selectMany(slide.elements.filter(groupable).map(e => e.id));
+    if (act === "select-all") return selectMany(slide.elements.filter(e => groupable(e) && isOn(e, step())).map(e => e.id));
     if (act === "duplicate-selection") return elements.length ? paste(elements) : duplicateSlides();
     if (act === "copy" || act === "cut") {
-      clipboard = structuredClone(elements.filter(e => editableObject(e) || e.kind === "text" && e.box));
-      if (act === "cut" && clipboard.length === elements.length && unlocked.length === elements.length) return remove();
+      const copied = elements.filter(copyable).map(e => {
+        const snap = structuredClone(e);
+        if (!isLine(e) && !snap.box) snap.box = boxOf(e)?.slice() || null;
+        return snap;
+      });
+      clipboard = { items: copied, sourceSlideId: slide.id, wasCut: act === "cut" };
+      if (act === "cut" && copied.length === elements.length && unlocked.length === elements.length) return remove();
       return;
     }
-    if (act === "paste") return paste(clipboard);
+    if (act === "paste") {
+      const sameSlide = clipboard.sourceSlideId === slide.id && !clipboard.wasCut;
+      const offset = sameSlide ? 16 : 0;
+      const crossSlide = clipboard.sourceSlideId !== slide.id;
+      if (clipboard.wasCut && !crossSlide) clipboard.wasCut = false;
+      return paste(clipboard.items, offset, offset, { crossSlide });
+    }
     if (act === "copy-style" && el) {
       style = {text:el.kind === "text" ? {...el.style} : null,
         look:Object.fromEntries(lookKeys(el).map(k => [k,el[k] ?? null]))}; return;

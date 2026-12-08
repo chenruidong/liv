@@ -254,17 +254,19 @@ def test_steps(page, fx):
     takeaway = el(page, "takeaway")
     expect(takeaway).to_have_attribute("data-step", "2")
     expect(takeaway).to_have_class(re.compile(r"\boff\b"))
-    assert takeaway.evaluate("n => [getComputedStyle(n).visibility, getComputedStyle(n).opacity]") == ["visible", "0.25"]   # faint in the editor
+    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "hidden"
     expect(page.locator("#step-label")).to_have_text("step 1 of 2")
     page.evaluate("document.activeElement && document.activeElement.blur()")     # focus on the body
     page.keyboard.press(".")
     expect(page.locator("#step-label")).to_have_text("step 2 of 2")
     expect(el(page, "takeaway")).not_to_have_class(re.compile(r"\boff\b"))
+    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "visible"
     expect(page.locator("#stage .slide")).to_have_attribute("data-step", "2")
     expect(page.locator("#step-dots .sd.on")).to_have_attribute("data-step", "2")
     page.keyboard.press(",")                                                      # and back
     expect(page.locator("#step-label")).to_have_text("step 1 of 2")
     expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
+    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "hidden"
 
 
 def test_drag_moves_extra(page, fx):
@@ -1486,6 +1488,7 @@ def test_delete_with_several_keeps_what_one_slide_cannot_remove(wpage, wfx):
     open_editor(wpage, wfx)
     goto_slide(wpage, "neural-decoding")
     settle(wpage, wfx)
+    wpage.locator('#step-dots .sd[data-step="2"]').click()
     box = wpage.locator("#stage-box").bounding_box()
     wpage.mouse.move(box["x"] - 6, box["y"] + 2)                           # from the grey left of the slide
     wpage.mouse.down()
