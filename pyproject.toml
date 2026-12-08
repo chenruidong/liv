@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "liv"
+name = "liv-slides"
 version = "0.2.0"
 description = "Linked Interactive Visuals — local-first interactive HTML presentations and live browser editor."
 readme = "README.md"
