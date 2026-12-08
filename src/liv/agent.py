@@ -25,6 +25,28 @@ ENV_AGENT_CONFIG = "LIV_AGENT_CONFIG"
 DEFAULT_AGENT = "agy"
 DEFAULT_AGY_MODEL = "claude-sonnet-5-5-low"
 MAX_MESSAGES = 80
+CHOICE_FILE = "agent-choice.json"                   # under model.cache_dir(): the panel's model / effort per agent
+CATALOG_TTL_S = 1800.0
+
+# `--effort` levels accepted by `claude` (2.1.x) and `agy` (1.5.x); codex takes its levels from its model catalog.
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>low|medium|high|xhigh|max)$")
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$")
+
+# Claude Code `--model` aliases (code.claude.com/docs/en/model-config): each resolves to the latest model of its
+# family for the account's provider; all four take every `--effort` level.  `default` (the account's runtime default)
+# is what passing nothing does already, so it is the panel's Default; `best`, `opusplan` and `[1m]` add nothing in `-p`.
+CLAUDE_MODELS: list[dict[str, Any]] = [
+    {"id": "sonnet", "label": "Sonnet", "efforts": list(EFFORT_LEVELS)},
+    {"id": "opus", "label": "Opus", "efforts": list(EFFORT_LEVELS)},
+    {"id": "haiku", "label": "Haiku", "efforts": list(EFFORT_LEVELS)},
+    {"id": "fable", "label": "Fable (may bill usage credits)", "efforts": list(EFFORT_LEVELS)},
+]
+# `agy models` when it cannot be asked (offline): the families of the built-in default.
+AGY_FALLBACK_LISTING = "\n".join(
+    f"claude-{fam}-5-5-{lvl}\tClaude {fam.title()} 5.5 ({lvl.title()})"
+    for fam in ("sonnet", "opus") for lvl in ("low", "medium", "high")
+)
 
 _OPS_FENCE_RE = re.compile(r"```(?:liv-ops|json)\s*\n?(.*?)```", re.S | re.I)
 
@@ -49,7 +71,11 @@ BUILTIN_AGENTS: dict[str, dict[str, Any]] = {
         "kind": "codex",
         "label": "Codex",
         "command": "codex",
-        "args": ["--full-auto"],
+        # codex 0.174 removed `--full-auto` (it was this sandbox); both are accepted by `exec` and `exec resume`, and
+        # a deck folder need not be a trusted git repository.  The sandbox keeps the network off, so the agent's `liv`
+        # commands cannot reach the editor's server on 127.0.0.1: agent.json can add
+        # `-c sandbox_workspace_write.network_access=true`.
+        "args": ["-c", 'sandbox_mode="workspace-write"', "--skip-git-repo-check"],
         "model": None,
     },
 }
@@ -161,6 +187,270 @@ def load_config() -> dict[str, Any]:
         "config_error": error,
         "agents": out_profiles,
     }
+
+
+# --------------------------------------------------------------------------------------- models and effort ---
+def parse_agy_models(text: str) -> list[dict[str, Any]]:
+    """Group ``agy models`` lines (``<id>\\t<label>``) into families whose levels are the ids' effort suffixes.
+
+    ``claude-sonnet-5-5-low`` and ``claude-sonnet-5-5-high`` become one model ``claude-sonnet-5-5`` with efforts
+    ``[low, high]`` and ``variants`` mapping each level to the id agy lists; an id with no level suffix
+    (``gemini-pro-orchestrator``) is a model of its own with no efforts.
+    """
+    fams: dict[str, dict[str, Any]] = {}
+    for line in (text or "").splitlines():
+        if "\t" not in line:
+            continue
+        mid, label = (part.strip() for part in line.split("\t", 1))
+        if not _SAFE_ID_RE.match(mid):
+            continue
+        m = _EFFORT_SUFFIX_RE.match(mid)
+        base, lvl = (m.group("base"), m.group("effort")) if m else (mid, None)
+        fam = fams.setdefault(base, {"id": base, "label": re.sub(r"\s*\([^)]*\)\s*$", "", label) or base,
+                                     "efforts": [], "variants": {}, "plain": False})
+        if lvl:
+            fam["variants"][lvl] = mid
+        else:
+            fam["plain"] = True
+    out = []
+    for fam in fams.values():
+        fam["efforts"] = [lvl for lvl in EFFORT_LEVELS if lvl in fam["variants"]]
+        out.append(fam)
+    return out
+
+
+def parse_codex_models(text: str) -> list[dict[str, Any]]:
+    """The listed models of ``codex debug models`` (JSON) with the reasoning levels each one supports."""
+    try:
+        raw = json.loads(text or "")
+    except ValueError:
+        return []
+    items = raw.get("models") if isinstance(raw, dict) else raw
+    out = []
+    for m in items if isinstance(items, list) else []:
+        if not isinstance(m, dict) or m.get("visibility", "list") != "list":
+            continue
+        slug = str(m.get("slug") or "")
+        if not _SAFE_ID_RE.match(slug):
+            continue
+        levels = [str(lv.get("effort")) for lv in m.get("supported_reasoning_levels") or []
+                  if isinstance(lv, dict) and _SAFE_ID_RE.match(str(lv.get("effort") or ""))]
+        out.append({"id": slug, "label": str(m.get("display_name") or slug), "efforts": levels,
+                    "default_effort": m.get("default_reasoning_level")})
+    return out
+
+
+def _config_models(spec: Any) -> list[dict[str, Any]] | None:
+    """``models`` from agent.json: ``["id", ...]`` or ``[{"id", "label"?, "efforts"?}, ...]``; None when not given."""
+    if not isinstance(spec, list):
+        return None
+    out = []
+    for item in spec:
+        entry = {"id": item} if isinstance(item, str) else item
+        if not isinstance(entry, dict) or not _SAFE_ID_RE.match(str(entry.get("id") or "")):
+            continue
+        efforts = entry.get("efforts")
+        out.append({"id": str(entry["id"]), "label": str(entry.get("label") or entry["id"]),
+                    "efforts": [str(e) for e in efforts if _SAFE_ID_RE.match(str(e))] if isinstance(efforts, list) else []})
+    return out
+
+
+def _run_listing(argv: list[str], timeout: float = 15.0) -> tuple[str, str | None]:
+    env = dict(os.environ)
+    env["PATH"] = augmented_path(env.get("PATH"))
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env,
+                             stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "", f"{' '.join(argv[1:])}: {exc}"
+    if res.returncode != 0:
+        tail = (res.stderr or res.stdout or "").strip().splitlines()[-1:] or [f"exit {res.returncode}"]
+        return res.stdout or "", f"{' '.join(argv[1:])}: {tail[0][:160]}"
+    return res.stdout or "", None
+
+
+def model_catalog(profile: dict[str, Any], *, discover: bool = True) -> dict[str, Any]:
+    """The models and effort levels the panel offers for ``profile``.
+
+    ``{"models": [{"id", "label", "efforts", ...}], "source", "error", "complete"}``: from ``models`` in agent.json
+    when the profile gives them, Claude Code's aliases for ``claude``, ``agy models`` for ``agy`` and ``codex debug
+    models`` for ``codex`` (asked only when ``discover``; otherwise ``complete`` is False and the list is the
+    fallback), nothing for a custom CLI.
+    """
+    kind = str(profile.get("kind") or "custom").lower()
+    configured = _config_models(profile.get("models"))
+    if configured is not None:
+        return {"models": configured, "source": "agent.json", "error": None, "complete": True}
+    exe = str(profile.get("resolved_command") or profile.get("command") or "")
+    if kind == "claude":
+        return {"models": copy.deepcopy(CLAUDE_MODELS), "source": "Claude Code aliases", "error": None, "complete": True}
+    if kind == "agy":
+        if discover and exe:
+            text, err = _run_listing([exe, "models"])
+            models = parse_agy_models(text)
+            if models:
+                return {"models": models, "source": "agy models", "error": None, "complete": True}
+            return {"models": parse_agy_models(AGY_FALLBACK_LISTING), "source": "fallback",
+                    "error": err or "agy models listed nothing", "complete": True}
+        return {"models": parse_agy_models(AGY_FALLBACK_LISTING), "source": "fallback", "error": None, "complete": False}
+    if kind == "codex":
+        if discover and exe:
+            text, err = _run_listing([exe, "debug", "models"], timeout=10.0)
+            models = parse_codex_models(text)
+            if models:
+                return {"models": models, "source": "codex debug models", "error": None, "complete": True}
+            return {"models": [], "source": "fallback", "error": err or "codex debug models listed nothing", "complete": True}
+        return {"models": [], "source": "fallback", "error": None, "complete": False}
+    return {"models": [], "source": "none", "error": None, "complete": True}
+
+
+def _default_family(profile: dict[str, Any], models: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """For agy: the family of the profile's own model and the level its id names (``claude-sonnet-5-5-low``)."""
+    pm = str(profile.get("model") or "")
+    for fam in models:
+        for lvl, mid in (fam.get("variants") or {}).items():
+            if mid == pm:
+                return fam, lvl
+        if fam["id"] == pm:
+            return fam, None
+    return None, None
+
+
+def selection_options(profile: dict[str, Any], catalog: dict[str, Any]) -> dict[str, Any]:
+    """What the panel's Default entries mean for ``profile`` and which levels go with the Default model."""
+    kind = str(profile.get("kind") or "custom").lower()
+    models = catalog.get("models") or []
+    pm, pe = profile.get("model"), profile.get("effort")
+    default_efforts: list[str] = []
+    default_effort_label = str(pe) if pe else None
+    default_model_name = str(pm) if pm else None
+    if kind == "agy":
+        fam, lvl = _default_family(profile, models)
+        if fam is not None:
+            default_efforts = list(fam.get("efforts") or [])
+            default_effort_label = default_effort_label or lvl
+            default_model_name = fam.get("label") or default_model_name
+        elif not pm:
+            default_efforts = list(EFFORT_LEVELS)
+    elif kind == "claude":
+        default_efforts = list(EFFORT_LEVELS)
+    elif kind == "codex":
+        known = next((m for m in models if m["id"] == pm), None)
+        if known is not None:
+            default_efforts = list(known.get("efforts") or [])
+        elif models:                                          # the CLI's own model: offer what every model takes
+            sets = [set(m.get("efforts") or []) for m in models]
+            common = set.intersection(*sets) if sets else set()
+            order = [e for m in models for e in m.get("efforts") or []]
+            default_efforts = [e for e in dict.fromkeys(order) if e in common]
+    return {
+        "default_model_label": str(pm) if pm else None,
+        "default_model_name": default_model_name,           # how the panel names it (agy: the family's label)
+        "default_effort_label": default_effort_label,
+        "default_efforts": default_efforts,
+        "supports_selection": kind in ("agy", "claude", "codex") and bool(models or default_efforts),
+    }
+
+
+def effective_profile(
+    profile: dict[str, Any],
+    model: str | None,
+    effort: str | None,
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return ``profile`` with the panel's choice applied to ``model`` / ``effort`` as its CLI takes them.
+
+    ``None`` for both returns the profile unchanged (the command is the one the profile alone builds). Raises
+    ``ValueError`` for a model the catalog does not list or a level the model does not take: two CLIs would
+    carry on silently (``claude`` ignores an unknown ``--effort``, codex runs an unsupported level as its default).
+    """
+    model = (str(model).strip() or None) if model is not None else None
+    effort = (str(effort).strip().lower() or None) if effort is not None else None
+    if model is None and effort is None:
+        return profile
+    kind = str(profile.get("kind") or "custom").lower()
+    name = profile.get("name") or kind
+    cat = catalog if catalog is not None else model_catalog(profile)
+    models = cat.get("models") or []
+    opts = selection_options(profile, cat)
+    if kind not in ("agy", "claude", "codex"):
+        raise ValueError(f"{name} is a custom CLI: liv does not know how to pass it a model or effort")
+
+    entry = None
+    if model is not None:
+        if not _SAFE_ID_RE.match(model):
+            raise ValueError(f"invalid model name {model!r}")
+        entry = next((m for m in models if m["id"] == model), None)
+        if entry is None:
+            if kind == "agy":                               # a full agy id (`claude-opus-5-5-high`) names its family
+                entry = next((f for f in models if model in (f.get("variants") or {}).values()), None)
+                if entry is not None and effort is None:
+                    effort = next(lvl for lvl, mid in entry["variants"].items() if mid == model)
+            if entry is None:
+                offered = ", ".join(m["id"] for m in models) or "none"
+                raise ValueError(f"{name} does not offer model {model!r} (offered: {offered})")
+        allowed = list(entry.get("efforts") or [])
+    else:
+        allowed = list(opts["default_efforts"])
+
+    if effort is not None and effort not in allowed:
+        what = f"model {entry['id']}" if entry is not None else f"the default model ({opts['default_model_label'] or 'the CLI default'})"
+        if not allowed:
+            raise ValueError(f"{name}: {what} takes no effort level")
+        raise ValueError(f"{name}: {what} does not take effort {effort!r} (it takes: {', '.join(allowed)})")
+
+    out = dict(profile)
+    out["choice"] = {"model": entry["id"] if entry is not None else None, "effort": effort}
+    if kind == "agy":
+        # agy's ids carry the level (`claude-sonnet-5-5-low`) and `--effort` that disagrees with the id is an error,
+        # so a level goes into the id agy lists for it; a family without levels or an agy default model takes `--effort`.
+        fam = entry if entry is not None else _default_family(profile, models)[0]
+        variants = (fam or {}).get("variants") or {}
+        if effort is not None and effort in variants:
+            out["model"], out["effort"] = variants[effort], None
+            return out
+        if entry is not None:                               # the bare family id: agy picks its own level
+            out["model"] = entry["id"]
+        if effort is not None:                              # a model id that names no level (or agy's own default)
+            out["effort"] = effort
+        return out
+    if entry is not None:
+        out["model"] = entry["id"]
+    if effort is not None:
+        out["effort"] = effort
+    return out
+
+
+def choices_path() -> Path:
+    from .model import cache_dir
+    return cache_dir() / CHOICE_FILE
+
+
+def load_choices() -> dict[str, Any]:
+    """The panel's last agent and each agent's model / effort: ``{"agent", "agents": {name: {model, effort}}}``."""
+    try:
+        raw = json.loads(choices_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"agent": None, "agents": {}}
+    if not isinstance(raw, dict):
+        return {"agent": None, "agents": {}}
+    agents = {}
+    for name, ch in (raw.get("agents") or {}).items() if isinstance(raw.get("agents"), dict) else []:
+        if isinstance(name, str) and isinstance(ch, dict):
+            agents[name] = {k: (str(ch[k]) if isinstance(ch.get(k), str) and ch[k].strip() else None) for k in ("model", "effort")}
+    agent = raw.get("agent") if isinstance(raw.get("agent"), str) and raw["agent"].strip() else None
+    return {"agent": agent, "agents": agents}
+
+
+def save_choices(choices: dict[str, Any]) -> None:
+    path = choices_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(choices, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass                                                # the choice still holds for this server's lifetime
 
 
 def _liv_cmd_prefix() -> str:
@@ -428,9 +718,11 @@ def build_command(
     if kind == "claude":
         argv = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose"]
         if session_id:
-            argv.extend(["--resume", session_id])
+            argv.extend(["--resume", session_id])          # a resumed session takes the --model given here
         if model:
             argv.extend(["--model", str(model)])
+        if effort:
+            argv.extend(["--effort", str(effort)])
         argv.extend(extra)
         return argv, None
 
@@ -439,8 +731,10 @@ def build_command(
             argv = [exe, "exec", "resume", session_id, "--json"]
         else:
             argv = [exe, "exec", "--json"]
-        if model:
+        if model:                                           # resume without -m goes back to config.toml's model
             argv.extend(["-m", str(model)])
+        if effort:
+            argv.extend(["-c", f'model_reasoning_effort="{effort}"'])
         argv.extend(extra)
         argv.append(prompt)
         return argv, None
@@ -471,14 +765,21 @@ def build_command(
     return argv, stdin_text
 
 
-def build_warm_agy_command(profile: dict[str, Any], *, path_env: str | None = None) -> list[str]:
-    """Build argv for a persistent warm ``agy`` NDJSON stream worker (zero cold start across turns)."""
+def build_warm_agy_command(
+    profile: dict[str, Any], *, path_env: str | None = None, resume: str | None = None
+) -> list[str]:
+    """Build argv for a persistent warm ``agy`` NDJSON stream worker (zero cold start across turns).
+
+    ``resume`` continues that conversation (``-r``): a worker started again for another model keeps the chat.
+    """
     raw_cmd = str(profile.get("command") or profile.get("name") or "agy")
     exe = resolve_executable(raw_cmd, path_env=path_env) or raw_cmd
     extra = [str(a) for a in (profile.get("args") or [])]
     model = profile.get("model")
     effort = profile.get("effort")
     argv = [exe, "-p", "", "--input-format", "stream-json", "--output-format", "stream-json"]
+    if resume:
+        argv.extend(["-r", str(resume)])
     if model:
         argv.extend(["--model", str(model)])
     if effort:
@@ -514,6 +815,8 @@ def parse_stream_line(kind: str, line: str) -> dict[str, Any]:
             out["event"] = str(ev)
         if obj.get("conversation_id"):
             out["session_id"] = str(obj["conversation_id"])
+        if ev == "init" and isinstance(obj.get("init"), dict) and obj["init"].get("model"):
+            out["model"] = str(obj["init"]["model"])          # the model agy runs (its id names the level)
         if ev == "step_update" and isinstance(obj.get("step_update"), dict):
             u = obj["step_update"]
             if u.get("conversation_id"):
@@ -551,6 +854,8 @@ def parse_stream_line(kind: str, line: str) -> dict[str, Any]:
         if obj.get("session_id"):
             out["session_id"] = str(obj["session_id"])
         typ = obj.get("type")
+        if typ == "system" and obj.get("subtype") == "init" and obj.get("model"):
+            out["model"] = str(obj["model"])                  # the alias resolved (`opus` -> `claude-opus-5-5`)
         if typ == "assistant" and isinstance(obj.get("message"), dict):
             content = obj["message"].get("content")
             if isinstance(content, list):
@@ -587,11 +892,11 @@ def parse_stream_line(kind: str, line: str) -> dict[str, Any]:
             item = obj["item"]
             itype = item.get("type")
             if itype == "agent_message" and isinstance(item.get("text"), str):
-                if typ == "item.completed":
-                    out["final_text"] = item["text"]
+                if typ == "item.completed":             # a turn can hold several messages ("I'll check…", "2"): keep all
+                    out["text_delta"] = item["text"] + "\n\n"
                     out["activity"] = ""
                 else:
-                    out["text_delta"] = item["text"]
+                    out["activity"] = "Writing…"
             elif itype == "command_execution":
                 cmd_s = str(item.get("command") or "command")
                 out["activity"] = "" if typ == "item.completed" else f"Running {cmd_s[:48]}…"
@@ -601,8 +906,11 @@ def parse_stream_line(kind: str, line: str) -> dict[str, Any]:
         elif typ in ("error", "turn.failed"):
             err = obj.get("error")
             msg = err.get("message") if isinstance(err, dict) else (obj.get("message") or str(err or "codex failed"))
-            out["error"] = str(msg)
-            out["activity"] = ""
+            if typ == "error" and str(msg).startswith("Reconnecting"):
+                out["activity"] = str(msg)[:80] + "…"         # codex retries; `turn.failed` reports if it gives up
+            else:
+                out["error"] = str(msg)
+                out["activity"] = ""
         return out
 
     return out
@@ -611,13 +919,15 @@ def parse_stream_line(kind: str, line: str) -> dict[str, Any]:
 class _WarmAgyWorker:
     """Persistent ``agy --input-format stream-json --output-format stream-json`` child process."""
 
-    def __init__(self, key: tuple, argv: list[str], cwd: str, env: dict[str, str]):
+    def __init__(self, key: tuple, argv: list[str], cwd: str, env: dict[str, str], *, resumed: bool = False):
         self.key = key
         self.argv = argv
         self.cwd = cwd
         self.env = env
         self.proc: subprocess.Popen | None = None
         self.conversation_id: str | None = None
+        self.cli_model: str | None = None                  # what agy's `init` event says it runs
+        self.resumed = resumed                              # started with `-r`: the conversation has the instructions
         self.turns: int = 0
         self.last_outline_sig: str = ""
         self.last_theme_sig: str = ""
@@ -668,6 +978,8 @@ class _WarmAgyWorker:
                 parsed = parse_stream_line("agy", line)
                 if parsed.get("session_id"):
                     self.conversation_id = parsed["session_id"]
+                if parsed.get("model"):
+                    self.cli_model = parsed["model"]
                 if parsed.get("event") == "init":
                     # Small yield to verify a mock/incompatible script didn't exit right after init
                     time.sleep(0.05)
@@ -764,12 +1076,15 @@ class AgentRunner:
         self._apply_ops = apply_ops
         self.messages: list[dict[str, Any]] = []
         self.sessions: dict[str, str] = {}              # agent_name -> CLI conversation/session id
-        self.active_agent: str | None = None
+        self._choices: dict[str, Any] = load_choices()  # the panel's agent, model and effort (cache dir)
+        self.active_agent: str | None = self._choices.get("agent")
         self.running: bool = False
         self._proc: subprocess.Popen | None = None
         self._warm: _WarmAgyWorker | None = None
-        self._warm_disabled_cmds: set[str] = set()
+        self._warm_disabled: set[tuple] = set()
         self._warm_lock = threading.Lock()
+        self._catalogs: dict[tuple, tuple[float, dict[str, Any]]] = {}
+        self._catalog_lock = threading.Lock()
         self._cancelled: bool = False
         self._thread: threading.Thread | None = None
 
@@ -778,6 +1093,98 @@ class AgentRunner:
             self._on_change()
         except Exception:  # noqa: BLE001
             pass
+
+    # ------------------------------------------------------------------------------------ model and effort ---
+    def catalog(self, profile: dict[str, Any], *, discover: bool = True) -> dict[str, Any]:
+        """The profile's model catalog, asked of its CLI once and only when ``discover``; after ``CATALOG_TTL_S``
+        the old list still answers while a background refresh asks again (a send never waits for it)."""
+        key = (profile.get("name"), profile.get("resolved_command") or profile.get("command"),
+               json.dumps(profile.get("models"), sort_keys=True, default=str))
+        with self._catalog_lock:
+            hit = self._catalogs.get(key)
+            if hit and discover and (time.monotonic() - hit[0]) >= CATALOG_TTL_S:
+                self._catalogs[key] = (time.monotonic(), hit[1])
+
+                def refresh() -> None:
+                    fresh = model_catalog(profile, discover=True)
+                    if fresh.get("complete") and fresh.get("models"):
+                        with self._catalog_lock:
+                            self._catalogs[key] = (time.monotonic(), fresh)
+                threading.Thread(target=refresh, daemon=True).start()
+            if hit:
+                return hit[1]
+        cat = model_catalog(profile, discover=discover)
+        if cat.get("complete"):
+            with self._catalog_lock:
+                self._catalogs[key] = (time.monotonic(), cat)
+        return cat
+
+    def choice_for(self, name: str) -> dict[str, Any]:
+        with self._lock:
+            ch = (self._choices.get("agents") or {}).get(name) or {}
+            return {"model": ch.get("model"), "effort": ch.get("effort")}
+
+    def effective(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """``profile`` with its stored model / effort choice applied (ValueError when the catalog no longer has it)."""
+        ch = self.choice_for(profile["name"])
+        if not ch["model"] and not ch["effort"]:
+            return profile
+        return effective_profile(profile, ch["model"], ch["effort"], self.catalog(profile))
+
+    def choose(self, agent_name: str | None, **choice: Any) -> dict[str, Any]:
+        """Store the panel's agent and, when given (``None`` or ``""`` = Default), its model and effort."""
+        cfg = load_config()
+        name = (agent_name or self.active_agent or cfg["default"]).strip()
+        profile = cfg["agents"].get(name)
+        if not profile:
+            raise ValueError(f"unknown agent profile {name!r}; configured: {', '.join(cfg['agents']) or 'none'}")
+        current = self.choice_for(name)
+        model = choice["model"] if "model" in choice else current["model"]
+        effort = choice["effort"] if "effort" in choice else current["effort"]
+        model = (str(model).strip() or None) if model is not None else None
+        effort = (str(effort).strip().lower() or None) if effort is not None else None
+        eff = effective_profile(profile, model, effort, self.catalog(profile)) if (model or effort) else profile
+        with self._lock:
+            if self.running and (name != (self.active_agent or cfg["default"]) or {"model": model, "effort": effort} != current):
+                raise RuntimeError("an agent turn is running; change the agent, model or effort when it finishes")
+            self.active_agent = name
+            agents = dict(self._choices.get("agents") or {})
+            agents[name] = {"model": model, "effort": effort}
+            self._choices = {"agent": name, "agents": agents}
+            save_choices(self._choices)
+        self._notify()
+        return {"ok": True, "agent": name, "choice": {"model": model, "effort": effort},
+                "cli": {"model": eff.get("model"), "effort": eff.get("effort")}}
+
+    def models_info(self, agent_name: str | None = None) -> dict[str, Any]:
+        """Ask the agent's CLI for its models (cached), then tell every open page (`event: agent`)."""
+        cfg = load_config()
+        name = (agent_name or self.active_agent or cfg["default"]).strip()
+        profile = cfg["agents"].get(name)
+        if not profile:
+            raise ValueError(f"unknown agent profile {name!r}")
+        cat = self.catalog(profile, discover=bool(profile.get("available")))
+        self._notify()
+        return {"agent": name, **self._agent_entry(profile, cat)}
+
+    def _agent_entry(self, a: dict[str, Any], cat: dict[str, Any]) -> dict[str, Any]:
+        opts = selection_options(a, cat)
+        return {
+            "name": a["name"],
+            "kind": a.get("kind") or "custom",
+            "label": a.get("label") or a["name"],
+            "command": a.get("command") or a["name"],
+            "available": bool(a.get("available")),
+            "model": a.get("model"),
+            "effort": a.get("effort"),
+            "models": [{"id": m["id"], "label": m.get("label") or m["id"], "efforts": list(m.get("efforts") or [])}
+                       for m in cat.get("models") or []],
+            "models_source": cat.get("source"),
+            "models_error": cat.get("error"),
+            "models_complete": bool(cat.get("complete")),
+            "choice": self.choice_for(a["name"]),
+            **opts,
+        }
 
     def config_info(self) -> dict[str, Any]:
         cfg = load_config()
@@ -789,17 +1196,7 @@ class AgentRunner:
             "config_path": cfg["config_path"],
             "config_exists": cfg["config_exists"],
             "config_error": cfg["config_error"],
-            "agents": [
-                {
-                    "name": a["name"],
-                    "kind": a.get("kind") or "custom",
-                    "label": a.get("label") or a["name"],
-                    "command": a.get("command") or a["name"],
-                    "available": bool(a.get("available")),
-                    "model": a.get("model"),
-                }
-                for a in cfg["agents"].values()
-            ],
+            "agents": [self._agent_entry(a, self.catalog(a, discover=False)) for a in cfg["agents"].values()],
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -817,13 +1214,22 @@ class AgentRunner:
                 "messages": copy.deepcopy(self.messages[-MAX_MESSAGES:]),
             }
 
-    def _should_use_warm(self, profile: dict[str, Any]) -> bool:
+    def _warm_key(self, profile: dict[str, Any], ctx: dict[str, Any]) -> tuple[tuple, list[str], str, dict[str, str]]:
+        env = self._make_env(profile, ctx)
+        argv = build_warm_agy_command(profile, path_env=env["PATH"])
+        cwd = str(profile.get("cwd") or ctx.get("dir") or os.getcwd())
+        if not Path(cwd).is_dir():
+            cwd = os.getcwd()
+        return (profile["name"], tuple(argv), cwd, ctx["target"]), argv, cwd, env
+
+    def _should_use_warm(self, profile: dict[str, Any], ctx: dict[str, Any] | None = None) -> bool:
         if str(profile.get("kind") or "").lower() != "agy":
             return False
         if not profile.get("warm_stream", False):
             return False
-        cmd = str(profile.get("resolved_command") or profile.get("command") or "")
-        return cmd not in self._warm_disabled_cmds
+        if ctx is None:
+            return True
+        return self._warm_key(profile, ctx)[0] not in self._warm_disabled
 
     def _make_env(self, profile: dict[str, Any], ctx: dict[str, Any]) -> dict[str, str]:
         env = dict(os.environ)
@@ -831,37 +1237,37 @@ class AgentRunner:
         env["LIV_DECK"] = ctx["target"]
         if ctx.get("server_url"):
             env["LIV_SERVER_URL"] = ctx["server_url"]
+        if str(profile.get("kind") or "").lower() == "claude" and profile.get("effort"):
+            env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)       # it outranks --effort (Claude Code's model-config docs)
         if isinstance(profile.get("env"), dict):
             for k, v in profile["env"].items():
                 env[str(k)] = str(v)
         return env
 
     def _ensure_warm(self, profile: dict[str, Any], ctx: dict[str, Any]) -> _WarmAgyWorker | None:
-        if not self._should_use_warm(profile):
+        if not self._should_use_warm(profile, ctx):
             return None
-        env = self._make_env(profile, ctx)
-        argv = build_warm_agy_command(profile, path_env=env["PATH"])
-        cwd = str(profile.get("cwd") or ctx.get("dir") or os.getcwd())
-        if not Path(cwd).is_dir():
-            cwd = os.getcwd()
-        key = (profile["name"], tuple(argv), cwd, ctx["target"])
+        key, argv, cwd, env = self._warm_key(profile, ctx)
+        with self._lock:                                    # (taken before _warm_lock, as send() does)
+            prior = self.sessions.get(profile["name"])
         with self._warm_lock:
             if self._warm is not None and self._warm.key == key and self._warm.is_alive():
                 return self._warm
             if self._warm is not None:
                 self._warm.close()
                 self._warm = None
-            worker = _WarmAgyWorker(key, argv, cwd, env)
+            if prior:                                       # another model for the same chat: agy -r keeps it
+                argv = build_warm_agy_command(profile, path_env=env["PATH"], resume=prior)
+            worker = _WarmAgyWorker(key, argv, cwd, env, resumed=bool(prior))
             if worker.start():
                 self._warm = worker
                 return worker
-            cmd = str(profile.get("resolved_command") or profile.get("command") or "")
-            if cmd:
-                self._warm_disabled_cmds.add(cmd)
+            self._warm_disabled.add(key)
             return None
 
     def prewarm(self, ctx: dict[str, Any], agent_name: str | None = None) -> bool:
-        """Pre-spawn the warm ``agy`` worker in the background (e.g. when the user opens the Agent panel)."""
+        """Pre-spawn the warm ``agy`` worker in the background (e.g. when the user opens the Agent panel),
+        with the panel's stored model / effort so the first turn finds it ready."""
         cfg = load_config()
         chosen = (agent_name or self.active_agent or cfg["default"]).strip()
         profile = cfg["agents"].get(chosen)
@@ -871,7 +1277,11 @@ class AgentRunner:
         def bg() -> None:
             if self.running:
                 return
-            self._ensure_warm(profile, ctx)
+            try:
+                eff = self.effective(profile)
+            except ValueError:
+                return
+            self._ensure_warm(eff, ctx)
 
         threading.Thread(target=bg, daemon=True).start()
         return True
@@ -883,7 +1293,10 @@ class AgentRunner:
         ctx: dict[str, Any],
         agent_name: str | None = None,
         new_chat: bool = False,
+        **choice: Any,
     ) -> dict[str, Any]:
+        """Start one turn.  ``model`` / ``effort`` keyword arguments (``None`` = Default) are stored as the panel's
+        choice first; without them the stored choice applies."""
         text = str(prompt or "").strip()
         if not text:
             raise ValueError("prompt cannot be empty")
@@ -897,6 +1310,14 @@ class AgentRunner:
                 f"agent CLI {profile.get('command')!r} was not found on PATH; "
                 f"install it or configure another CLI in {cfg['config_path']}"
             )
+        with self._lock:
+            if self.running:
+                raise RuntimeError("an agent turn is already running; wait for it to finish or click Stop")
+        picked = {k: choice[k] for k in ("model", "effort") if k in choice}
+        if picked:
+            self.choose(chosen_name, **picked)
+        eff = self.effective(profile)
+        ch = eff.get("choice") or {"model": None, "effort": None}
 
         with self._lock:
             if self.running:
@@ -926,6 +1347,14 @@ class AgentRunner:
                 "activity": f"Thinking ({profile.get('label') or chosen_name})…",
                 "error": None,
                 "duration_s": None,
+                "first_output_s": None,
+                # what the panel asked for (None = Default) and what liv passed the CLI; `cli_model` is what the
+                # CLI said it runs (claude's and agy's init events; codex reports nothing)
+                "model": ch.get("model"),
+                "effort": ch.get("effort"),
+                "args_model": eff.get("model"),
+                "args_effort": eff.get("effort"),
+                "cli_model": None,
                 "at": _now(),
             }
             self.messages.append(user_msg)
@@ -939,7 +1368,7 @@ class AgentRunner:
 
         t = threading.Thread(
             target=self._run_worker,
-            args=(msg_id, profile, text, first_turn, prior_session, ctx),
+            args=(msg_id, eff, text, first_turn, prior_session, ctx),
             daemon=True,
         )
         with self._lock:
@@ -954,6 +1383,13 @@ class AgentRunner:
                     m.update(updates)
                     break
         self._notify()
+
+    def _mark_first_output(self, msg_id: str, t0: float) -> None:
+        with self._lock:
+            for m in reversed(self.messages):
+                if m.get("id") == msg_id:
+                    m["first_output_s"] = round(time.monotonic() - t0, 2)
+                    break
 
     def _apply_direct_ops(self, ops_list: list[dict[str, Any]]) -> tuple[dict | None, str | None]:
         if not ops_list or self._apply_ops is None:
@@ -995,7 +1431,9 @@ class AgentRunner:
         ctx: dict[str, Any],
         t0: float,
     ) -> None:
-        first_turn = warm.turns == 0
+        first_turn = warm.turns == 0 and not warm.resumed
+        if warm.cli_model:
+            self._update_message(msg_id, cli_model=warm.cli_model)
         outline_sig = json.dumps(ctx.get("outline") or [], ensure_ascii=False, separators=(",", ":"))
         theme_sig = json.dumps(ctx.get("theme") or {}, ensure_ascii=False, separators=(",", ":"))
         prompt = build_prompt(
@@ -1009,11 +1447,16 @@ class AgentRunner:
         warm.last_theme_sig = theme_sig
         streamed_buf = [""]
 
+        first_out = [False]
+
         def on_event(parsed: dict[str, Any]) -> None:
             changed = False
             if parsed.get("text_delta"):
                 streamed_buf[0] += parsed["text_delta"]
                 changed = True
+                if not first_out[0]:
+                    first_out[0] = True
+                    self._mark_first_output(msg_id, t0)
             if "activity" in parsed:
                 changed = True
             if not changed:
@@ -1104,6 +1547,7 @@ class AgentRunner:
         final_text: str | None = None
         stream_error: str | None = None
         captured_sid: str | None = prior_session
+        first_out = False
 
         try:
             proc = subprocess.Popen(
@@ -1163,6 +1607,11 @@ class AgentRunner:
                     changed = False
                     if parsed.get("session_id"):
                         captured_sid = parsed["session_id"]
+                    if parsed.get("model"):
+                        self._update_message(msg_id, cli_model=parsed["model"])
+                    if (parsed.get("text_delta") or parsed.get("final_text")) and not first_out:
+                        first_out = True
+                        self._mark_first_output(msg_id, t0)
                     if parsed.get("text_delta"):
                         streamed_text += parsed["text_delta"]
                         changed = True

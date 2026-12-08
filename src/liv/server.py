@@ -1047,10 +1047,34 @@ class Session:
         chosen = body.get("agent")
         chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
         new_chat = bool(body.get("new_chat"))
+        choice = {k: body[k] for k in ("model", "effort") if k in body}   # null or "" = Default
         try:
-            return self.agent.send(prompt, ctx=ctx, agent_name=chosen_str, new_chat=new_chat)
+            return self.agent.send(prompt, ctx=ctx, agent_name=chosen_str, new_chat=new_chat, **choice)
         except RuntimeError as error:
             raise HttpError(409, str(error)) from None
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+
+    def agent_choose(self, body: dict) -> dict:
+        """Store the panel's agent and its model / effort (`null` or `""` = Default) and warm the agent with them."""
+        chosen = body.get("agent")
+        chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
+        choice = {k: body[k] for k in ("model", "effort") if k in body}
+        try:
+            out = self.agent.choose(chosen_str, **choice)
+        except RuntimeError as error:
+            raise HttpError(409, str(error)) from None
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+        self.agent_warm({"agent": out["agent"]})
+        return out
+
+    def agent_models(self, query: dict) -> dict:
+        """The models and effort levels an agent's CLI offers (asked once, then cached)."""
+        chosen = query.get("agent")
+        chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
+        try:
+            return self.agent.models_info(chosen_str)
         except ValueError as error:
             raise HttpError(400, str(error)) from None
 
@@ -1853,6 +1877,8 @@ def build_app(session: Session) -> App:
     app.post["/api/agent/cancel"] = _post_wrap(session.agent_cancel)
     app.post["/api/agent/reset"] = _post_wrap(session.agent_reset)
     app.post["/api/agent/warm"] = _post_wrap(session.agent_warm)
+    app.post["/api/agent/choose"] = _post_wrap(session.agent_choose)
+    app.get["/api/agent/models"] = session.agent_models
 
     def events(handler, query):
         handler.send_response(200)
