@@ -31,10 +31,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
-# Seconds per file in one process (pytest --durations=0, mean of 4 runs, 2026-12-08). Only the balance depends on them.
+# Seconds per file in one process (pytest --durations=0, mean of 4 runs, 2026-12-08; test_auto_import_and_agent.py
+# timed alone, median of 4, after it grew in e5327ae). Only the balance depends on them.
 WEIGHTS = {
     "test_ui.py": 80.3, "test_build.py": 30.5, "test_writeback.py": 21.3, "test_html_import.py": 19.1,
-    "test_close_lifecycle.py": 15.2, "test_auto_import_and_agent.py": 9.9, "test_cache.py": 8.4, "test_faithful.py": 7.5,
+    "test_close_lifecycle.py": 15.2, "test_auto_import_and_agent.py": 15.5, "test_cache.py": 8.4, "test_faithful.py": 7.5,
     "test_refs.py": 7.1, "test_m4_app_import.py": 6.2, "test_handoff.py": 6.1, "test_security_probes.py": 6.0,
     "test_m3_ui.py": 6.0, "test_sel.py": 5.8, "test_guide.py": 5.6, "test_m2_ui.py": 5.3, "test_figs.py": 5.0,
     "test_m2_server_cli.py": 4.8, "test_session.py": 4.4, "test_weekly.py": 2.6, "test_making.py": 2.6,
