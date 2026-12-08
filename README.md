@@ -19,7 +19,17 @@ present.
 
 Needs macOS/Linux with Python 3.11+ and a Chromium-family browser (Google Chrome, Chromium, Edge, or Brave) for PDF export and HTML import. Set `LIV_CHROME` to override browser detection.
 
-### Homebrew (macOS)
+### PyPI (macOS & Linux — no Xcode CLT needed)
+
+```bash
+uv tool install liv-slides     # or: pipx install liv-slides / pip install liv-slides
+liv --version
+liv install-app                # optional (macOS): installs ~/Applications/Liv.app (Open With -> Liv)
+```
+
+### Homebrew (macOS, Apple Silicon)
+
+Prebuilt bottles are published for Apple Silicon macOS (Intel Macs without Xcode CLT should use PyPI above):
 
 ```bash
 brew install chenruidong/tap/liv
@@ -105,7 +115,7 @@ phone control, speaker notes, timer, laser pointer, and widget controls). To dep
 or run a local Tailscale Funnel relay, install the optional companion CLI:
 
 ```bash
-brew install chenruidong/tap/ptr
+npm install -g @chenruidong/ptr      # or (Apple Silicon macOS): brew install chenruidong/tap/ptr
 ptr init --backup https://slides-remote.<you>.workers.dev
 ptr deploy --secret
 ptr setup
