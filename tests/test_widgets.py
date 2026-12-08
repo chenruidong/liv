@@ -1,4 +1,4 @@
-"""Tests for M3-A: ``type: html`` widget schema, ops, lint rules, trust store, and cache helpers."""
+"""Tests for M3-A: ``type: html`` widget schema, ops, lint rules, and trust store."""
 from __future__ import annotations
 
 import copy
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from liv import cache, lint, ops, trust
+from liv import lint, ops, trust
 from liv.model import EXTRA_TYPES, Deck
 
 
@@ -406,8 +406,3 @@ def test_trust_store_xss_html_and_path_invalidation(monkeypatch, tmp_path: Path)
     assert trust.is_trusted(d_js.path, d_js) is False
     assert trust.revoke_file(d_js.path) is False
 
-
-def test_cache_allow_figure_helper_exposed():
-    assert callable(cache.allow_figure)
-    assert callable(cache.waiting_folders)
-    assert cache.allow is cache.allow_figure

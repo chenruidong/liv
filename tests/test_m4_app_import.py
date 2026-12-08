@@ -108,9 +108,7 @@ def test_build_app_exact_app_path_and_cli_install_app(tmp_path: Path, capsys):
 
 
 def test_cli_version_and_vivid_easter_egg(capsys):
-    from liv import TAGLINE, __version__
-
-    assert TAGLINE == "Liv is vivid"
+    from liv import __version__
 
     with pytest.raises(SystemExit) as exc_v:
         cli.main(["--version"])

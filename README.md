@@ -140,7 +140,8 @@ build steps (`step: n`), `extends`, and an optional `theme.yaml`. Full design an
 ## Tests
 
 ```bash
-.venv/bin/pytest -q                      # everything, about 20 s
+.venv/bin/python tests/run.py -q         # everything, in 3 pytest processes side by side, about 100 s
+.venv/bin/pytest -q                      # everything in one process, about 260 s
 .venv/bin/pytest -q tests/test_lint.py   # one file
 ```
 
