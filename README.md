@@ -90,8 +90,8 @@ Slides can include first-class `type: html` widget boxes (`@scope`-isolated CSS,
 and declarative controls). Double-click a widget in the editor (or click **Interact** in the inspector) to operate live
 controls, and approve downloaded HTML widget scripts via the editor trust banner or `liv allow FILE.html`.
 
-Both `/present` and standalone `.html` decks wire [`ptr`](https://github.com/chenruidong/slides-remote)
-(**P**hone **T**o **R**emote, pronounced *pointer*; formerly `slides-remote`) natively (`R` or **Remote** button for
+Both `/present` and standalone `.html` decks wire [`ptr`](https://github.com/chenruidong/ptr)
+(**P**hone **T**o **R**emote, pronounced *pointer*) natively (`R` or **Remote** button for
 phone control, speaker notes, timer, laser pointer, and widget controls). To deploy your own Cloudflare Worker relay
 or run a local Tailscale Funnel relay, install the optional companion CLI:
 
@@ -188,7 +188,7 @@ tests/           pytest suite, including Playwright UI tests
 
 - **v2 HTML-first (2026-12-06):** self-contained `<html data-liv="2">` format with selective WOFF2 fonts & `--compact`
   WebP, dual storage + sidecar builds, Keynote-style `⌘S` save & recovery + running-server CLI routing, built-in Agent
-  Chat (`⌘J`), first-class `type: html` widgets + trust gate, native `ptr` (`slides-remote`) integration + `--public` leak check,
+  Chat (`⌘J`), first-class `type: html` widgets + trust gate, native `ptr` integration + `--public` leak check,
   `liv open`, `liv import ... -o talk.html`, and macOS `Liv.app`.
 - **Core editor & lint (done):** model, theme, one renderer, `/print` export and `/present`, file watcher, lint, ops
   with `expect`, inline text editing, build steps, undo/redo, notes pane, lint badges and dots, drag/resize/snap,

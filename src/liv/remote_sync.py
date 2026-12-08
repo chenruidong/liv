@@ -1,4 +1,4 @@
-"""Check and sync vendored ``src/liv/web/remote/`` against ``ptr`` (Phone To Remote / ``slides-remote``)."""
+"""Check and sync vendored ``src/liv/web/remote/`` against ``ptr`` (Phone To Remote)."""
 from __future__ import annotations
 
 import hashlib
@@ -8,19 +8,20 @@ from pathlib import Path
 
 VENDOR_DIR = Path(__file__).resolve().parent / "web" / "remote"
 DEFAULT_PTR_DIR = Path.home() / "code" / "ptr"
-DEFAULT_SLIDES_REMOTE_DIR = Path.home() / "code" / "slides-remote"
+DEFAULT_SLIDES_REMOTE_DIR = DEFAULT_PTR_DIR
+_LEGACY_SLIDES_REMOTE_DIR = Path.home() / "code" / "slides-remote"
 _SENTINEL = object()
 
 
 def resolve_ptr_dir() -> Path | None:
-    """Find a local ``ptr`` / ``slides-remote`` checkout or Homebrew ``ptr`` installation containing ``remote.js``."""
+    """Find a local ``ptr`` checkout or Homebrew ``ptr`` installation containing ``remote.js``."""
     for candidate in (
         DEFAULT_PTR_DIR,
-        DEFAULT_SLIDES_REMOTE_DIR,
         Path("/opt/homebrew/opt/ptr/libexec"),
         Path("/opt/homebrew/opt/ptr/share/ptr"),
         Path("/usr/local/opt/ptr/libexec"),
         Path("/usr/local/opt/ptr/share/ptr"),
+        _LEGACY_SLIDES_REMOTE_DIR,
     ):
         if (candidate / "remote.js").is_file():
             return candidate

@@ -46,7 +46,7 @@ Every command run on an example folder creates a gitignored `.liv/` there; expor
 (`Deck.resolved()` in `model.py`, weekly slides and `type: html` widgets included), §2 ops (`ops.py`), §3 server routes, §4 measured layout,
 §5 lint findings, §6 CLI, §7 rendered DOM, §8 figures (`protect`, the figure provider protocol, `fig`; `figs.py`; the
 figure cache and its built-in provider; `cache.py`), §9 native `<html data-liv="2">` format & dual storage,
-§10 Keynote save semantics & running-server CLI routing, §11 `type: html` widgets & trust gate, §12 `ptr` (`slides-remote`) &
+§10 Keynote save semantics & running-server CLI routing, §11 `type: html` widgets & trust gate, §12 `ptr` &
 `--public` leak verification, §13 `Liv.app` & import-to-HTML. `docs/DESIGN.md` has the decisions, the spec of `deck.yaml` and the lint table. A shape change
 touches `model.py`, `render.js`, `editor.js`, `lint.py` and the tests together; change the contract text in the same
 commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_ops.py`.
@@ -104,7 +104,7 @@ commit. A new op also goes into `CLAUDE_DECK.md` (its op list) and `tests/test_o
 - Downloaded or externally modified `.html` decks with widget HTML/JS are gated by `trust.py` (`trusted.json`,
   `scripts_digest` over `(slide_id, el_id, html, css, js)`); approve via the editor banner or `liv allow FILE.html`.
   Never bypass `htmlrender.Sandbox` for foreign HTML imports (`liv import external.html`, even with `-o talk.html`).
-- `ptr` (Phone To Remote, formerly `slides-remote`) is vendored in `web/remote/` (`remote_sync.py`) and configured via `remote_cfg.py` (env -> `~/.config/liv/remote.json` -> `~/.config/ptr/{config.json,.env}` -> optional read-only legacy `.env`).
+- `ptr` (Phone To Remote) is vendored in `web/remote/` (`remote_sync.py`) and configured via `remote_cfg.py` (env -> `~/.config/liv/remote.json` -> `~/.config/ptr/{config.json,.env}` -> optional read-only `~/code/ptr/.env`).
   Presenter saves embed only derived `room`/`token` (`pk_...`) and relay URLs (never raw `PRESENTER_KEY`).
   `liv export --public` / **Export Public HTML…** enforces `remote_cfg.assert_no_public_leaks` before writing.
 

@@ -10,7 +10,8 @@ from pathlib import Path
 from .model import DeckError
 
 DEFAULT_PTR_DOTENV_PATH = Path.home() / "code" / "ptr" / ".env"
-DEFAULT_DOTENV_PATH = Path.home() / "code" / "slides-remote" / ".env"
+DEFAULT_DOTENV_PATH = DEFAULT_PTR_DOTENV_PATH
+_LEGACY_DOTENV_PATH = Path.home() / "code" / "slides-remote" / ".env"
 _PLACEHOLDER_WORKERS_HOST = "slides-remote.you.workers.dev"
 _PLACEHOLDER_TSNET_HOST = "machine.tailnet.ts.net"
 _WORKERS_RE = re.compile(r"(?:https?|wss?)://([a-z0-9.-]+\.workers\.dev)\b", re.IGNORECASE)
@@ -134,10 +135,9 @@ def load_config(
 
     dotenv: dict[str, str] = {}
     if dotenv_path is not None:
-        if dotenv_path == DEFAULT_DOTENV_PATH and DEFAULT_PTR_DOTENV_PATH.is_file():
-            dotenv = _read_dotenv(DEFAULT_PTR_DOTENV_PATH)
-        if not dotenv:
-            dotenv = _read_dotenv(Path(dotenv_path))
+        dotenv = _read_dotenv(Path(dotenv_path))
+        if not dotenv and dotenv_path == DEFAULT_DOTENV_PATH and _LEGACY_DOTENV_PATH.is_file():
+            dotenv = _read_dotenv(_LEGACY_DOTENV_PATH)
 
     def pick(override: str | None, env_name: str, json_key: str, *, is_url: bool) -> str:
         if override is not None:

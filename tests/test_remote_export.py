@@ -1,4 +1,4 @@
-"""Tests for M3-B: slides-remote vendoring, remote_sync, remote_cfg, bundle wiring, and export_html."""
+"""Tests for M3-B: ptr (Phone To Remote) vendoring, remote_sync, remote_cfg, bundle wiring, and export_html."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ import pytest
 from liv import bundle, export, htmldoc, remote_cfg, remote_sync, yamlio
 from liv.model import Deck, DeckError
 
-SIBLING_REMOTE = Path.home() / "code" / "slides-remote"
+SIBLING_REMOTE = remote_sync.resolve_ptr_dir() or (Path.home() / "code" / "ptr")
 VENDOR_DIR = Path(__file__).resolve().parents[1] / "src" / "liv" / "web" / "remote"
 
 SYNTH_PRIMARY = "https://example-primary.invalid"
