@@ -30,7 +30,9 @@ export PYTHONPATH=src                                   # or: .venv/bin/pip inst
 .venv/bin/python -m liv serve examples/talk --no-open --port 8766   # foreground: run it in the background
 .venv/bin/python -m liv check examples/talk        # schema + files: "13 slides, 0 finding(s)"
 .venv/bin/python -m liv lint examples/talk [--measure]   # --measure runs headless Chrome; exit 1 on errors
-.venv/bin/pytest -q                                     # whole suite, about 15 s
+.venv/bin/python tests/run.py -q                        # whole suite in 3 pytest processes, about 100 s
+.venv/bin/python tests/run.py -q -x -k undo             # files and other arguments go to each pytest as they are
+.venv/bin/pytest -q                                     # whole suite in one process, about 260 s
 .venv/bin/pytest -q tests/test_lint.py                  # one file
 ```
 

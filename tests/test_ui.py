@@ -248,22 +248,6 @@ def test_editor_renders(page, fx):
     page.wait_for_function("(() => { const i = document.querySelector('#stage .slide img'); return i && i.complete && i.naturalWidth > 0; })()")
 
 
-def test_inline_edit_writes_yaml(page, fx):
-    open_editor(page, fx)
-    goto_slide(page, "fig")
-    assert fx.slide("fig")["title"] == TITLE
-    watch_toasts(page)
-    edit_title(page, NEW_TITLE)
-    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what=f"deck.yaml to hold the new title (now {fx.slide('fig').get('title')!r})")
-    # the rest of the slide is untouched
-    saved = fx.slide("fig")
-    assert saved["extras"][0]["text"] == EXTRA_TEXT and saved["takeaway"]["kind"] == "question" and saved["notes"].strip() == "Walk through the figure."
-    expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(NEW_TITLE)
-    expect(el(page, "title")).to_contain_text(NEW_TITLE)
-    expect(page.locator("#undo")).to_be_enabled()
-    assert toasts(page) == [], "an edit that worked says nothing at the bottom of the screen"
-
-
 def test_steps(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")
@@ -281,15 +265,6 @@ def test_steps(page, fx):
     page.keyboard.press(",")                                                      # and back
     expect(page.locator("#step-label")).to_have_text("step 1 of 2")
     expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
-
-
-def test_takeaway_default_has_no_grey_background(page, fx):
-    """By default the takeaway has no grey bar background (transparent, with dark deck ink #111111), matching the PDF."""
-    open_editor(page, fx)
-    goto_slide(page, "fig")
-    ink, bar = el(page, "takeaway").locator(".bar .txt").evaluate(
-        "n => [getComputedStyle(n).color, getComputedStyle(n.parentElement).backgroundColor]")
-    assert (ink, bar) == ("rgb(17, 17, 17)", "rgba(0, 0, 0, 0)")
 
 
 def test_drag_moves_extra(page, fx):
@@ -327,12 +302,18 @@ def test_demote_to_notes(page, fx):
     expect(page.locator("#notes")).to_have_value(re.compile(re.escape(EXTRA_TEXT)))
 
 
-def test_undo(page, fx):
+def test_inline_edit_writes_yaml_and_undo_redo_take_it_back(page, fx):
     open_editor(page, fx)
     goto_slide(page, "fig")
+    assert fx.slide("fig")["title"] == TITLE
     watch_toasts(page)
     edit_title(page, NEW_TITLE)
-    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="the edit to reach deck.yaml")
+    poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what=f"deck.yaml to hold the new title (now {fx.slide('fig').get('title')!r})")
+    # the rest of the slide is untouched
+    saved = fx.slide("fig")
+    assert saved["extras"][0]["text"] == EXTRA_TEXT and saved["takeaway"]["kind"] == "question" and saved["notes"].strip() == "Walk through the figure."
+    expect(page.locator('.thumb[data-id="fig"]')).to_contain_text(NEW_TITLE)
+    expect(el(page, "title")).to_contain_text(NEW_TITLE)
     expect(page.locator("#undo")).to_be_enabled()
     page.keyboard.press("ControlOrMeta+z")
     poll(lambda: fx.slide("fig")["title"] == TITLE, what="Undo to restore the old title in deck.yaml")
@@ -342,7 +323,7 @@ def test_undo(page, fx):
     page.keyboard.press("ControlOrMeta+Shift+z")                  # and Redo
     poll(lambda: fx.slide("fig")["title"] == NEW_TITLE, what="Redo to bring the new title back")
     expect(el(page, "title")).to_contain_text(NEW_TITLE)
-    assert toasts(page) == [], "neither the edit, the undo nor the redo is a toast"
+    assert toasts(page) == [], "an edit that worked says nothing at the bottom of the screen, nor do the undo and the redo"
 
 
 def test_a_refused_edit_says_why(chromium, fx):

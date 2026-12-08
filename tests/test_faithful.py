@@ -4,6 +4,7 @@ slides with shapes, gradients, shadows, rotation, arrows, style references and a
 what lands in deck.yaml and theme.yaml, that the deck loads and resolves, and what the renderer draws in Chromium."""
 import json
 import struct
+import time
 import zipfile
 from pathlib import Path
 
@@ -330,6 +331,32 @@ def test_text_with_lines_resolves_and_keeps_its_text(tmp_path: Path):
 
 
 # ------------------------------------------------------------------------------------------------- in a browser ---
+# Records when the stage was last rebuilt (as in test_ui.py), so a test can wait for the editor to go quiet before it clicks.
+STAGE_WATCH = """
+window.__lastRender = 0;
+document.addEventListener('DOMContentLoaded', () => {
+  const stage = document.getElementById('stage');
+  if (stage) new MutationObserver(() => { window.__lastRender = performance.now(); }).observe(stage, {childList: true});
+});
+"""
+
+
+def until(fn, what: str, timeout: float = 6.0):
+    """Call ``fn`` until it returns something truthy (returned); fail with ``what`` and the last value on timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        last = fn()
+        if last:
+            return last
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out after {timeout:g} s waiting for {what}; last value: {last!r}")
+        time.sleep(0.05)
+
+
+def quiet(page) -> None:
+    """After a write the server's deck event rebuilds the stage: wait for it, so the next click is not lost in between."""
+    time.sleep(0.2)
+    page.wait_for_function("performance.now() - window.__lastRender > 250")
 
 
 def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_clickable_element(imported, chromium):
@@ -337,6 +364,7 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
     out, doc, theme, report = imported
     bg = Background(out)
     context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    context.add_init_script(STAGE_WATCH)
     try:
         page = context.new_page()
         problems = []
@@ -361,60 +389,64 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         editor.goto(bg.base + "/")
         editor.wait_for_selector("#stage .slide")
         editor.wait_for_timeout(800)
+        extras = lambda: {x["id"]: x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"]}   # noqa: E731
+        selected = lambda: editor.locator("#sel-id").inner_text()                                                     # noqa: E731
         pid = next(x["id"] for x in doc["slides"][0]["extras"] if x.get("text") == "A pill")
         box = editor.locator(f'#stage [data-el="{pid}"]').bounding_box()
         editor.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-        editor.wait_for_timeout(400)
-        assert editor.locator("#sel-id").inner_text() == pid
+        until(lambda: selected() == pid, "a click on the pill to select it")
         before = yamlio.plain(yamlio.load(out / "deck.yaml"))
         editor.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         editor.mouse.down()
         editor.mouse.move(box["x"] + box["width"] / 2 + 40, box["y"] + box["height"] / 2 + 20, steps=4)
         editor.mouse.up()
-        editor.wait_for_timeout(900)
-        after = yamlio.plain(yamlio.load(out / "deck.yaml"))
         old = next(x for x in before["slides"][0]["extras"] if x["id"] == pid)
+        until(lambda: extras()[pid]["box"] != old["box"], "the drag of the pill to be written")
+        after = yamlio.plain(yamlio.load(out / "deck.yaml"))
         new = next(x for x in after["slides"][0]["extras"] if x["id"] == pid)
         assert new["box"] != old["box"] and new["fill"] == old["fill"] and new["text"] == old["text"]
+        quiet(editor)
         # a shape without text (a triangle, a path) is clickable and movable too
         tri = next(x for x in after["slides"][0]["extras"] if x["type"] == "path" and x["d"].startswith("M40.00"))
         tbox = editor.locator(f'#stage [data-el="{tri["id"]}"]').bounding_box()
         cx, cy = tbox["x"] + tbox["width"] / 2, tbox["y"] + tbox["height"] * 0.75
         editor.keyboard.press("Escape")
         editor.mouse.click(cx, cy)
-        editor.wait_for_timeout(400)
-        assert editor.locator("#sel-id").inner_text() == tri["id"]
+        until(lambda: selected() == tri["id"], "a click on the triangle to select it")
         editor.mouse.move(cx, cy)
         editor.mouse.down()
         editor.mouse.move(cx - 30, cy + 20, steps=4)
         editor.mouse.up()
-        editor.wait_for_timeout(900)
-        moved = next(x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"] if x["id"] == tri["id"])
+        until(lambda: extras()[tri["id"]]["box"] != tri["box"], "the drag of the triangle to be written")
+        moved = extras()[tri["id"]]
         assert moved["box"] != tri["box"] and moved["d"] == tri["d"]
+        quiet(editor)
         # a text with bullets is edited as plain text and written back whole, its `lines` intact
         body = next(x for x in after["slides"][0]["extras"] if str(x.get("text", "")).startswith("First point"))
         editor.keyboard.press("Escape")
         editor.locator(f'#stage [data-el="{body["id"]}"] .txt').dblclick()
-        editor.wait_for_timeout(400)
+        editor.wait_for_selector(f'#stage .el.editing[data-el="{body["id"]}"]', timeout=5000)
         editor.keyboard.press("ControlOrMeta+a")
         editor.keyboard.type("Changed point")
         editor.keyboard.press("Enter")
         editor.keyboard.type("Second line")
         editor.keyboard.press("Escape")
-        editor.wait_for_timeout(1000)
-        edited = next(x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"] if x["id"] == body["id"])
+        until(lambda: extras()[body["id"]]["text"] == "Changed point\nSecond line", "the edited text to be written")
+        edited = extras()[body["id"]]
         assert edited["text"] == "Changed point\nSecond line" and edited["lines"] == body["lines"] and "\n\n" not in edited["text"]
+        quiet(editor)
         # Enter at its end: a third line, with the bullet and indent of the line it was typed from
         editor.locator(f'#stage [data-el="{body["id"]}"] .txt').dblclick()
-        editor.wait_for_timeout(400)
+        editor.wait_for_selector(f'#stage .el.editing[data-el="{body["id"]}"]', timeout=5000)
         editor.keyboard.press("ControlOrMeta+a")
         editor.keyboard.press("ArrowRight")                                                 # the caret at the end
         editor.keyboard.press("Enter")
         editor.keyboard.type("A third line")
         editor.keyboard.press("Escape")
-        editor.wait_for_timeout(1000)
-        third = next(x for x in yamlio.plain(yamlio.load(out / "deck.yaml"))["slides"][0]["extras"] if x["id"] == body["id"])
+        until(lambda: extras()[body["id"]]["text"] == "Changed point\nSecond line\nA third line", "the third line to be written")
+        third = extras()[body["id"]]
         assert third["text"] == "Changed point\nSecond line\nA third line" and third["lines"] == body["lines"] + [body["lines"][1]]
+        quiet(editor)
         assert editor.locator(f'#stage [data-el="{body["id"]}"] .para[data-bu]').count() == 3
     finally:
         context.close()
@@ -429,6 +461,7 @@ def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path, chromium)
         "      - {id: t, type: text, text: small caption, box: [100, 100, 300, 40], style: {size: 16}}\n", encoding="utf-8")
     bg = Background(tmp_path)
     context = chromium.new_context(viewport={"width": 1600, "height": 1000})
+    context.add_init_script(STAGE_WATCH)
     try:
         page = context.new_page()
         page.goto(bg.base + "/")
@@ -436,12 +469,18 @@ def test_the_size_stepper_stops_at_the_decks_own_floor(tmp_path: Path, chromium)
         page.wait_for_timeout(800)
         box = page.locator('#stage [data-el="t"]').bounding_box()
         page.mouse.click(box["x"] + 5, box["y"] + 5)
-        page.wait_for_timeout(300)
+        until(lambda: page.locator("#sel-id").inner_text() == "t", "a click on the caption to select it")
+        size = lambda: yamlio.plain(yamlio.load(tmp_path / "deck.yaml"))["slides"][0]["extras"][0]["style"]["size"]   # noqa: E731
         sizes = []
-        for _ in range(3):
+        for press in range(3):
+            last = sizes[-1] if sizes else 16
             page.keyboard.press("[")
-            page.wait_for_timeout(700)
-            sizes.append(yamlio.plain(yamlio.load(tmp_path / "deck.yaml"))["slides"][0]["extras"][0]["style"]["size"])
+            if press < 2:                                    # a step down is written: wait for it, then for the redraw
+                until(lambda: size() != last, f"press {press + 1} of [ to be written")
+                quiet(page)
+            else:                                            # at the floor nothing is written: give it the time it had
+                page.wait_for_timeout(700)
+            sizes.append(size())
         assert sizes == [14, 12, 12]
     finally:
         context.close()
