@@ -191,7 +191,8 @@ tests/           pytest suite, including Playwright UI tests
   Chat (`⌘J`), first-class `type: html` widgets + trust gate, native `ptr` integration + `--public` leak check,
   `liv open`, `liv import ... -o talk.html`, and macOS `Liv.app`.
 - **Core editor & lint (done):** model, theme, one renderer, `/print` export and `/present`, file watcher, lint, ops
-  with `expect`, inline text editing, build steps, undo/redo, notes pane, lint badges and dots, drag/resize/snap,
+  with `expect`, inline text editing, build steps, undo/redo, notes pane, lint badges and dots, a lint pane (click
+  the top-bar error / warning count: every finding by slide, click one to see it ringed on its slide), drag/resize/snap,
   filmstrip reorder, git save, weekly decks, PowerPoint import, and HTML import.
 - **Planned:** outline view in the editor, designed handout, interactive figure crop tool, PPTX export, multi-select
   align/distribute, commit visual diff, and GUI for figure recipes.

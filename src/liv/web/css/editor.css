@@ -140,7 +140,8 @@ a.btn { color: inherit; text-decoration: none; }
 #help-box td { padding: 3px 6px 3px 0; vertical-align: top; } #help-box td:first-child { font-family: ui-monospace, Menlo, monospace; white-space: nowrap; color: var(--ui-accent); }
 #help-box .btn { margin-top: 10px; }
 
-/* the note a lint dot or badge opens (renderLintPop in editor.js): a popover beside its anchor, not a panel */
+/* the note a lint dot or badge opens (renderLintPop in editor.js): a popover beside its anchor; the deck's list of
+   findings is the pane the top-bar count opens (renderLintPane), which shares the item styles below */
 #lint-pop { position: fixed; z-index: 55; width: 360px; max-width: calc(100vw - 24px); background: #fff; border: 1px solid var(--ui-line); border-radius: 12px; box-shadow: 0 18px 48px rgba(16,24,40,.22); font-size: 13px; }
 #lint-pop::before { content: ""; position: absolute; top: -6px; left: calc(var(--caret, 24px) - 6px); width: 10px; height: 10px; background: #fff; border-left: 1px solid var(--ui-line); border-top: 1px solid var(--ui-line); transform: rotate(45deg); }
 #lint-pop.above::before { top: auto; bottom: -6px; border: 0; border-right: 1px solid var(--ui-line); border-bottom: 1px solid var(--ui-line); }
@@ -149,14 +150,44 @@ a.btn { color: inherit; text-decoration: none; }
 #lint-pop .lp-x:hover { color: var(--ui-ink); }
 #lint-pop .lp-list { max-height: min(50vh, 380px); overflow: auto; }
 #lint-pop .lp-item { padding: 9px 14px; border-bottom: 1px solid #eef0f3; }
-#lint-pop .lp-line { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
-#lint-pop .lp-level { padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: #eef0f3; color: var(--ui-muted); }
-#lint-pop .lp-level.error { background: #fdecea; color: var(--ui-danger); } #lint-pop .lp-level.warning { background: var(--ui-warn-soft); color: var(--ui-warn); }
-#lint-pop .lp-rule { color: var(--ui-muted); } #lint-pop .lp-on { margin-left: auto; font-weight: 600; }
-#lint-pop .lp-msg { line-height: 1.45; overflow-wrap: anywhere; }
-#lint-pop .lp-fix { margin-top: 7px; }
+:is(#lint-pop, #lint-pane) .lp-line { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+:is(#lint-pop, #lint-pane) .lp-level { padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: #eef0f3; color: var(--ui-muted); }
+:is(#lint-pop, #lint-pane) .lp-level.error { background: #fdecea; color: var(--ui-danger); } :is(#lint-pop, #lint-pane) .lp-level.warning { background: var(--ui-warn-soft); color: var(--ui-warn); }
+:is(#lint-pop, #lint-pane) .lp-rule { color: var(--ui-muted); } :is(#lint-pop, #lint-pane) .lp-on { margin-left: auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#lint-pop, #lint-pane) .lp-msg { line-height: 1.45; overflow-wrap: anywhere; }
+:is(#lint-pop, #lint-pane) .lp-fix { margin-top: 7px; }
 #lint-pop .lp-foot { padding: 7px 14px 9px; font-size: 11.5px; color: var(--ui-muted); }
-body.talk #lint-pop { display: none; }
+/* the top-bar count is the pane's button; the pane is a column of its own, between the stage and Properties */
+#lint-sum { border: 0; cursor: pointer; }
+#lint-sum:hover { filter: brightness(.96); }
+#lint-sum[aria-expanded="true"] { box-shadow: inset 0 0 0 1.5px currentColor; }
+#lint-pane { width: 300px; flex: none; background: #fff; border-left: 1px solid var(--ui-line); display: flex; flex-direction: column; min-height: 0; font-size: 13px; }
+.lint-pane-head { display: flex; align-items: center; gap: 8px; padding: 9px 8px 8px 14px; border-bottom: 1px solid var(--ui-line); }
+.lint-pane-head h3 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ui-muted); flex: none; }
+#lint-pane-count { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lint-pane-close { font-size: 17px; line-height: 1; padding: 0 7px; }
+#lint-pane-list { flex: 1; min-height: 0; overflow-y: auto; }
+#lint-pane .lpn-slide { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: baseline; padding: 5px 14px; background: #f4f6f8; border-bottom: 1px solid var(--ui-line); font-size: 11.5px; color: var(--ui-muted); white-space: nowrap; overflow: hidden; }
+#lint-pane .lpn-slide b { color: var(--ui-ink); flex: none; } #lint-pane .lpn-slide .mono { font-size: 11px; flex: none; }
+#lint-pane .lpn-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#lint-pane .lpn-item { padding: 9px 14px 9px 11px; border-bottom: 1px solid #eef0f3; border-left: 3px solid transparent; cursor: pointer; outline: none; }
+#lint-pane .lpn-item:hover { background: #f7f8fa; }
+#lint-pane .lpn-item:focus-visible { box-shadow: inset 0 0 0 2px rgba(11,114,133,.35); }
+#lint-pane .lpn-item.is-marked { background: #fff6f5; border-left-color: var(--ui-danger); }
+#lint-pane .lpn-item.warning.is-marked { background: #fffaf0; border-left-color: #e0a100; }
+#lint-pane .lpn-empty { padding: 18px 14px; color: var(--ui-muted); }
+.lint-pane-foot { padding: 7px 14px 9px; font-size: 11.5px; color: var(--ui-muted); border-top: 1px solid var(--ui-line); }
+/* a finding shown from the pane: a ring round its element (or the whole slide), until a click on the canvas or Esc */
+#overlay .lint-mark { --mark: 180, 35, 24; position: absolute; pointer-events: none; z-index: 1; border: 2px solid rgb(var(--mark)); border-radius: 4px;
+  box-shadow: 0 0 0 4px rgba(var(--mark), .2); animation: lintmark 0.9s ease-out 2; }
+#overlay .lint-mark.warning { --mark: 224, 161, 0; }
+#overlay .lint-mark.whole { inset: 0; border-radius: 0; border-width: 3px; box-shadow: inset 0 0 0 5px rgba(var(--mark), .2); animation: none; }
+#overlay .lint-mark-tag { position: absolute; left: -2px; bottom: 100%; margin-bottom: 4px; padding: 1px 8px; border-radius: 999px; background: rgb(var(--mark)); color: #fff; font: 600 11px/1.5 var(--ui); white-space: nowrap; }
+#overlay .lint-mark.warning .lint-mark-tag { color: #1f2933; }
+#overlay .lint-mark.tag-in .lint-mark-tag { bottom: auto; top: 4px; left: 4px; margin: 0; }
+#overlay .lint-mark.whole.tag-in .lint-mark-tag { top: auto; bottom: 6px; left: 6px; }   /* off the title */
+@keyframes lintmark { 0% { box-shadow: 0 0 0 0 rgba(var(--mark), .55); } 100% { box-shadow: 0 0 0 14px rgba(var(--mark), 0); } }
+body.talk #lint-pop, body.talk #lint-pane { display: none; }
 body.talk #side, body.talk #agent-panel, body.talk #film, body.talk #slide-head, body.talk #steps { display: none; }
 body.talk #stage-wrap { padding: 24px; }
 body.talk #layout { background: #15191e; }
