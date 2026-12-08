@@ -4,7 +4,7 @@ Each test gets its own copy of a small fixture deck in ``tmp_path`` and its own 
 on a free port), so a test may edit ``deck.yaml`` freely.  The browser itself is started once per session.  What is
 asserted is what lands on disk (``deck.yaml``) and what the page shows, polled with a timeout instead of slept on.
 
-    cd /Users/rc/code/presentation && .venv/bin/python -m pytest -q tests/test_ui.py
+    cd ~/code/liv && .venv/bin/python -m pytest -q tests/test_ui.py
 """
 from __future__ import annotations
 

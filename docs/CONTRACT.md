@@ -699,7 +699,7 @@ is running and the status is `selected` or `slide`; nothing otherwise; exit 0 wh
 nothing is injected or on any error). `new`,
 `new --weekly`, `import` and `guide` install it (`guide.install_hook`): `.claude/hooks/liv-selection.sh` runs
 `liv sel DECK --hook` (or `--hook --antigravity` when invoked with `--antigravity`) with the python and source folder of the liv that wrote it (else the standard clone
-`~/code/presentation`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
+`~/code/liv`), and `.claude/settings.json` gets `hooks.UserPromptSubmit: [{"hooks": [{"type": "command",
 "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/liv-selection.sh", "timeout": 10}]}]`. Codex's `.codex/hooks.json` registers the same script for
 `UserPromptSubmit`, relative to the session's working directory. Start Codex in the deck folder and approve the hook
 in a trusted project. Antigravity's `.agents/hooks.json` registers it under `liv-selection.PreInvocation` with

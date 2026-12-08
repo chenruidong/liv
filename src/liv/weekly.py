@@ -137,7 +137,7 @@ def write_launch(folder: Path, port: int = DEFAULT_PORT, name: str | None = None
 
 def write_wrapper(folder: Path, made_by: str = "liv new --weekly") -> Path:
     """``ld``: this liv for this deck (the CLAUDE.md runs everything as ./ld), falling back to the standard clone
-    ~/code/presentation on a machine where the one that made the deck is not.  ``made_by``: the command named in its
+    ~/code/liv on a machine where the one that made the deck is not.  ``made_by``: the command named in its
     first comment (``liv new`` and ``liv guide`` write one into a deck of any kind)."""
     path = folder / "ld"
     src = Path(__file__).resolve().parents[1]
@@ -149,7 +149,7 @@ def write_wrapper(folder: Path, made_by: str = "liv new --weekly") -> Path:
 WRAPPER = """#!/bin/sh
 # liv for this deck (written by `{made_by}`): ./ld add . PATH, ./ld serve ., ./ld lint . ...
 PY="{python}"; SRC="{src}"
-if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
+if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
 PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" exec "$PY" -m liv "$@"
 """
 

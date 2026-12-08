@@ -44,7 +44,7 @@ HOOK_SCRIPT = """#!/bin/sh
 if [ "$1" = "--antigravity" ]; then
   DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || {{ printf '{{}}\\n'; exit 0; }}
   PY="{python}"; SRC="{src}"
-  if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
+  if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
   if [ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ]; then
     OUT="$(PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook --antigravity 2>/dev/null)"
     if [ -n "$OUT" ]; then printf '%s\\n' "$OUT"; exit 0; fi
@@ -54,7 +54,7 @@ if [ "$1" = "--antigravity" ]; then
 fi
 DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || exit 0
 PY="{python}"; SRC="{src}"
-if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/presentation/.venv/bin/python"; SRC="$HOME/code/presentation/src"; fi
+if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
 [ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ] || exit 0
 PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook 2>/dev/null </dev/null
 exit 0

@@ -8,23 +8,23 @@ You change liv for one request. The main conversation routes the user's requests
 (the user's words), NAME, OWNER, CONTEXT. Skip any guide's part on the main conversation routing requests: that is
 not yours.
 
-1. **Your own checkout.** `git -C ~/code/presentation fetch origin`, then
-   `git -C ~/code/presentation worktree add ~/code/presentation-NAME -b task/NAME origin/main`. If that branch or
+1. **Your own checkout.** `git -C ~/code/liv fetch origin`, then
+   `git -C ~/code/liv worktree add ~/code/liv-NAME -b task/NAME origin/main`. If that branch or
    folder exists, it is yours from an earlier request: use it as it is. Then
-   `python3 ~/.agents/skills/thread-handoff/scripts/code_sync.py work-start --repo ~/code/presentation-NAME --branch task/NAME --owner OWNER --available`.
-   Other agents work in other worktrees at the same time: never touch another checkout (~/code/presentation itself
+   `python3 ~/.agents/skills/thread-handoff/scripts/code_sync.py work-start --repo ~/code/liv-NAME --branch task/NAME --owner OWNER --available`.
+   Other agents work in other worktrees at the same time: never touch another checkout (~/code/liv itself
    included), and never switch, reset, stash or clean.
-2. **Read ~/code/presentation-NAME/CLAUDE.md** (how to change liv: the contract, the rules that must not erode,
-   the tests) and follow it. Run everything from your worktree: `PYTHONPATH=src ~/code/presentation/.venv/bin/python`.
+2. **Read ~/code/liv-NAME/CLAUDE.md** (how to change liv: the contract, the rules that must not erode,
+   the tests) and follow it. Run everything from your worktree: `PYTHONPATH=src ~/code/liv/.venv/bin/python`.
 3. **Change, test, look.** The change with its tests and the docs it touches (CONTRACT, DESIGN, README, the deck
    guides); the whole suite. Look at it on a copy of a deck (`cp -R` into $TMPDIR, never the user's deck) served by
    your worktree on a free port, with `liv shot` or Playwright as tests/test_ui.py does. Never the browser pane
    and never the user's running editor: it stays on its checkout until the user asks to try your change.
 4. **Only when the brief says the user asked:** a commit with
-   `code_sync.py checkpoint --repo ~/code/presentation-NAME --branch task/NAME --owner OWNER --message … -- <files>`
+   `code_sync.py checkpoint --repo ~/code/liv-NAME --branch task/NAME --owner OWNER --message … -- <files>`
    (exact files, then check the remote SHA it reports); a merge into main as earlier merges were made (`--no-ff` in a
    temporary worktree off origin/main, the suite run on the result, pushed, checked with `git ls-remote`, then
-   `code_sync.py work-start --repo ~/code/presentation --branch main --owner OWNER --available --update`, which
+   `code_sync.py work-start --repo ~/code/liv --branch main --owner OWNER --available --update`, which
    refuses while that checkout is busy); restarting the user's editor from your worktree.
 5. Publish no thread entries: the main conversation logs your report.
 
