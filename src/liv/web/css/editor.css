@@ -21,9 +21,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .pill.warn { background: var(--ui-warn-soft); color: var(--ui-warn); }
 .pill.bad { background: #fdecea; color: var(--ui-danger); }
 .pill.ok { background: #e6f6ea; color: var(--ui-ok); }
-/* the chip: what `liv sel` gives Claude Code. In a narrow window the deck title gives way first, then the chip;
-   the buttons on the right keep their size */
-#claude-sees { display: inline-block; min-width: 0; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
+/* In a narrow window the deck title gives way first; the buttons on the right keep their size */
 #bar .group:last-child { flex: none; }
 #deck-title { flex-shrink: 1000; }
 .btn { border: 1px solid var(--ui-line); background: #fff; border-radius: 7px; padding: 4px 11px; cursor: pointer; white-space: nowrap; }
@@ -115,6 +113,8 @@ a.btn { color: inherit; text-decoration: none; }
 .panel { padding: 10px 14px; border-bottom: 1px solid var(--ui-line); overflow: auto; }
 .panel.grow { flex: 1; display: flex; flex-direction: column; min-height: 0; border-bottom: 0; }
 .panel h3 { margin: 0 0 8px; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ui-muted); display: flex; gap: 8px; align-items: baseline; }
+.panel .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+.panel .panel-head h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
 #notes { flex: 1; min-height: 120px; resize: none; border: 1px solid var(--ui-line); border-radius: 8px; padding: 8px 10px; outline: none; line-height: 1.45; }
 #notes:focus { border-color: var(--ui-accent); box-shadow: 0 0 0 3px rgba(11,114,133,.15); }
@@ -270,7 +270,7 @@ dialog::backdrop { background: #17203055; }
 .spin-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ui-accent); display: inline-block; flex: none; animation: figpulse 0.9s ease-in-out infinite; }
 
 #agent-btn { display: inline-flex; align-items: center; gap: 6px; }
-#agent-btn.is-active { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-accent); }
+#props-btn.is-active, #agent-btn.is-active { border-color: var(--ui-accent); background: var(--ui-accent-soft); color: var(--ui-accent); }
 #agent-dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; display: inline-block; flex: none; }
 #agent-dot.is-on { background: var(--ui-accent); }
 #agent-dot.is-busy { background: #f59f00; animation: figpulse 0.9s ease-in-out infinite; }

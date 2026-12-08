@@ -42,7 +42,7 @@ CONTEXT: the user's decisions and corrections it cannot know; the agents running
 ```
 
 The `liv selection:` line arrives with each prompt (the deck's hook adds it): what the user had selected in the
-editor when they sent it, as the editor's chip "Claude sees: …" shows. Copy it; do not look anything up. With no
+editor when they sent it. Copy it; do not look anything up. With no
 line (no editor running, a deck made before `liv guide` installed the hook) the agent runs `liv sel`.
 
 ## The ledger

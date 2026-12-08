@@ -32,6 +32,8 @@ def title_box(theme: dict) -> Box:
 
 
 def takeaway_box(theme: dict) -> Box:
+    if themed(theme, "takeaway"):
+        return themed(theme, "takeaway")
     b, m = theme["bands"], theme["margin"]
     return [m, b["bar_top"], W - 2 * m, b["bar_bottom"] - b["bar_top"]]
 

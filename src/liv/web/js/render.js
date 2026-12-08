@@ -24,7 +24,7 @@ const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: 
 
 export function themeVars(theme) {
   const c = (theme && theme.colors) || {};
-  return `--ink:${c.ink || "#111"};--paper:${c.paper || "#fff"};--muted:${c.muted || "#8a8a8a"};--accent:${c.accent || "#b42318"};--bar:${c.bar || "#5a5a5a"};--bar-ink:${c.bar_ink || "#fff"}`;
+  return `--ink:${c.ink || "#111"};--paper:${c.paper || "#fff"};--muted:${c.muted || "#8a8a8a"};--accent:${c.accent || "#b42318"};--bar:${c.bar || "transparent"};--bar-ink:${c.bar_ink || c.ink || "#111"}`;
 }
 
 export function textStyle(st) {
@@ -196,9 +196,23 @@ export function elementHTML(el, slide, theme, step, opts = {}) {
   const txt = `<div class="txt" style="${textStyle(el.style)}${inset}">${el.lines ? paragraphsHTML(el) : keepNumbers(esc(el.text))}</div>`;
   const shapeSvg = el.d ? `<svg class="shape-bg" viewBox="0 0 ${(el.view || [el.box[2], el.box[3]]).join(" ")}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><path d="${esc(el.d)}" fill="${el.fill || "none"}" stroke="${el.stroke || "none"}" stroke-width="${el.stroke ? el.width ?? 1 : 0}" vector-effect="non-scaling-stroke"/></svg>` : "";
   if (el.role === "takeaway") {
-    const mode = (theme && theme.takeaway_bar) === "full" ? " bar-full" : "";
-    return `<div class="el el-text role-takeaway${tag}${mode}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}">`
-      + `<div class="bar" style="${esc(el.style && el.style.color && el.style.color !== (theme.colors || {}).ink ? `color:${el.style.color}` : "")}">${txt}</div></div>`;
+    const st = el.style || {};
+    const barMode = st.bar || (theme && theme.takeaway_bar) || "hug";
+    const mode = barMode === "full" ? " bar-full" : "";
+    const rawFill = st.fill != null ? st.fill : ((theme && theme.colors && theme.colors.bar) || "transparent");
+    const effBg = rawFill === "none" ? "transparent" : rawFill;
+    const hasStroke = !!(st.stroke && st.stroke !== "none" && st.stroke !== "transparent");
+    const hasBox = !!(effBg && effBg !== "transparent") || hasStroke;
+    const plainCls = hasBox ? "" : " bar-plain";
+    const hAlign = st.align === "left" ? ";align-items:flex-start" : st.align === "right" ? ";align-items:flex-end" : "";
+    const barCss = [];
+    if (st.fill != null) barCss.push(`background:${st.fill === "none" ? "transparent" : st.fill}`);
+    if (st.color) barCss.push(`color:${st.color}`);
+    if (hasStroke) barCss.push(`border:${pt(st.width ?? 1)} ${st.dash || "solid"} ${st.stroke}`);
+    if (st.radius) barCss.push(`border-radius:${[].concat(st.radius).map(pt).join(" ")}`);
+    if (st.shadow) barCss.push(`box-shadow:${pt(st.shadow[0])} ${pt(st.shadow[1])} ${pt(st.shadow[2])} ${st.shadow[3]}`);
+    return `<div class="el el-text role-takeaway${valign}${tag}${mode}${plainCls}${on}${pinned}" ${common} style="${boxStyle(el.box)}${opacity}${hAlign}">`
+      + `<div class="bar"${barCss.length ? ` style="${esc(barCss.join(";"))}"` : ""}>${txt}</div></div>`;
   }
   let style = el.parent ? "" : boxStyle(el.box) + opacity;
   if (shaped) style += `${style ? ";" : ""}${decoStyle(el, !el.d)}`;
