@@ -125,6 +125,8 @@ def cmd_open(a):
         if not a.no_open:
             webbrowser.open(url)
         return
+    for note in server.retire_stale_servers(target):
+        print(f"liv: {note}", flush=True)
     server.run(target, port=a.port, open_browser=not a.no_open, present=a.present, auto_import=True, keep_alive=a.keep_alive)
 
 

@@ -18,6 +18,8 @@ import json
 import sys
 from pathlib import Path
 
+from .macos import editable_src_dir, stable_python_exe
+
 WEB = Path(__file__).resolve().parent / "web"
 HOOK = ".claude/hooks/liv-selection.sh"
 SETTINGS = ".claude/settings.json"
@@ -44,9 +46,13 @@ HOOK_SCRIPT = """#!/bin/sh
 if [ "$1" = "--antigravity" ]; then
   DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || {{ printf '{{}}\\n'; exit 0; }}
   PY="{python}"; SRC="{src}"
-  if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
-  if [ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ]; then
-    OUT="$(PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook --antigravity 2>/dev/null)"
+  if [ ! -x "$PY" ] || [ -n "$SRC" -a ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
+  if [ -x "$PY" ] && [ -z "$SRC" -o -d "$SRC" ] && [ -f "$DECK/deck.yaml" ]; then
+    if [ -n "$SRC" ]; then
+      OUT="$(PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook --antigravity 2>/dev/null)"
+    else
+      OUT="$("$PY" -m liv sel "$DECK" --hook --antigravity 2>/dev/null)"
+    fi
     if [ -n "$OUT" ]; then printf '%s\\n' "$OUT"; exit 0; fi
   fi
   printf '{{}}\\n'
@@ -54,9 +60,13 @@ if [ "$1" = "--antigravity" ]; then
 fi
 DECK="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)" || exit 0
 PY="{python}"; SRC="{src}"
-if [ ! -x "$PY" ] || [ ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
-[ -x "$PY" ] && [ -d "$SRC" ] && [ -f "$DECK/deck.yaml" ] || exit 0
-PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook 2>/dev/null </dev/null
+if [ ! -x "$PY" ] || [ -n "$SRC" -a ! -d "$SRC" ]; then PY="$HOME/code/liv/.venv/bin/python"; SRC="$HOME/code/liv/src"; fi
+[ -x "$PY" ] && [ -z "$SRC" -o -d "$SRC" ] && [ -f "$DECK/deck.yaml" ] || exit 0
+if [ -n "$SRC" ]; then
+  PYTHONPATH="$SRC${{PYTHONPATH:+:$PYTHONPATH}}" "$PY" -m liv sel "$DECK" --hook 2>/dev/null </dev/null
+else
+  "$PY" -m liv sel "$DECK" --hook 2>/dev/null </dev/null
+fi
 exit 0
 """
 
@@ -145,7 +155,8 @@ def install(folder: Path, weekly: bool, replace: bool = True) -> list[tuple[str,
 
 def hook_script() -> str:
     """The hook script for this liv: its python and source folder, else the standard clone (as ``ld`` does)."""
-    return HOOK_SCRIPT.format(python=sys.executable, src=Path(__file__).resolve().parents[1])
+    src = editable_src_dir(__file__)
+    return HOOK_SCRIPT.format(python=stable_python_exe(), src=str(src) if src is not None else "")
 
 
 def install_hook(folder: Path, keep: Path, replace: bool = True) -> list[tuple[str, str]]:

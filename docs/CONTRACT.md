@@ -203,7 +203,7 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   deck's `theme.font_faces` (a typeface imported from a .pptx), pointing at `/files/<src>`.
 - `GET /favicon.ico` → 204 with no body: there is no icon, and a browser's request for it (headless Chrome in
   `lint --measure`, `export` and `shot` too) is not a 404 line on stderr. Another path under that name is 404.
-- `GET /api/health` → `{ok, rev, dir, file, storage, dirty, pid}` (the CLI finds a running editor for a deck through it); `GET /api/files` lists
+- `GET /api/health` → `{ok, web_ok, version, rev, dir, file, storage, dirty, pid}` (the CLI finds a running editor for a deck through it; `ok` is `false` when `web/index.html` disappeared on disk after an upgrade, and `server.health` probes `HEAD /web/index.html` for older servers that omit `web_ok`); `GET /api/files` lists
   image files under the deck folder; `POST /api/upload {name, data: base64}` saves a dropped image under `figures/`
   in folder/sidecar mode (409 when that lands in a `protect`ed folder, §8; so does `/api/export` with such a target), or stores SHA-256 bytes in `#liv-assets` + `recovery_dir/assets/` in standalone HTML mode (never creating `figures/` beside `talk.html`).
 - Figures (§8): `GET /api/figure?slide=&figure=` → `{slide, page, figure, src, file, history, kept_in, provider}`
