@@ -283,14 +283,13 @@ def test_steps(page, fx):
     expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
 
 
-def test_takeaway_text_is_light_on_the_bar(page, fx):
-    """The bar sets the ink the takeaway's text inherits, and the text carries its own colour: what the page draws is
-    light text on the dark bar (white on #5a5a5a, not #111 at 2.7:1), the same colours the PDF prints."""
+def test_takeaway_default_has_no_grey_background(page, fx):
+    """By default the takeaway has no grey bar background (transparent, with dark deck ink #111111), matching the PDF."""
     open_editor(page, fx)
     goto_slide(page, "fig")
     ink, bar = el(page, "takeaway").locator(".bar .txt").evaluate(
         "n => [getComputedStyle(n).color, getComputedStyle(n.parentElement).backgroundColor]")
-    assert (ink, bar) == ("rgb(255, 255, 255)", "rgb(90, 90, 90)")
+    assert (ink, bar) == ("rgb(17, 17, 17)", "rgba(0, 0, 0, 0)")
 
 
 def test_drag_moves_extra(page, fx):
@@ -535,18 +534,18 @@ def _record(fx, **want) -> dict:
     return _state(fx)
 
 
-def test_the_chip_shows_what_claude_sees(page, fx):
-    """A click records the selection (slide, step, element, the page and the time) and the chip in the top bar reads
-    it back: the visible page and the element, or the slide alone.  It is editor chrome: not on the stage, not in the
-    projector, not in the print."""
+def test_selection_is_recorded_without_top_claude_sees_pill(page, fx):
+    """A click records the selection (slide, step, element, the page and the time) in `/api/state` and updates the
+    Agent panel's `Sees:` chip; the old top-bar `Claude sees:` pill is removed."""
     open_editor(page, fx)
-    chip = page.locator("#claude-sees")
-    expect(chip).to_have_text("Claude sees: p1")
+    assert page.locator("#claude-sees").count() == 0
+    assert "Claude sees:" not in page.content()
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p1 title")
     goto_slide(page, "fig")
-    expect(chip).to_have_text("Claude sees: p2")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig")
     before = time.time()
     el(page, "plot").click()
-    expect(chip).to_have_text("Claude sees: p2 · plot")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig / plot")
     rec = _record(fx, slide="fig", step=1, selection="plot")
     assert rec["tab"] and rec["n"] >= 1
     made = datetime.fromisoformat(rec["at"]).timestamp()
@@ -554,11 +553,10 @@ def test_the_chip_shows_what_claude_sees(page, fx):
     info = http(fx, "/api/state")[1]
     assert info["state"] == rec and info["open"] is True and info["pages"] == 1
     page.keyboard.press("Escape")                                    # no element: the slide alone
-    expect(chip).to_have_text("Claude sees: p2")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig")
     _record(fx, slide="fig", selection=None)
     page.keyboard.press(".")                                         # the step is part of it
     assert _record(fx, slide="fig", step=2)["selection"] is None
-    assert page.locator("#stage #claude-sees, #overlay #claude-sees").count() == 0
     for path in ("/present", "/print"):
         other = page.context.new_page()
         other.goto(fx.base + path)
@@ -569,7 +567,7 @@ def test_the_chip_shows_what_claude_sees(page, fx):
 
 def test_a_second_tab_and_a_rerender_do_not_overwrite_the_selection(page, fx):
     """Every open tab used to post its own slide after every deck change, so the last tab to render won, not the last
-    click.  Now only the tab the user acts in records, and each tab's chip shows that record."""
+    click.  Now only the tab the user acts in records, and each tab's Agent chip reflects that record."""
     open_editor(page, fx)
     goto_slide(page, "fig")
     el(page, "plot").click()
@@ -578,7 +576,7 @@ def test_a_second_tab_and_a_rerender_do_not_overwrite_the_selection(page, fx):
     open_editor(second, fx)
     expect(second.locator("#stage .slide")).to_have_attribute("data-slide", "fig")
     expect(second.locator("#sel-id")).to_have_text("plot")
-    expect(second.locator("#claude-sees")).to_have_text("Claude sees: p2 · plot")
+    expect(second.locator("#agent-sel")).to_have_text("Sees: p2 fig / plot")
     time.sleep(0.7)                                                  # longer than the post's delay
     assert _state(fx) == first, "opening a tab is not a selection"
     # an agent edits the deck: both tabs render again, neither records
@@ -589,13 +587,12 @@ def test_a_second_tab_and_a_rerender_do_not_overwrite_the_selection(page, fx):
     for pg in (page, second):
         pg.wait_for_function("performance.now() - window.__lastRender > 600")
     assert _state(fx) == first, "a re-render after a deck change is not a selection"
-    # the user goes to the second tab and selects there: that is the record, and the first tab says so
+    # the user goes to the second tab and selects there: that is the record, and both tabs see it
     goto_slide(second, "summary")
     took = _record(fx, slide="summary", selection=None)
     assert took["tab"] != first["tab"] and took["n"] == first["n"] + 1
-    expect(second.locator("#claude-sees")).to_have_text("Claude sees: p4")
-    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p4 (another window)")
-    expect(page.locator("#claude-sees")).to_have_class(re.compile(r"\bwarn\b"))
+    expect(second.locator("#agent-sel")).to_have_text("Sees: p4 summary")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p4 summary")
     # another deck change: the first tab, still on its figure, does not take the record back
     status, body = http(fx, "/api/op", {"op": "set_notes", "slide": "summary", "text": "Again.", "expect": "From an agent."})
     assert status == 200 and body["ok"], body
@@ -605,7 +602,7 @@ def test_a_second_tab_and_a_rerender_do_not_overwrite_the_selection(page, fx):
     el(page, "plot").click()                                         # until the user clicks in it again
     back = _record(fx, slide="fig", selection="plot")
     assert back["tab"] == first["tab"]
-    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2 · plot")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig / plot")
     second.close()
 
 
@@ -618,7 +615,7 @@ def test_a_reload_keeps_the_selection_and_a_removed_element_is_cleared(page, fx)
     page.wait_for_selector('#stage .slide[data-slide="fig"]')
     expect(page.locator("#sel-id")).to_have_text("bias")              # selected again: the inspector and the outline
     expect(page.locator("#overlay .sel")).to_have_count(1)
-    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2 · bias")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig / bias")
     poll(lambda: _state(fx).get("tab") not in (None, first["tab"]), timeout=10, what="the reloaded page to take the record over")
     kept = _state(fx)
     assert (kept["slide"], kept["selection"], kept["at"]) == ("fig", "bias", first["at"]), "the same selection, made when it was made"
@@ -627,7 +624,7 @@ def test_a_reload_keeps_the_selection_and_a_removed_element_is_cleared(page, fx)
     assert status == 200 and body["ok"], body
     cleared = _record(fx, slide="fig", selection=None)
     assert cleared["tab"] == kept["tab"]
-    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p2")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig")
     expect(page.locator("#overlay .sel")).to_have_count(0)
 
 
@@ -688,7 +685,7 @@ def test_no_lint_panel_and_no_takeaway_placeholder(page, fx):
     poll(lambda: "takeaway" not in fx.slide("fig"), what="the takeaway to leave deck.yaml")
     expect(el(page, "takeaway")).to_have_count(0)
     expect(page.locator("#side h3")).to_have_count(2)
-    expect(page.locator("#side h3").first).to_contain_text("Selection")
+    expect(page.locator("#side h3").first).to_contain_text("Properties")
     expect(page.locator("#side h3").last).to_contain_text("Speaker notes")
     expect(page.locator("#panel-lint, #lint-list")).to_have_count(0)
     expect(page.locator("#overlay .placeholder")).to_have_count(0)
@@ -876,7 +873,7 @@ def test_a_drag_across_the_stage_selects_several_and_they_move_and_go_together(p
     expect(page.locator("#sel-id")).to_have_text("4 elements")             # c is outside the rectangle
     expect(page.locator("#overlay .sel.many")).to_have_count(4)
     expect(page.locator("#overlay .handle")).to_have_count(0)
-    expect(page.locator("#claude-sees")).to_have_text("Claude sees: p5 · 4 elements")
+    expect(page.locator("#agent-sel")).to_have_text("Sees: p5 many / 4 elements")
     rec = _record(fx, slide="many", selection=None, selections=["a", "b", "go", "bar"])
     assert rec["tab"]
 
@@ -1423,3 +1420,110 @@ def test_delete_with_several_keeps_what_one_slide_cannot_remove(wpage, wfx):
     expect(wpage.locator("#sel-id")).to_have_text("title")
     wpage.keyboard.press("ControlOrMeta+z")
     poll(lambda: wfx.yaml.read_text(encoding="utf-8") == before, what="one undo to bring all of it back")
+
+
+def test_properties_panel_show_hide_and_stage_refit(page, fx):
+    """The right-hand Properties sidebar can be hidden and shown via the toolbar Properties button, its × close button,
+    and ⌘\\, refitting the slide stage just like the Agent panel."""
+    open_editor(page, fx)
+    side = page.locator("#side")
+    btn = page.locator("#props-btn")
+    expect(side).to_be_visible()
+    expect(btn).to_have_text("Properties")
+    expect(btn).to_have_attribute("aria-pressed", "true")
+    expect(btn).to_have_class(re.compile(r"\bis-active\b"))
+    w_open = page.locator("#stage-box").bounding_box()["width"]
+
+    page.locator("#props-close").click()
+    expect(side).to_be_hidden()
+    expect(btn).to_have_attribute("aria-pressed", "false")
+    expect(btn).not_to_have_class(re.compile(r"\bis-active\b"))
+    poll(lambda: page.locator("#stage-box").bounding_box()["width"] > w_open, what="stage to expand when Properties hides")
+
+    btn.click()
+    expect(side).to_be_visible()
+    expect(btn).to_have_attribute("aria-pressed", "true")
+
+    page.keyboard.press("ControlOrMeta+\\")
+    expect(side).to_be_hidden()
+    page.keyboard.press("ControlOrMeta+\\")
+    expect(side).to_be_visible()
+
+
+def test_takeaway_default_transparent_edit_style_and_apply_to_all(page, fx):
+    """Default takeaways have no grey background (transparent with dark ink), can be styled in Properties (fill,
+    stroke, radius, bar width, typography), and 'Apply to all takeaways' updates every takeaway and theme defaults
+    in one undoable step."""
+    # Add a second figure slide with its own takeaway and a per-slide override
+    status, body = http(fx, "/api/op", {
+        "op": "add_slide", "after": "fig",
+        "slide": {"id": "fig2", "template": "figure", "title": "Second claim slide", "figure": f"figures/{IMAGES[1]}",
+                  "takeaway": "Second takeaway", "styles": {"takeaway": {"color": "#cc0000"}}},
+    })
+    assert status == 200 and body["ok"], body
+    open_editor(page, fx)
+    goto_slide(page, "fig")
+    page.keyboard.press(".")                                         # step 2 so fig/takeaway is visible
+    bar = page.locator('#stage [data-el="takeaway"] .bar')
+    txt = page.locator('#stage [data-el="takeaway"] .txt')
+    expect(bar).to_be_visible()
+    bg_default = bar.evaluate("n => getComputedStyle(n).backgroundColor")
+    color_default = txt.evaluate("n => getComputedStyle(n).color")
+    assert bg_default == "rgba(0, 0, 0, 0)", f"expected transparent takeaway background, got {bg_default}"
+    assert color_default == "rgb(17, 17, 17)", f"expected dark ink takeaway text, got {color_default}"
+
+    # Select takeaway and edit its style (fill, stroke, radius, bar width, text color, bold)
+    el(page, "takeaway").click()
+    expect(page.locator("#sel-id")).to_have_text("takeaway")
+    expect(page.locator("#ins-fill")).to_be_visible()
+    expect(page.locator("#ins-stroke")).to_be_visible()
+    expect(page.locator("#ins-takeaway-bar")).to_be_visible()
+    expect(page.locator("#ins-takeaway-all")).to_be_visible()
+
+    page.locator("#ins-fill").fill("#e0f2fe")
+    page.locator("#ins-fill").dispatch_event("change")
+    poll(lambda: bar.evaluate("n => getComputedStyle(n).backgroundColor") == "rgb(224, 242, 254)", what="takeaway fill update")
+
+    page.locator("#ins-color").fill("#0b7285")
+    page.locator("#ins-color").dispatch_event("change")
+    poll(lambda: txt.evaluate("n => getComputedStyle(n).color") == "rgb(11, 114, 133)", what="takeaway color update")
+
+    page.locator("#ins-stroke").fill("#0b7285")
+    page.locator("#ins-stroke").dispatch_event("change")
+    page.locator("#ins-radius").fill("8")
+    page.locator("#ins-radius").dispatch_event("change")
+    page.locator("#ins-takeaway-bar").select_option("full")
+    page.locator("#ins-bold").click()
+    poll(lambda: (fx.slide("fig").get("styles") or {}).get("takeaway", {}).get("weight") == "bold", what="takeaway bold")
+
+    # Apply to all takeaways: updates theme defaults and clears per-slide overrides across slides
+    page.locator("#ins-takeaway-all").click()
+    poll(lambda: (fx.doc().get("theme") or {}).get("takeaway_bar") == "full", what="theme takeaway_bar updated")
+    doc = fx.doc()
+    assert doc["theme"]["colors"]["bar"] == "#e0f2fe"
+    assert doc["theme"]["colors"]["bar_ink"] == "#0b7285"
+    assert doc["theme"]["roles"]["takeaway"]["fill"] == "#e0f2fe"
+    assert doc["theme"]["roles"]["takeaway"]["stroke"] == "#0b7285"
+    assert doc["theme"]["roles"]["takeaway"]["radius"] == 8
+    assert doc["theme"]["roles"]["takeaway"]["weight"] == "bold"
+    assert doc["theme"]["roles"]["takeaway"]["color"] == "#0b7285"
+    assert "takeaway" not in (fx.slide("fig").get("styles") or {})
+    assert "takeaway" not in (fx.slide("fig2").get("styles") or {})
+
+    # Verify the second slide's takeaway picked up the applied style (replacing its old red override)
+    goto_slide(page, "fig2")
+    bar2 = page.locator('#stage [data-el="takeaway"] .bar')
+    txt2 = page.locator('#stage [data-el="takeaway"] .txt')
+    assert bar2.evaluate("n => getComputedStyle(n).backgroundColor") == "rgb(224, 242, 254)"
+    assert txt2.evaluate("n => getComputedStyle(n).color") == "rgb(11, 114, 133)"
+    assert page.locator('#stage [data-el="takeaway"]').evaluate("n => n.classList.contains('bar-full')")
+
+    # Clear fill via None and apply to all -> back to transparent everywhere
+    el(page, "takeaway").click()
+    page.locator("#ins-fill").locator("xpath=ancestor::div[contains(@class,'row')]//button[text()='None']").click()
+    poll(lambda: bar2.evaluate("n => getComputedStyle(n).backgroundColor") == "rgba(0, 0, 0, 0)", what="takeaway fill cleared")
+    page.locator("#ins-takeaway-all").click()
+    poll(lambda: (fx.doc().get("theme") or {}).get("colors", {}).get("bar") == "transparent", what="all takeaways transparent")
+    goto_slide(page, "fig")
+    page.keyboard.press(".")
+    assert page.locator('#stage [data-el="takeaway"] .bar').evaluate("n => getComputedStyle(n).backgroundColor") == "rgba(0, 0, 0, 0)"

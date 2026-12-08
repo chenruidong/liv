@@ -365,7 +365,7 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         box = editor.locator(f'#stage [data-el="{pid}"]').bounding_box()
         editor.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         editor.wait_for_timeout(400)
-        assert editor.locator("#claude-sees").inner_text().endswith(pid)
+        assert editor.locator("#sel-id").inner_text() == pid
         before = yamlio.plain(yamlio.load(out / "deck.yaml"))
         editor.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         editor.mouse.down()
@@ -383,7 +383,7 @@ def test_the_renderer_draws_shapes_paragraphs_backgrounds_and_the_shape_is_one_c
         editor.keyboard.press("Escape")
         editor.mouse.click(cx, cy)
         editor.wait_for_timeout(400)
-        assert editor.locator("#claude-sees").inner_text().endswith(tri["id"])
+        assert editor.locator("#sel-id").inner_text() == tri["id"]
         editor.mouse.move(cx, cy)
         editor.mouse.down()
         editor.mouse.move(cx - 30, cy + 20, steps=4)

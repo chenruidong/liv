@@ -59,7 +59,10 @@ Everything that two modules share. Python modules live in `src/liv/`, the web pa
   changes whenever the file does (`<mtime_ns hex>-<size hex>`, null when missing); `render.js` asks for `?v=` it, so a
   redrawn figure is never shown from the browser's cache.
 - `role` chooses the theme style; `style` is already resolved (size in pt, `font` a CSS family name, `color` CSS:
-  `ink` unless a style sets one; for the takeaway, whose text sits on the bar, `colors.bar_ink`).
+  `ink` unless a style sets one; for the takeaway, `colors.bar_ink`, which follows `ink` when `colors.bar` is `transparent`
+  — the default — so takeaways render without a grey background unless styled). A takeaway `style` may also carry `fill`,
+  `stroke`, `width`, `dash`, `radius`, `shadow`, and `bar` (`hug | full`), edited per slide via `set_style` or applied
+  deck-wide via `set_theme` (`roles.takeaway`, `takeaway_bar`, `colors.bar`/`bar_ink`) + `set_style` on `*/takeaway`.
 - `steps` is the slide's step count; an element shows at step `s` when `step <= s` and (`until` is null or `s < until`).
 - Element ids per template: title `title subtitle hero byline`; figure/free `title <figure ids> label.<id> takeaway cite
   number <extra ids>`; agenda `title items.<agenda id> asides.<k> number`; text/appendix `title body body.<k> number`.
@@ -941,4 +944,4 @@ Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-containe
   - `POST /api/agent/cancel` -> terminates active agent subprocess (`SIGTERM` -> `SIGKILL`)
   - `POST /api/agent/reset` -> clears messages, closes warm worker, & resets CLI session IDs (also called automatically when switching to a different deck)
   - SSE `event: agent` pushes live `agent_state()` snapshots on a dedicated `agent_seq` counter without triggering deck re-renders.
-- **UI (`web/js/chat.js`):** Collapsible right-hand `#agent-panel` toggled by `#agent-btn` or `⌘J` (`Ctrl+J`), showing provider selector, live `Sees:` selection chip, streaming assistant messages & tool activity, Stop button, and New chat button.
+- **UI (`web/js/chat.js`, `web/js/editor.js`):** Collapsible right-hand Properties sidebar (`#side`, toggled by `#props-btn`, `#props-close`, or `⌘\`) and collapsible `#agent-panel` (toggled by `#agent-btn`, `#agent-close`, or `⌘J`), showing provider selector, live `Sees:` selection chip, streaming assistant messages & tool activity, Stop button, and New chat button.

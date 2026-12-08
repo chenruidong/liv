@@ -45,7 +45,7 @@ function deckSwatches(deck, theme) {
   for (const [name, v] of Object.entries(theme?.colors || {})) add(v, name);
   for (const sl of deck?.slides || []) {
     add(sl.background?.color);
-    for (const el of sl.elements || []) { add(el.style?.color); add(el.fill); add(el.stroke); }
+    for (const el of sl.elements || []) { add(el.style?.color); add(el.style?.fill); add(el.style?.stroke); add(el.fill); add(el.stroke); }
   }
   const out = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([c]) => [labels.get(c) || c, c]);
   if (deck) deckPaletteCache.set(deck, out);
@@ -100,7 +100,59 @@ export function formatPanel({panel,slide,els,theme,deck,cropping,toggleCrop,comm
       const spacing = row(panel);
       field(spacing,"Line height","leading",st.leading,v=>style("leading",v),{min:"0.1",step:"0.05"});
       field(spacing,"Tracking (em)","tracking",st.tracking || 0,v=>style("tracking",v),{step:"0.01"});
-      field(spacing,"Vertical","valign",st.valign || "top",v=>style("valign",v),{choices:["top","middle","bottom"]});
+      field(spacing,"Vertical","valign",st.valign || (el.role === "takeaway" ? "middle" : "top"),v=>style("valign",v),{choices:["top","middle","bottom"]});
+      if (el.role === "takeaway") {
+        const themeBg = theme?.roles?.takeaway?.fill || theme?.colors?.bar;
+        const effFill = st.fill != null ? st.fill : themeBg;
+        const hasThemeBg = !!(themeBg && themeBg !== "transparent" && themeBg !== "none");
+        const hasThemeStroke = !!(theme?.roles?.takeaway?.stroke && theme.roles.takeaway.stroke !== "none" && theme.roles.takeaway.stroke !== "transparent");
+        color(panel,"Fill","fill",effFill,v=>style("fill",v === null ? (hasThemeBg ? "transparent" : null) : v),theme,deck,true);
+        color(panel,"Stroke","stroke",st.stroke,v=>style("stroke",v === null ? (hasThemeStroke ? "none" : null) : v),theme,deck,true);
+        const br = row(panel);
+        field(br,"Width (pt)","width",st.width ?? 1,v=>style("width",v),{min:"0"});
+        field(br,"Pattern","dash",st.dash || "solid",v=>style("dash",v === "solid" ? null : v),{choices:["solid","dashed","dotted"]});
+        const br2 = row(panel);
+        field(br2,"Radius (pt)","radius",[].concat(st.radius || 0)[0],v=>style("radius",v || null),{min:"0"});
+        field(br2,"Bar","takeaway-bar",st.bar || theme?.takeaway_bar || "hug",v=>style("bar",v),{choices:["hug","full"]});
+        const sh = button(br2,"Shadow",()=>style("shadow",st.shadow ? null:[0,3,8,"rgba(0,0,0,.28)"]),{id:"ins-shadow"});
+        sh.setAttribute("aria-pressed",!!st.shadow);
+        const allRow = row(panel);
+        button(allRow,"Apply to all takeaways",()=>{
+          const fillVal = (effFill && effFill !== "transparent" && effFill !== "none") ? effFill : null;
+          const strokeVal = (st.stroke && st.stroke !== "none" && st.stroke !== "transparent") ? st.stroke : null;
+          const barMode = st.bar || theme?.takeaway_bar || "hug";
+          const roleStyle = {
+            size: st.size,
+            family: st.family,
+            font: null,
+            weight: st.weight || "normal",
+            italic: !!st.italic,
+            underline: st.underline ? true : null,
+            strike: st.strike ? true : null,
+            color: st.color,
+            leading: st.leading,
+            tracking: st.tracking || null,
+            align: st.align || "center",
+            valign: st.valign || null,
+            fill: fillVal,
+            stroke: strokeVal,
+            width: strokeVal ? (st.width ?? 1) : null,
+            dash: strokeVal && st.dash && st.dash !== "solid" ? st.dash : null,
+            radius: st.radius || null,
+            shadow: st.shadow || null,
+            bar: null,
+          };
+          const clearSlide = {
+            size: null, family: null, font: null, weight: null, italic: null, underline: null, strike: null,
+            color: null, leading: null, tracking: null, align: null, valign: null,
+            fill: null, stroke: null, width: null, dash: null, radius: null, shadow: null, bar: null,
+          };
+          op([
+            { op: "set_theme", theme: { roles: { takeaway: roleStyle }, takeaway_bar: barMode, colors: { bar: fillVal || "transparent", bar_ink: st.color } } },
+            { op: "set_style", at: "*/takeaway", style: clearSlide },
+          ]);
+        },{id:"ins-takeaway-all",title:"Apply this takeaway style to every takeaway and make it the deck default"});
+      }
     }
     if (object) {
       if (!isLine(el) && el.kind !== "image") color(panel,"Fill","fill",el.fill,v=>deco("fill",v),theme,deck,true);

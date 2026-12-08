@@ -28,7 +28,6 @@
     <span id="dirty-badge" class="pill quiet" hidden></span>
     <span id="status" class="pill quiet">connecting…</span>
     <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck. A dot on the slide marks the element and a badge above the slide counts them: click either to read the findings (lint never blocks anything)">—</span>
-    <span id="claude-sees" class="pill quiet" title="What &quot;this&quot; means to Claude Code: the slide and the element last selected in the editor">Claude sees: nothing selected</span>
   </div>
   <div class="group">
     <button id="undo" class="btn" title="Undo (⌘Z)" disabled>Undo</button>
@@ -36,6 +35,7 @@
     <span class="sep"></span>
     <button id="present" class="btn" title="Open the projector window (P)">Present</button>
     <button id="remote-btn" class="btn tb-btn" title="Phone remote (R)"><span id="remote-dot"></span>Remote</button>
+    <button id="props-btn" class="btn tb-btn is-active" title="Properties panel (⌘\)" aria-pressed="true">Properties</button>
     <button id="agent-btn" class="btn tb-btn" title="Agent chat (⌘J)"><span id="agent-dot"></span>Agent</button>
     <button id="export" class="btn" title="Export the PDF (⌘E)">Export PDF</button>
     <a id="pdf" class="btn" target="_blank" rel="noopener" hidden>Open PDF</a>
@@ -104,9 +104,12 @@
       <span id="zoom" class="muted"></span>
     </div>
   </main>
-  <aside id="side">
+  <aside id="side" aria-label="Properties">
     <section class="panel" id="panel-inspector">
-      <h3>Selection <span id="sel-id" class="mono muted"></span></h3>
+      <div class="panel-head">
+        <h3>Properties <span id="sel-id" class="mono muted"></span></h3>
+        <button id="props-close" class="btn small ghost" type="button" aria-label="Close properties panel" title="Hide Properties">×</button>
+      </div>
       <div id="inspector" class="muted">Click an element on the slide. Double-click text to edit it.</div>
     </section>
     <section class="panel" id="panel-figure" hidden>
@@ -191,7 +194,7 @@
     <tr><td>⌘B ⌘I ⌘U · ⌥⌘C ⌥⌘V</td><td>bold / italic / underline · copy style / paste style</td></tr>
     <tr><td>⌘G ⇧⌘G · ⌘L</td><td>group / ungroup elements · lock / unlock selected element(s)</td></tr>
     <tr><td>⌘] ⌘[ · ⇧⌘] ⇧⌘[</td><td>bring forward / send backward · bring to front / send to back</td></tr>
-    <tr><td>⌘F · ⌘K · ⌘J · ⌘= ⌘− ⌘0</td><td>find &amp; replace across deck · command palette · agent chat panel · zoom in / out / fit (⌘+wheel zooms; Space+drag pans)</td></tr>
+    <tr><td>⌘F · ⌘K · ⌘\ · ⌘J · ⌘= ⌘− ⌘0</td><td>find &amp; replace across deck · command palette · properties panel · agent chat panel · zoom in / out / fit (⌘+wheel zooms; Space+drag pans)</td></tr>
     <tr><td>⌥-drag · ⇧-drag · right-click</td><td>duplicate on drag · constrain drag to axis (⇧-rotate snaps 15°, ⇧-line snaps 45°) · context menu on elements &amp; slides</td></tr>
     <tr><td>P · R · Tab · Z</td><td>projector window (G goto, O overview, N presenter notes+timer, P laser, R phone remote, B black, W white) · phone remote status &amp; simulator · talk view · back-row preview</td></tr>
     <tr><td>Tab ⇧Tab</td><td>weekly decks, a bullet selected or being edited: one level in / out (on This week: a point ↔ a section)</td></tr>

@@ -253,7 +253,7 @@ class Target:
             if v is None:
                 current.pop(k, None)
             else:
-                current[k] = v
+                current[k] = _node(v) if isinstance(v, (dict, list, tuple)) else v
         if not current:
             del holder[key]
             if key != "style" and not holder:

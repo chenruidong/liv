@@ -14,7 +14,7 @@ DEFAULTS: dict = {
     "margin": 48,
     "fonts": {"serif": "Liberation Serif", "sans": "Liberation Sans", "mono": "Liberation Mono"},
     "colors": {"ink": "#111111", "paper": "#ffffff", "muted": "#8a8a8a", "accent": "#b42318",
-               "bar": "#5a5a5a", "bar_ink": "#ffffff"},
+               "bar": "transparent", "bar_ink": "#111111"},
     # size: pt; leading: line height / size; family: serif | sans | mono
     "roles": {
         "display":   {"size": 48, "leading": 1.15, "family": "serif", "weight": "bold", "align": "center"},
@@ -45,7 +45,7 @@ DEFAULTS: dict = {
     "page_number_format": "{i}",
     "page_number_style": "text", # text | progress | dots | html (or page_numbers: false to hide)
     "page_number_on_title": False,
-    "takeaway_bar": "hug",       # hug: the dark bar fits the text; full: the bar spans the content width
+    "takeaway_bar": "hug",       # hug: the bar fits the text; full: the bar spans the content width
 }
 
 #: ``kind: weekly`` (the lab's weekly-meeting template, reference/weekly_template.pdf): merged over DEFAULTS before
@@ -57,7 +57,7 @@ DEFAULTS: dict = {
 WEEKLY: dict = {
     "fonts": {"serif": "Helvetica Neue", "sans": "Helvetica Neue"},
     "colors": {"ink": "#000000", "paper": "#d5d5d5", "muted": "#6e6e6e", "accent": "#0f8fdc", "callout": "#8c8c8c",
-               "bar": "#5a5a5a", "bar_ink": "#ffffff"},
+               "bar": "transparent", "bar_ink": "#000000"},
     "roles": {
         "display":    {"size": 42.5, "leading": 1.17, "family": "sans", "weight": "bold", "align": "left"},
         "title":      {"size": 42.5, "leading": 1.17, "family": "sans", "weight": "bold", "align": "left", "tracking": -0.022},
@@ -93,7 +93,7 @@ WEEKLY: dict = {
 KINDS = ("talk", "weekly")
 
 #: The colour of a role whose style (theme role, slide ``styles``, element ``style``) names none; ``ink`` for the
-#: rest.  The takeaway's text sits on the bar, so its own default is ``bar_ink``, not ``ink`` (dark on the dark bar).
+#: rest.  The takeaway's default colour is ``bar_ink`` (which follows ``ink`` when ``bar`` is transparent).
 ROLE_COLOR = {"takeaway": "bar_ink"}
 
 
@@ -138,6 +138,9 @@ def load_theme_dict(raw: dict | None, deck_dir: Path | None = None, *, kind: str
     if not isinstance(override, dict):
         override = {}
     theme = merge(merge(DEFAULTS, WEEKLY) if kind == "weekly" else DEFAULTS, override)
+    override_colors = override.get("colors") if isinstance(override.get("colors"), dict) else {}
+    if "bar_ink" not in override_colors and theme["colors"].get("bar") in (None, "", "none", "transparent"):
+        theme["colors"]["bar_ink"] = theme["colors"]["ink"]
     theme["page"] = list(PAGE)
     # a deck's own `floor` (smallest audience text; 18 unless the theme says: an imported deck sets its original's smallest
     # size) also lowers the appendix and annotation floors that would sit above it
@@ -179,6 +182,9 @@ def role_style(theme: dict, role: str, *overrides: dict | None) -> dict:
     style.setdefault("font", theme["fonts"].get(family, family))
     color = style.get("color", ROLE_COLOR.get(role, "ink"))
     style["color"] = theme["colors"].get(color, color)
+    for key in ("fill", "stroke"):
+        if isinstance(style.get(key), str):
+            style[key] = theme["colors"].get(style[key], style[key])
     style.setdefault("weight", "normal")
     style.setdefault("italic", False)
     style.setdefault("align", "left")

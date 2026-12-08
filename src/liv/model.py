@@ -639,9 +639,14 @@ class Deck:
             labels = any(f.get("label") for f in figs)
             self._add_figures(add, figs, layout.figure_row(th, max(len(figs), 1), top, bottom, labels))
             if take is not None:
+                take_style = styles.get("takeaway")
+                th_take = (th.get("roles") or {}).get("takeaway") or {}
+                q_italic = (take.get("kind") == "question"
+                            and not (isinstance(take_style, dict) and "italic" in take_style)
+                            and "italic" not in th_take)
                 add("takeaway", "takeaway", text=take["text"], box=layout.takeaway_box(th), tag=take.get("kind", "claim"),
                     step=int(take.get("step") or 1), until=take.get("until"), path=["takeaway"],
-                    own_style={"italic": True} if take.get("kind") == "question" else None)
+                    own_style={"italic": True} if q_italic else None)
             cite = s.get("cite")
             if cite is None and figs and figs[0].get("source"):
                 cite = None                             # the source stays speaker-side unless promoted to cite

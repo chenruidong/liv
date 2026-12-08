@@ -76,19 +76,26 @@ def takeaway_colors(tmp_path: Path, theme: str = "", styles: str = "") -> tuple[
     return els["takeaway"]["style"]["color"], els["note"]["style"]["color"], r["theme"]["colors"]["bar_ink"]
 
 
-def test_takeaway_text_is_the_bars_ink_not_the_decks_ink(tmp_path: Path):
-    """The takeaway's text sits on the bar, so its default colour is `bar_ink` (white on #5a5a5a), not `ink` (#111 on
-    the dark bar: 2.7:1).  An element that only borrows the takeaway's size and look keeps the plain ink."""
-    take, borrowed, bar_ink = takeaway_colors(tmp_path)
-    assert take == bar_ink == "#ffffff" and borrowed == "#111111"
+def test_takeaway_default_has_transparent_bar_and_ink_text(tmp_path: Path):
+    """By default the takeaway has no grey bar background (`bar: transparent`), so its text colour (`bar_ink`) follows
+    `ink` (#111111 on white paper) just like an element that borrows the takeaway's typography."""
+    deck = make(tmp_path, TAKEAWAY_DECK.format(theme="", styles=""))
+    assert deck.findings == []
+    r = deck.resolved()
+    els = {e["id"]: e for e in r["slides"][0]["elements"]}
+    assert r["theme"]["colors"]["bar"] == "transparent"
+    assert els["takeaway"]["style"]["color"] == r["theme"]["colors"]["bar_ink"] == "#111111"
+    assert els["note"]["style"]["color"] == "#111111"
 
 
 def test_takeaway_colour_follows_a_theme_and_an_explicit_colour_wins(tmp_path: Path):
     deck = lambda name: tmp_path / name                                                       # noqa: E731
-    for name in ("bar", "role", "named", "slide", "file"):
+    for name in ("bar", "dark", "role", "named", "slide", "file", "box", "question"):
         deck(name).mkdir()
-    # a theme that changes the bar's ink: the takeaway follows it
+    # a theme that changes the bar and its ink: the takeaway follows it
     assert takeaway_colors(deck("bar"), "theme: {colors: {bar: '#dddddd', bar_ink: '#222222'}}\n")[0] == "#222222"
+    # a dark theme without explicit bar_ink keeps transparent bar and follows ink
+    assert takeaway_colors(deck("dark"), "theme: {colors: {paper: '#111111', ink: '#eeeeee'}}\n")[0] == "#eeeeee"
     # an explicit colour of the role, as a hex value or a colour name (`ink`, `accent`), is the user's call
     assert takeaway_colors(deck("role"), "theme: {roles: {takeaway: {color: '#123456'}}}\n")[0] == "#123456"
     assert takeaway_colors(deck("named"), "theme: {roles: {takeaway: {color: ink}}}\n")[0] == "#111111"
@@ -99,14 +106,22 @@ def test_takeaway_colour_follows_a_theme_and_an_explicit_colour_wins(tmp_path: P
     (deck("file") / "theme.yaml").write_text("roles: {takeaway: {size: 28}}\ncolors: {bar_ink: '#fafafa'}\n")
     take, _, bar_ink = takeaway_colors(deck("file"), "theme: theme.yaml\n")
     assert take == bar_ink == "#fafafa"
+    # fill and stroke in takeaway style resolve theme colour names
+    d_box = make(deck("box"), TAKEAWAY_DECK.format(theme="theme: {roles: {takeaway: {fill: accent, stroke: ink}}}\n", styles=""))
+    st_box = {e["id"]: e for e in d_box.resolved()["slides"][0]["elements"]}["takeaway"]["style"]
+    assert st_box["fill"] == "#b42318" and st_box["stroke"] == "#111111"
+    # explicit italic: false on slide or theme overrides kind: question's default italic
+    d_q = make(deck("question"), TAKEAWAY_DECK.format(theme="", styles="    styles: {takeaway: {italic: false}}\n"))
+    assert {e["id"]: e for e in d_q.resolved()["slides"][0]["elements"]}["takeaway"]["style"]["italic"] is False
 
 
-def test_weekly_theme_keeps_the_takeaway_on_the_bar(tmp_path: Path):
-    """A weekly deck has no takeaway bar of its own, but a figure slide written by hand has one: the weekly colours
-    (ink #000) must not turn its text dark either."""
+def test_weekly_theme_keeps_the_takeaway_transparent_with_weekly_ink(tmp_path: Path):
+    """A weekly deck has no takeaway bar of its own, and a hand-written figure slide gets a transparent takeaway bar
+    with the weekly ink (#000000)."""
     from liv import theme as theme_mod
     th = theme_mod.load_theme(tmp_path, None, "weekly")
-    assert theme_mod.role_style(th, "takeaway")["color"] == th["colors"]["bar_ink"] == "#ffffff"
+    assert th["colors"]["bar"] == "transparent"
+    assert theme_mod.role_style(th, "takeaway")["color"] == th["colors"]["bar_ink"] == "#000000"
     assert theme_mod.role_style(th, "body")["color"] == th["colors"]["ink"] == "#000000"
 
 

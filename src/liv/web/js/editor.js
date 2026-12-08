@@ -458,29 +458,15 @@ function scheduleState() {
     renderChip();
   }, 400);
 }
-// The chip: what Claude Code gets for "this" (the visible page and the element, or the slide alone).
+// Keep the Agent chat selection chip in sync with the recorded selection (`/api/state` / `liv sel`).
 function renderChip() {
-  const chip = $("claude-sees"); if (!chip) return;
+  if (!agentChat) return;
   const due = intent() || LINK.posting, st = due || LINK.seen || {};
   const slide = S.deck.slides.find(s => s.id === st.slide);
-  const el = slide && st.selection ? elementMap(slide)[st.selection] : null;
-  const many = st.selections || [], missing = slide ? many.filter(id => !elementMap(slide)[id]) : [];
-  const gone = !!slide && ((!!st.selection && !el) || missing.length > 0), here = !!due || sameView(view(), st);
+  const many = st.selections || [];
   const what = many.length ? `${many.length} elements` : st.selection;
-  const text = !slide ? "Claude sees: nothing selected"
-    : `Claude sees: ${slide.number != null ? "p" + slide.number : slide.id}${what ? ` · ${what}${gone ? " (gone)" : ""}` : ""}${here ? "" : LINK.open ? " (another window)" : " (a closed window)"}`;
-  const cls = "pill " + (!slide ? "quiet" : gone || !here ? "warn" : what ? "" : "quiet");
-  const title = !slide ? "Nothing is recorded for Claude Code yet: click an element or a slide."
-    : `What "this" means to Claude Code (liv sel): slide ${slide.id}${st.step > 1 ? `, step ${st.step}` : ""}${many.length ? `, elements ${many.join(", ")}` : st.selection ? `, element ${st.selection}` : ", no element selected"}.`
-      + (gone ? ` ${many.length ? `${missing.join(", ")} ${missing.length > 1 ? "are" : "is"}` : "That element is"} no longer on the slide.` : "")
-      + (here ? " Click an element to change it; Esc selects none (the slide alone)." : " It was selected in another editor window, not this one: click anything here to make this window's selection the one Claude sees.");
-  if (chip.textContent !== text) chip.textContent = text;
-  if (chip.className !== cls) chip.className = cls;
-  if (chip.title !== title) chip.title = title;
-  if (agentChat) {
-    const shortSel = !slide ? "nothing selected" : `${slide.number != null ? "p" + slide.number + " " : ""}${slide.id}${what ? " / " + what : ""}`;
-    agentChat.setSelection(shortSel);
-  }
+  const shortSel = !slide ? "nothing selected" : `${slide.number != null ? "p" + slide.number + " " : ""}${slide.id}${what ? " / " + what : ""}`;
+  agentChat.setSelection(shortSel);
 }
 
 function pxBox(box) { const k = S.scale / PT; return { left: box[0] * k, top: box[1] * k, width: box[2] * k, height: box[3] * k }; }
@@ -2090,6 +2076,19 @@ async function exportPublicHtml() {
   toast(`Exported public HTML to ${r.html || path}`);
   return r;
 }
+function toggleProperties(force) {
+  const side = $("side"), btn = $("props-btn");
+  if (!side) return;
+  const open = typeof force === "boolean" ? force : side.hidden;
+  side.hidden = !open;
+  if (btn) {
+    btn.classList.toggle("is-active", open);
+    btn.setAttribute("aria-pressed", String(open));
+  }
+  setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
+}
+if ($("props-btn")) $("props-btn").onclick = () => toggleProperties();
+if ($("props-close")) $("props-close").onclick = () => toggleProperties(false);
 function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(() => renderSlideView(), 50); }
 function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step, { thumb: true }); st.appendChild(sec); settle(sec, slide); } }
 
@@ -2099,6 +2098,7 @@ document.addEventListener("keydown", async (e) => {
   const inField = e.target.closest("input, textarea, select, [contenteditable]");
   if (document.querySelector("dialog[open]")) return;
   if (mod && !e.shiftKey && e.key.toLowerCase() === "j") { e.preventDefault(); if (agentChat) agentChat.toggle(); return; }
+  if (mod && !e.shiftKey && e.code === "Backslash") { e.preventDefault(); toggleProperties(); return; }
   if (mod && !inField && !S.editing && ["KeyF","KeyK"].includes(e.code)) {
     e.preventDefault(); return e.code === "KeyF" ? nav.findOpen() : nav.palette();
   }

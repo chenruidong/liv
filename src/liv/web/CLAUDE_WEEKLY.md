@@ -124,7 +124,7 @@ takes its point there), `remove_slide`, `split_steps`, `demote_to_notes`.
 
 ## "This figure", "this slide"
 
-The user means what they have selected in the editor (its chip reads "Claude sees: p6 · auc"). `./ld sel .` prints
+The user means what they have selected in the editor (recorded in `/api/state` and shown in the Agent panel's `Sees:` chip). `./ld sel .` prints
 it: page, slide, step and element, and for a figure its cache folder, `draw.py` line, data, settings and the redraw
 command, with the record's age. Exit 0 only when an element is selected and the record is current; otherwise it
 lists candidates: ask the user with them, never guess. In Claude Code a hook adds the same to each prompt as a
