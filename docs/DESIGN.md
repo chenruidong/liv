@@ -17,9 +17,15 @@ font too small, built for the author's own iteration rather than for an audience
    the editor and in presenter view, and in the handout.
 3. **No shrink, no "(cont.)" pages, no body paragraph on the figure template.** Overflow is a red outline and a lint
    badge whose fixes are: fewer words, demote to notes (N), promote to takeaway (T), spill to an appendix slide (A),
-   split into steps. The editor has no lint panel: a dot on the stage marks each element with findings and a badge above
-   the stage counts the slide's; clicking either opens a note beside it (level, rule, message, and the finding's fix as a
-   button), because a hover tooltip is slow to appear and easy to miss. The note never blocks anything.
+   split into steps. A dot on the stage marks each element with findings and a badge above the stage counts the
+   slide's; clicking either opens a note beside it (level, rule, message, and the finding's fix as a button), because a
+   hover tooltip is slow to appear and easy to miss. The note never blocks anything. *(2026-12-08, the user's call: the
+   deck's error / warning count in the top bar is a button that opens a lint pane, a column of its own between the
+   stage and Properties (closed by default, so the right column stays Properties and notes): every error and warning
+   by slide in deck order, errors first, each with its fix. A click on one goes to its slide, at a step that shows the
+   element, selects it and rings it (the whole slide for a finding of the slide, such as the word budget). A click on
+   the canvas, Esc, another slide or the finding going away clears the ring and leaves the pane open, so one finding
+   after another can be shown and fixed; its × or the count again closes it. It blocks nothing either.)*
 4. **Floor 18 pt.** The font stepper stops at 18; a smaller size in the spec is a lint error, never a shrink.
    Cite (16) and page number (12) are exempt; appendix slides have a 14 pt floor. *(2026-11-17: the floor is per deck, the
    user's call while importing a talk with 12-16 pt text: the theme's `floor`, 18 unless it says; an import sets it to the

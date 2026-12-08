@@ -20,7 +20,7 @@ let S = {                                                 // editor state
   payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
   slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
   sel: null, editing: null, interacting: null, scale: 1, measured: {}, lintLocal: [], lintPop: null, seenMessages: initial.rev || 0, thumbCache: {},
-  drag: null, pendingNotes: null, multi: null,
+  drag: null, pendingNotes: null, multi: null, lintPane: false, lintMark: null,
 };
 const chan = ("BroadcastChannel" in window) ? new BroadcastChannel("liv") : null;
 // What Claude sees: the server's record of the selection (`liv sel` and the prompt hook read it; CONTRACT §3).
@@ -105,7 +105,7 @@ function receive(payload) {
   const fileChanged = Boolean(prevFile && payload.file && prevFile !== payload.file);
   if (fileChanged) {
     S.slideId = null; S.step = 1; S.sel = null; S.multi = null;
-    S.measured = {}; S.interacting = null; S.lintLocal = []; S.lintPop = null;
+    S.measured = {}; S.interacting = null; S.lintLocal = []; S.lintPop = null; S.lintMark = null;
     S.thumbCache = {}; S.cropKey = null; S.editing = null;
     S.renderedSlideId = null; S.renderedSig = null;
     S.pendingSelection = null; S.pendingEdit = null; S.zoom = null;
@@ -227,11 +227,7 @@ function renderBar() {
   else if (git) { status.textContent = git.changed ? `unsaved · ${git.branch}` : `saved · ${git.branch} @ ${git.head}`; status.className = "pill " + (git.changed ? "warn" : "ok"); }
   else { status.textContent = "not in git"; status.className = "pill quiet"; }
   status.title = p.file || "";
-  const lint = lintAll();
-  const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
-  const ls = $("lint-sum");
-  ls.textContent = e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
-  ls.className = "pill " + (e ? "bad" : w ? "warn" : "ok");
+  renderLintCount();
   $("undo").disabled = !p.can_undo; $("redo").disabled = !p.can_redo;
   if (isHtml) {
     $("save").disabled = false;
@@ -400,6 +396,7 @@ function measureCurrent(slide) {
     if (rec.overflow) S.lintLocal.push({ slide: slide.id, el: eid, rule: "overflow", level: "error", value: rec.content_h, message: `${eid}: the text does not fit its box (${Math.round(rec.content_h)} pt tall)`, fix: { op: "demote_to_notes", at: `${slide.id}/${eid}` }, local: true });
     if (rec.widget_error) S.lintLocal.push({ slide: slide.id, el: eid, rule: "widget_syntax", level: "error", value: rec.widget_error, message: `widget script error: ${rec.widget_error}`, local: true });
   }
+  renderLintCount();                                      // the count and the pane hold the overflow measured just now
   scheduleLayoutPost();
 }
 
@@ -511,6 +508,7 @@ function renderOverlay(slide) {
     };
     ov.appendChild(dot);
   }
+  drawLintMark(ov, slide, map);
   renderLintPop();
   // a figure being redrawn, or showing its previous drawing
   for (const fel of slide.elements.filter(e => e.kind === "image" && e.box)) {
@@ -547,8 +545,9 @@ function renderOverlay(slide) {
 
 // ------------------------------------------------------------------------------------------------ lint note ---
 // What a click on a lint dot (or on the slide's error / warning badge) shows: a note next to it with each finding's
-// level, rule and message, and its fix when it carries one. A note, not a panel: it closes on Esc, on a click anywhere
-// else, on another slide and when its findings are gone, and nothing in it blocks anything (lint is a badge).
+// level, rule and message, and its fix when it carries one. A note about one element or slide (the deck's whole list is
+// the lint pane below): it closes on Esc, on a click anywhere else, on another slide and when its findings are gone,
+// and nothing in it blocks anything (lint is a badge).
 // The open note is S.lintPop = {slide, el | null, badge}; the stage and the slide menu are rebuilt often, so every
 // rebuild ends in renderLintPop(), which finds the anchor again.
 const LINT_DOT_GAP = 8;                                           // px: the dot sits outside the corner, off the resize handle
@@ -605,6 +604,131 @@ function renderLintPop() {
 document.addEventListener("pointerdown", (e) => {                  // anywhere but the note, a dot or a badge closes it
   if (S.lintPop && !e.target.closest("#lint-pop, .lint-dot, [data-lint]")) closeLintPop();
 }, true);
+
+// ------------------------------------------------------------------------------------------------ lint pane ---
+// The deck's errors and warnings (what the top-bar count counts), in a column of their own that a click on the count
+// opens (S.lintPane): by slide in deck order, errors first, each with its fix when it carries one. A click on a finding
+// goes to its slide (at a step that shows its element), selects the element and marks the finding:
+// S.lintMark = {slide, el | null, rule, level, key, base}, a ring renderOverlay draws round the element, or round the
+// whole slide for a finding of the slide (the word budget). A click anywhere on the canvas, Esc, another slide or the
+// finding going away clears the mark; the pane stays open until its × or the count again closes it, so one finding
+// after another can be shown and fixed. Like the note, nothing in it blocks anything.
+const PANE_LEVELS = new Set(["error", "warning"]);
+const lintKey = (f) => `${f.slide}|${f.el ?? ""}|${f.rule}`;
+const countText = (e, w) => e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
+let paneItems = new Map();                                        // the listed findings by their item's key
+function renderLintCount() {
+  const lint = lintAll();
+  const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
+  const ls = $("lint-sum");
+  ls.textContent = countText(e, w);
+  ls.className = "pill " + (e ? "bad" : w ? "warn" : "ok");
+  renderLintPane();
+}
+function paneFindings() {
+  const order = new Map(S.deck.slides.map((s, i) => [s.id, i]));
+  return lintAll().filter(f => PANE_LEVELS.has(f.level)).map((f, i) => [f, i])
+    .sort((a, b) => (order.get(a[0].slide) ?? -1) - (order.get(b[0].slide) ?? -1) || LEVEL_RANK[a[0].level] - LEVEL_RANK[b[0].level] || a[1] - b[1])
+    .map(x => x[0]);
+}
+const slideTitle = (slide) => ((slide && elementMap(slide).title) || {}).text || "";
+function renderLintPane() {
+  const pane = $("lint-pane"), list = $("lint-pane-list"); if (!pane || !list) return;
+  $("lint-sum").setAttribute("aria-expanded", String(!!S.lintPane));
+  pane.hidden = !S.lintPane;
+  if (!S.lintPane) return;
+  const slides = new Map(S.deck.slides.map(s => [s.id, s])), seen = new Map();
+  const keyed = paneFindings().map(f => { const k = lintKey(f), n = seen.get(k) || 0; seen.set(k, n + 1); return [n ? `${k}|${n}` : k, f]; });
+  const sig = JSON.stringify(keyed.map(([k, f]) => { const s = slides.get(f.slide); return [k, f.level, f.message, f.fix && !f.local ? fixLabel(f) : null, s ? [s.number, slideTitle(s)] : null]; }));
+  if (list.dataset.sig !== sig) {                                 // unchanged: kept, so a click on it is not lost to a rebuild
+    list.dataset.sig = sig;
+    paneItems = new Map(keyed);
+    const e = keyed.filter(([, f]) => f.level === "error").length;
+    $("lint-pane-count").textContent = countText(e, keyed.length - e);
+    let html = "", group;
+    for (const [k, f] of keyed) {
+      if (f.slide !== group) {
+        const s = slides.get(f.slide);
+        html += `${group === undefined ? "" : "</div>"}<div class="lpn-group" data-slide="${esc(f.slide)}"><div class="lpn-slide"${s && s.number == null ? ' title="hidden slide"' : ""}>`
+          + `<b>${s && s.number != null ? s.number : "–"}</b><span class="mono">${esc(f.slide)}</span><span class="lpn-title">${esc(slideTitle(s))}</span></div>`;
+        group = f.slide;
+      }
+      html += `<div class="lpn-item ${esc(f.level)}" role="button" tabindex="0" data-key="${esc(k)}" title="Show it on its slide">`
+        + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${f.el ? `<span class="lp-on">${esc(f.el)}</span>` : ""}</div>`
+        + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" type="button" data-fix>${esc(fixLabel(f))}</button></div>` : ""}</div>`;
+    }
+    list.innerHTML = group === undefined ? `<div class="lpn-empty">No errors or warnings in this deck.</div>` : html + "</div>";
+  }
+  markPaneItem();
+}
+function markPaneItem() {
+  const k = S.lintMark && S.lintMark.key;
+  $("lint-pane-list").querySelectorAll(".lpn-item").forEach(n => n.classList.toggle("is-marked", !!k && n.dataset.key === k));
+}
+function toggleLintPane(force) {
+  const open = typeof force === "boolean" ? force : !S.lintPane;
+  if (open === S.lintPane) return;
+  S.lintPane = open;
+  if (!open) clearLintMark();
+  renderLintPane();
+  setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
+}
+// go to the finding's slide, at the current step when it shows the element, else at the element's first step
+function showFinding(f, key, mark = true) {
+  const slide = S.deck.slides.find(s => s.id === f.slide); if (!slide) return;
+  const el = f.el ? elementMap(slide)[f.el] || null : null;
+  const shownAt = (step) => !el || (step >= (el.step || 1) && (el.until == null || step < el.until));
+  const step = slide.id === S.slideId && shownAt(S.step) ? S.step : el ? (el.step || 1) : 1;
+  S.lintPop = null;
+  S.lintMark = mark ? { slide: slide.id, el: el ? el.id : null, rule: f.rule, level: f.level, key, base: lintKey(f) } : null;
+  jump(slide.id, step);
+  if (el) select(el.id);
+  const th = $("thumbs").querySelector(`.thumb[data-id="${CSS.escape(slide.id)}"]`); if (th) th.scrollIntoView({ block: "nearest" });
+  markPaneItem();
+}
+function drawLintMark(ov, slide, map) {
+  const m = S.lintMark; if (!m) return;
+  if (m.slide !== slide.id || !lintAll().some(f => lintKey(f) === m.base)) { S.lintMark = null; markPaneItem(); return; }
+  const el = m.el ? map[m.el] : null, box = el ? elBox(el, slide) : null;
+  const ring = document.createElement("div"); ring.className = `lint-mark ${m.level}${box ? "" : " whole"}`; ring.dataset.key = m.key;
+  const pad = 4; let top = 0;
+  if (box) {
+    const p = pxBox(box); top = p.top - pad;
+    Object.assign(ring.style, { left: `${p.left - pad}px`, top: `${top}px`, width: `${p.width + 2 * pad}px`, height: `${p.height + 2 * pad}px` });
+  }
+  // its tag goes above the ring, on the stage or in the grey above it, and inside when the canvas has no room there
+  if ($("stage-box").getBoundingClientRect().top + top - $("stage-wrap").getBoundingClientRect().top < 24) ring.classList.add("tag-in");
+  const tag = document.createElement("span"); tag.className = "lint-mark-tag"; tag.textContent = `${m.level} · ${m.rule}`;
+  ring.appendChild(tag); ov.appendChild(ring);
+}
+function clearLintMark() {
+  if (!S.lintMark) return;
+  S.lintMark = null;
+  $("overlay").querySelectorAll(".lint-mark").forEach(n => n.remove());
+  markPaneItem();
+}
+$("lint-sum").onclick = () => toggleLintPane();
+$("lint-pane-close").onclick = () => toggleLintPane(false);
+$("lint-pane-list").addEventListener("click", (e) => {
+  const item = e.target.closest(".lpn-item"), f = item && paneItems.get(item.dataset.key); if (!f) return;
+  const fix = e.target.closest("[data-fix]");
+  showFinding(f, item.dataset.key, !fix);                         // a fix: its slide, unmarked (the finding goes)
+  if (fix) op(f.fix);
+});
+$("lint-pane-list").addEventListener("keydown", (e) => {          // Enter / Space: the item's click; ↑ ↓: the one before / after
+  const item = e.target.closest(".lpn-item"); if (!item) return;
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") {             // not the editor's nudge of the element it selected
+    e.preventDefault(); e.stopPropagation();
+    const all = [...$("lint-pane-list").querySelectorAll(".lpn-item")], next = all[all.indexOf(item) + (e.key === "ArrowUp" ? -1 : 1)];
+    if (next) { next.focus(); next.click(); }
+    return;
+  }
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.stopPropagation();
+  if (e.target.closest("button")) return;                         // the fix button clicks itself
+  e.preventDefault(); item.click();
+});
+$("stage-wrap").addEventListener("pointerdown", () => clearLintMark(), true);   // a click anywhere on the canvas
 
 function select(eid) {
   const slide = current();
@@ -2128,7 +2252,7 @@ document.addEventListener("keydown", async (e) => {
   if (el?.locked && !["Escape","PageUp","PageDown"].includes(e.key)) return;
   switch (e.key) {
     case "Tab": e.preventDefault(); if (el && el.bullet && weekly()) return shiftLevel(el.id, e.shiftKey); return toggleView();
-    case "Escape": if ($("file-menu") && !$("file-menu").hidden) { closeFileMenu(); return; } if (S.lintPop) return closeLintPop(); if (isCropping()) { S.cropKey = null; renderOverlay(slide); renderInspector(); return; } $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
+    case "Escape": if ($("file-menu") && !$("file-menu").hidden) { closeFileMenu(); return; } if (S.lintPop) return closeLintPop(); if (S.lintMark) return clearLintMark(); if (isCropping()) { S.cropKey = null; renderOverlay(slide); renderInspector(); return; } $("help-box").hidden = true; if (!$("back-row").hidden) $("back-row").hidden = true; return select(null);
     case "Enter": if (el && el.kind === "text") { e.preventDefault(); startEdit(el.id); } return;
     case ",": case "PageUp": e.preventDefault(); return action("prev-step");
     case ".": case "PageDown": case " ": e.preventDefault(); return action("next-step");
@@ -2205,8 +2329,8 @@ const agentChat = initAgentChat({
   toast,
   onToggle: () => { setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20); },
 });
-const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,
-  jump:(id,step=1)=>{exitInteract();S.slideId=id;S.step=step;S.sel=null;S.multi=null;renderAll();},
+function jump(id, step = 1) { exitInteract(); S.slideId = id; S.step = step; S.sel = null; S.multi = null; renderAll(); }
+const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,jump,
   remove:()=>multi().length ? removeMany() : removeSelected()});
 document.querySelector('[data-act="grid"]').onclick = nav.grid;
 if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;

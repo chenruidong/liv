@@ -27,7 +27,7 @@
     <span id="deck-title" class="title"></span>
     <span id="dirty-badge" class="pill quiet" hidden></span>
     <span id="status" class="pill quiet">connecting…</span>
-    <span id="lint-sum" class="pill quiet" title="Lint findings in the whole deck. A dot on the slide marks the element and a badge above the slide counts them: click either to read the findings (lint never blocks anything)">—</span>
+    <button id="lint-sum" class="pill quiet" type="button" aria-expanded="false" aria-controls="lint-pane" title="Lint findings in the whole deck: click to list them in a pane on the right, where a click on one shows it on its slide (lint never blocks anything)">—</button>
   </div>
   <div class="group">
     <button id="undo" class="btn" title="Undo (⌘Z)" disabled>Undo</button>
@@ -104,6 +104,16 @@
       <span id="zoom" class="muted"></span>
     </div>
   </main>
+  <aside id="lint-pane" aria-label="Lint findings" hidden>
+    <div class="lint-pane-head">
+      <h3>Lint</h3>
+      <span id="lint-pane-count" class="muted"></span>
+      <span class="grow"></span>
+      <button id="lint-pane-close" class="btn small ghost" type="button" aria-label="Close the lint findings" title="Close">×</button>
+    </div>
+    <div id="lint-pane-list"></div>
+    <div class="lint-pane-foot">Click a finding to show it on its slide; a click on the slide clears the mark. Lint never blocks editing, presenting or export.</div>
+  </aside>
   <aside id="side" aria-label="Properties">
     <section class="panel" id="panel-inspector">
       <div class="panel-head">
@@ -203,6 +213,7 @@
     <tr><td>⌫</td><td>remove the selected element (or all the selected ones)</td></tr>
     <tr><td>drag on empty stage · ⇧-click</td><td>select every element with a part in the rectangle (⇧: add to the selection) · add or drop one; several selected: drag any of them or the arrows to move them all, ⌫ removes them, one undo each</td></tr>
     <tr><td>red / amber dot · badge</td><td>click a lint dot on the slide, or the error / warning badge above it: the finding, why, and its fix (Esc closes)</td></tr>
+    <tr><td>error / warning count</td><td>click the deck's count in the top bar: every error and warning in a pane on the right, by slide; click one (or ↑ ↓ in the list) to go to its slide and mark it (a click on the slide or Esc clears the mark, × or the count again closes the pane)</td></tr>
   </table>
   <button class="btn" id="help-close">Close</button>
 </div>

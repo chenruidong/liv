@@ -676,9 +676,10 @@ def _remove_takeaway(fx) -> None:
     assert status == 200 and body["ok"], (status, body)
 
 
-def test_no_lint_panel_and_no_takeaway_placeholder(page, fx):
-    """The right column holds the inspector and the notes only, and a figure slide without a takeaway shows no empty
-    "So what?" box: the takeaway is optional and the slide menu adds it."""
+def test_side_holds_properties_and_notes_and_no_takeaway_placeholder(page, fx):
+    """The right column holds the inspector and the notes only (the lint pane is a column of its own, closed until the
+    top-bar count opens it), and a figure slide without a takeaway shows no empty "So what?" box: the takeaway is
+    optional and the slide menu adds it."""
     open_editor(page, fx)
     goto_slide(page, "fig")
     _remove_takeaway(fx)
@@ -687,7 +688,8 @@ def test_no_lint_panel_and_no_takeaway_placeholder(page, fx):
     expect(page.locator("#side h3")).to_have_count(2)
     expect(page.locator("#side h3").first).to_contain_text("Properties")
     expect(page.locator("#side h3").last).to_contain_text("Speaker notes")
-    expect(page.locator("#panel-lint, #lint-list")).to_have_count(0)
+    expect(page.locator("#side #lint-pane, #side .lpn-item")).to_have_count(0)
+    expect(page.locator("#lint-pane")).to_be_hidden()
     expect(page.locator("#overlay .placeholder")).to_have_count(0)
     expect(page.locator("#lint-sum")).to_be_visible()         # the deck-wide count stays in the top bar
 
@@ -798,6 +800,104 @@ def test_the_slide_badge_lists_every_finding_and_a_finding_is_listed_once(page, 
     poll(lambda: not any(e.get("id") == "bias" for e in fx.slide("fig").get("extras") or []), what="the extra to leave deck.yaml")
     assert "word word" in fx.slide("fig")["notes"]
     expect(pop).to_be_hidden()
+
+
+PANE_DECK = DECK_YAML.replace(                       # min_pt on fig/bias, words on fig (no element), a label title on fig2
+    f"text: {EXTRA_TEXT}, box: {EXTRA_BOX}, style: {{size: 22}}",
+    "text: " + " ".join(["word"] * 33) + ", box: [560, 120, 380, 330], style: {size: 14}",
+).replace("  - id: agenda_one\n", f"  - id: fig2\n    template: figure\n    title: A label\n    figures:\n"
+          f"      - {{id: plot2, src: figures/{IMAGES[1]}, source: fixture}}\n  - id: agenda_one\n")
+
+
+def test_the_lint_count_opens_a_pane_whose_findings_show_on_their_slides(page, fx):
+    """The top-bar count is a button: it opens a pane beside the stage (which refits) listing every error and warning by
+    slide, errors first. A click on one goes to its slide, selects its element and rings it (the whole slide for a
+    finding of the slide); the ring survives a rebuild, a click on the canvas, Esc or another slide clears it and
+    leaves the pane open, and the pane's × (or the count again) closes it. A fix in the pane posts the finding's op."""
+    open_editor(page, fx)
+    expect(page.locator("#stage .slide")).to_have_attribute("data-slide", "title")
+    fx.yaml.write_text(PANE_DECK, encoding="utf-8")
+    count, pane = page.locator("#lint-sum"), page.locator("#lint-pane")
+    expect(count).to_have_text("1 error · 2 warnings", timeout=4000)
+    expect(pane).to_be_hidden()
+    expect(count).to_have_attribute("aria-expanded", "false")
+    w_closed = page.locator("#stage-box").bounding_box()["width"]
+    count.click()
+    expect(pane).to_be_visible()
+    expect(count).to_have_attribute("aria-expanded", "true")
+    expect(page.locator("#side")).to_be_visible()                                # beside Properties, not over it
+    assert pane.bounding_box()["x"] + pane.bounding_box()["width"] <= page.locator("#side").bounding_box()["x"] + 1
+    poll(lambda: page.locator("#stage-box").bounding_box()["width"] < w_closed, what="the stage to refit beside the pane")
+    expect(page.locator("#lint-pane-count")).to_have_text("1 error · 2 warnings")
+    items = pane.locator(".lpn-item")
+    expect(items).to_have_count(3)
+    expect(pane.locator(".lpn-slide .mono")).to_have_text(["fig", "fig2"])        # deck order
+    expect(items.locator(".lp-rule")).to_have_text(["min_pt", "words", "label_not_claim"])   # errors first on a slide
+    expect(items.locator(".lp-level")).to_have_text(["error", "warning", "warning"])
+    expect(items.first.locator(".lp-on")).to_have_text("bias")
+    expect(items.nth(1).locator(".lp-on")).to_have_count(0)                       # words: a finding of the slide
+    expect(items.first.locator("[data-fix]")).to_have_text("Reset the size of bias")
+    # a finding of an element: its slide, the element selected and ringed
+    items.first.locator(".lp-msg").click()
+    expect(page.locator("#stage .slide")).to_have_attribute("data-slide", "fig")
+    expect(page.locator("#sel-id")).to_have_text("bias")
+    mark = page.locator("#overlay .lint-mark")
+    expect(mark).to_have_count(1)
+    expect(mark).to_have_class(re.compile(r"\berror\b"))
+    expect(mark.locator(".lint-mark-tag")).to_have_text("error · min_pt")
+    expect(items.first).to_have_class(re.compile(r"\bis-marked\b"))
+    m, b = mark.bounding_box(), el(page, "bias").bounding_box()
+    assert m["x"] < b["x"] and m["y"] < b["y"] and m["x"] + m["width"] > b["x"] + b["width"] and m["y"] + m["height"] > b["y"] + b["height"], (m, b)
+    assert m["width"] - b["width"] < 20 and m["height"] - b["height"] < 20, (m, b)  # round it, not round the slide
+    # a deck event rebuilds the stage: the ring is still there
+    rebuilt = PANE_DECK.replace("Walk through the figure.", "Walk through the figure, slowly.")
+    fx.yaml.write_text(rebuilt, encoding="utf-8")
+    expect(page.locator("#notes")).to_have_value("Walk through the figure, slowly.", timeout=4000)
+    expect(mark).to_have_count(1)
+    # a click on the canvas clears the ring; the pane stays open
+    page.locator("#stage-box").click(position={"x": 30, "y": 400})
+    expect(mark).to_have_count(0)
+    expect(pane).to_be_visible()
+    expect(pane.locator(".lpn-item.is-marked")).to_have_count(0)
+    # another slide's finding: that slide, its title selected and ringed; Esc clears the ring
+    items.nth(2).click()
+    expect(page.locator("#stage .slide")).to_have_attribute("data-slide", "fig2")
+    expect(page.locator("#sel-id")).to_have_text("title")
+    expect(mark.locator(".lint-mark-tag")).to_have_text("warning · label_not_claim")
+    expect(items.nth(2)).to_have_class(re.compile(r"\bis-marked\b"))
+    page.keyboard.press("Escape")
+    expect(mark).to_have_count(0)
+    expect(page.locator("#sel-id")).to_have_text("title")                         # Esc took the ring, not the selection
+    # a finding of the slide (↑ from the one after it in the list): the whole slide ringed; another slide clears it
+    items.nth(2).focus()
+    page.keyboard.press("ArrowUp")
+    expect(page.locator("#stage .slide")).to_have_attribute("data-slide", "fig")
+    expect(page.locator("#overlay .lint-mark.whole")).to_have_count(1)
+    expect(items.nth(1)).to_have_class(re.compile(r"\bis-marked\b"))
+    page.wait_for_timeout(300)
+    assert fx.yaml.read_text(encoding="utf-8") == rebuilt                         # the arrow moved in the list, nudged nothing
+    s_box, m = page.locator("#stage-box").bounding_box(), mark.bounding_box()
+    assert abs(s_box["width"] - m["width"]) < 2 and abs(s_box["height"] - m["height"]) < 2, (s_box, m)
+    goto_slide(page, "title")
+    expect(mark).to_have_count(0)
+    # × closes the pane, clears the ring, and the stage takes the room back
+    items.first.click()
+    expect(mark).to_have_count(1)
+    page.locator("#lint-pane-close").click()
+    expect(pane).to_be_hidden()
+    expect(mark).to_have_count(0)
+    expect(count).to_have_attribute("aria-expanded", "false")
+    poll(lambda: abs(page.locator("#stage-box").bounding_box()["width"] - w_closed) < 1, what="the stage to take the room back")
+    # the count opens it again; a fix in it posts the finding's op and the finding leaves the list
+    count.click()
+    expect(items).to_have_count(3)
+    items.first.locator("[data-fix]").click()
+    poll(lambda: "size" not in (fx.slide("fig")["extras"][0].get("style") or {}), what="the fix to reach deck.yaml")
+    expect(items).to_have_count(2)
+    expect(count).to_have_text("2 warnings")
+    expect(mark).to_have_count(0)
+    count.click()                                                                 # the count toggles it
+    expect(pane).to_be_hidden()
 
 
 def test_add_takeaway_from_the_slide_menu(page, fx):
