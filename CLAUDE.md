@@ -16,8 +16,8 @@ duplicate them here. User-facing overview: `README.md`; decisions: `docs/DESIGN.
 
 A session here or in a deck runs as one orchestrator and many background subagents (DESIGN 21). The subagents are
 `src/liv/web/agents/*.md` (this repo's `.claude/agents/` links to them; `liv new` and `liv guide` copy
-them into a deck with the orchestrator guide below). Here most requests go to `liv-dev`; requests about a deck
-under `examples/` go to `deck-edit`.
+them into a deck with the orchestrator guide below). Here most requests go to `liv-dev`; a request about one of
+the user's decks goes to `deck-edit`, with that deck's folder.
 
 @src/liv/web/CLAUDE_ORCHESTRATOR.md
 
@@ -26,21 +26,22 @@ under `examples/` go to `deck-edit`.
 ```bash
 cd ~/code/liv                                           # this clone; a task worktree has no .venv: use ~/code/liv/.venv
 export PYTHONPATH=src                                   # or: .venv/bin/pip install -e '.[test]'
-.venv/bin/python -m liv --help                     # every command works without a running server
-.venv/bin/python -m liv serve examples/talk --no-open --port 8766   # foreground: run it in the background
-.venv/bin/python -m liv check examples/talk        # schema + files: "13 slides, 0 finding(s)"
-.venv/bin/python -m liv lint examples/talk [--measure]   # --measure runs headless Chrome; exit 1 on errors
+.venv/bin/python -m liv --help                          # every command works without a running server
+T=$(mktemp -d)/talk; .venv/bin/python -m liv new --weekly $T   # a scratch deck to try things on, never a user's deck
+.venv/bin/python -m liv serve $T --no-open --port 8766  # foreground: run it in the background
+.venv/bin/python -m liv check $T                        # schema + files: "6 slides, 0 finding(s)"
+.venv/bin/python -m liv lint $T --measure               # --measure: headless Chrome measures overflow; exit 1 on errors
 .venv/bin/python tests/run.py -q                        # whole suite in 3 pytest processes, about 100 s
 .venv/bin/python tests/run.py -q -x -k undo             # files and other arguments go to each pytest as they are
 .venv/bin/pytest -q                                     # whole suite in one process, about 260 s
 .venv/bin/pytest -q tests/test_lint.py                  # one file
 ```
 
-`.claude/launch.json` has two server configs for the browser pane (`liv-talk` on 8771 and `liv-neural` on
-8772). `serve` takes the next free port if the one asked for is busy and prints the URL it got; other agents may be
+This repository has no `.claude/launch.json`; a deck has its own (`liv new` writes it), which the browser pane
+serves. `serve` takes the next free port if the one asked for is busy and prints the URL it got; other agents may be
 running servers on neighbouring ports.
 Chrome comes from `/Applications` (or `LIV_CHROME`, or Playwright's Chromium, which the UI tests also use).
-Every command run on an example folder creates a gitignored `.liv/` there; export with `-o` somewhere else.
+Every command run on a deck folder creates a `.liv/` there, and an export without `-o` goes to its `build/`.
 
 ## Read before changing a JSON shape
 
@@ -152,21 +153,26 @@ The extractor knows no deck's names (no `SLIDES`, no `show()`). An HTML file fro
 ## Test an export by looking at it
 
 ```bash
-D=$TMPDIR/liv-check; mkdir -p $D
-.venv/bin/python -m liv export examples/talk -o $D/talk.pdf    # "wrote ... (18 pages, ...)"; --final: 13
-pdfinfo $D/talk.pdf | grep -E "Pages|Page size"                      # 960 x 540 pts
-pdftoppm -r 40 -png $D/talk.pdf $D/p                                 # one PNG per page
-.venv/bin/python - <<EOF
-from PIL import Image; import glob
-ims = [Image.open(f) for f in sorted(glob.glob("$D/p-*.png"))]; w, h = ims[0].size; cols = 4
+D=$(mktemp -d)
+.venv/bin/python -m liv new --weekly $D/talk                 # a scratch deck; or `cp -R` a deck to $D/talk
+.venv/bin/python -m liv export $D/talk -o $D/talk.pdf        # "wrote ... (2 pages, ...)": the weekly examples are hidden
+.venv/bin/python - <<EOF                                     # pypdf splits the pages, macOS sips rasterizes them
+import glob, subprocess
+from pypdf import PdfReader, PdfWriter
+from PIL import Image
+pdf = PdfReader("$D/talk.pdf"); box = pdf.pages[0].mediabox; print(len(pdf.pages), "pages,", box.width, "x", box.height, "pt")
+for i, page in enumerate(pdf.pages, 1):                      # 960 x 540 pt
+    one = PdfWriter(); one.add_page(page); one.write(f"$D/p-{i:02}.pdf")
+    subprocess.run(["sips", "-Z", "480", "-s", "format", "png", f"$D/p-{i:02}.pdf", "--out", f"$D/p-{i:02}.png"], check=True, capture_output=True)
+ims = [Image.open(f) for f in sorted(glob.glob("$D/p-*.png"))]; w, h = ims[0].size; cols = min(4, len(ims))
 sheet = Image.new("RGB", (cols * w, -(-len(ims) // cols) * h), "white")
 for i, im in enumerate(ims): sheet.paste(im, ((i % cols) * w, (i // cols) * h))
 sheet.save("$D/contact.png")
 EOF
 ```
 
-Then Read `$D/contact.png` (about 2100 x 1500) and look for clipped text, overlaps and dark-on-dark. For one slide at
-full size: `liv shot examples/talk SLIDE -o $D/s.png [--step N] [--scale 2]`. `liv verify DIR` exports twice and
+Then Read `$D/contact.png` (four 480 x 270 pages a row) and look for clipped text, overlaps and dark-on-dark. For one
+slide at full size: `liv shot $D/talk SLIDE -o $D/s.png [--step N] [--scale 2]`. `liv verify DIR` exports twice and
 compares bytes; same-host exports are identical because the two PDF dates are rewritten.
 
 ## Git and threads
