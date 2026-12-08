@@ -561,3 +561,286 @@ def test_free_page_number_move_hide_progress_dots_and_custom_html(chromium, tmp_
         html_el = next(e for e in bg.session.deck.resolved()["slides"][1]["elements"] if e["id"] == "number")
         assert html_el["kind"] == "html" and "2 / 2 (100%)" in html_el["html"]
         assert trust.scripts_digest(bg.session.deck) is not None
+
+
+# ------------------------------------------------------------------------------- Feature 3: model and effort ---
+AGY_LISTING = (
+    "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\n"
+    "gemini-pro-orchestrator\tOrchestrator (Carbon)\n"
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+    "claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n"
+    "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n"
+)
+CODEX_CATALOG = json.dumps({"models": [
+    {"slug": "gpt-a", "display_name": "GPT-A", "visibility": "list",
+     "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "ultra")]},
+    {"slug": "gpt-b", "display_name": "GPT-B", "visibility": "list",
+     "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")]},
+    {"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide", "supported_reasoning_levels": []},
+]})
+
+
+def _write_fake_agy_models(script_path: Path, log_path: Path) -> Path:
+    """A fake `agy` that answers `agy models`, one-shot `-p` turns and the warm stream-json worker, logging argv."""
+    code = f"""#!{sys.executable}
+import json, sys
+argv = sys.argv[1:]
+with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"argv": argv}}) + "\\n")
+if argv[:1] == ["models"]:
+    sys.stdout.write({AGY_LISTING!r})
+    sys.exit(0)
+def opt(flag):
+    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
+model, resume = opt("--model"), opt("-r")
+cid = resume or "conv-m1"
+def turn(reply):
+    print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_type": "agent_response", "text_delta": reply}}}}), flush=True)
+    print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "status": "SUCCESS", "response": reply}}}}), flush=True)
+print(json.dumps({{"event": "init", "conversation_id": cid, "init": {{"model": model}}}}), flush=True)
+if "--input-format" in argv:
+    for line in sys.stdin:
+        if line.strip():
+            turn(f"warm {{model}} resumed={{resume}}")
+    sys.exit(0)
+turn(f"ran {{model}}")
+"""
+    script_path.write_text(code, encoding="utf-8")
+    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return script_path
+
+
+def test_model_catalog_parsers_and_selection_argv(monkeypatch):
+    fams = {f["id"]: f for f in agent_mod.parse_agy_models(AGY_LISTING + "garbage line\n{\"event\": 1}\n")}
+    assert list(fams) == ["gemini-4-neon", "gemini-pro-orchestrator", "claude-opus-5-5", "claude-sonnet-5-5"]
+    assert fams["claude-sonnet-5-5"]["efforts"] == ["low", "medium", "high"]
+    assert fams["claude-sonnet-5-5"]["label"] == "Claude Sonnet 5.5"
+    assert fams["gemini-pro-orchestrator"]["efforts"] == [] and fams["gemini-pro-orchestrator"]["plain"] is True
+    codex_models = agent_mod.parse_codex_models(CODEX_CATALOG)
+    assert [m["id"] for m in codex_models] == ["gpt-a", "gpt-b"]
+    assert agent_mod.parse_codex_models("not json") == []
+
+    agy = {**agent_mod.BUILTIN_AGENTS["agy"], "name": "agy"}
+    claude = {**agent_mod.BUILTIN_AGENTS["claude"], "name": "claude"}
+    codex = {**agent_mod.BUILTIN_AGENTS["codex"], "name": "codex"}
+    agy_cat = {"models": agent_mod.parse_agy_models(AGY_LISTING), "complete": True}
+    codex_cat = {"models": codex_models, "complete": True}
+    claude_cat = agent_mod.model_catalog(claude)
+    assert [m["id"] for m in claude_cat["models"]] == ["sonnet", "opus", "haiku", "fable"]
+
+    # Default adds nothing: the command is the one the profile alone builds
+    for prof, cat in ((agy, agy_cat), (claude, claude_cat), (codex, codex_cat)):
+        assert agent_mod.effective_profile(prof, None, None, cat) is prof
+        assert agent_mod.build_command(agent_mod.effective_profile(prof, "", "", cat), "hi") == agent_mod.build_command(prof, "hi")
+    assert agent_mod.build_warm_agy_command(agy)[-4:] == ["--model", "claude-sonnet-5-5-low", "--dangerously-skip-permissions", "--disable-slash-commands"]
+
+    # agy: the level goes into the id agy lists for it, never as a conflicting --effort
+    def agy_argv(model, effort):
+        argv, _ = agent_mod.build_command(agent_mod.effective_profile(agy, model, effort, agy_cat), "hi")
+        return argv
+    a = agy_argv(None, "high")                              # Default model (claude-sonnet-5-5-low) at high
+    assert a[a.index("--model") + 1] == "claude-sonnet-5-5-high" and "--effort" not in a
+    a = agy_argv("claude-opus-5-5", "low")
+    assert a[a.index("--model") + 1] == "claude-opus-5-5-low" and "--effort" not in a
+    a = agy_argv("claude-opus-5-5", None)                   # Default effort: the bare family id
+    assert a[a.index("--model") + 1] == "claude-opus-5-5" and "--effort" not in a
+    a = agy_argv("claude-opus-5-5-high", None)              # a full listed id names its family and level
+    assert a[a.index("--model") + 1] == "claude-opus-5-5-high"
+    assert agy_argv("gemini-pro-orchestrator", None)[-3] == "gemini-pro-orchestrator"
+    with pytest.raises(ValueError, match="takes no effort"):
+        agy_argv("gemini-pro-orchestrator", "high")
+    with pytest.raises(ValueError, match="does not take effort 'max'"):
+        agy_argv("claude-opus-5-5", "max")
+    with pytest.raises(ValueError, match="does not offer model"):
+        agy_argv("bogus-model", None)
+    with pytest.raises(ValueError, match="invalid model"):
+        agy_argv("--dangerously-skip-permissions", None)
+    warm = agent_mod.build_warm_agy_command(agent_mod.effective_profile(agy, None, "medium", agy_cat), resume="conv-9")
+    assert warm[warm.index("-r") + 1] == "conv-9" and warm[warm.index("--model") + 1] == "claude-sonnet-5-5-medium"
+
+    # claude: --model alias and --effort; an unknown level is refused (the CLI would warn and use its default)
+    e = agent_mod.effective_profile(claude, "opus", "max", claude_cat)
+    argv, _ = agent_mod.build_command(e, "hi", session_id="s-1")
+    assert argv[argv.index("--model") + 1] == "opus" and argv[argv.index("--effort") + 1] == "max"
+    assert argv[argv.index("--resume") + 1] == "s-1"
+    with pytest.raises(ValueError, match="does not take effort 'ultra'"):
+        agent_mod.effective_profile(claude, "haiku", "ultra", claude_cat)
+    monkeypatch.setenv("CLAUDE_CODE_EFFORT_LEVEL", "low")   # it outranks --effort, so a chosen level drops it
+    runner = agent_mod.AgentRunner(lambda: None)
+    ctx = {"target": "/tmp/x.html", "server_url": None}
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in runner._make_env(e, ctx)
+    assert runner._make_env(claude, ctx)["CLAUDE_CODE_EFFORT_LEVEL"] == "low"
+
+    # codex: -m and -c model_reasoning_effort, checked against the model's own levels (codex runs others silently)
+    argv, _ = agent_mod.build_command(agent_mod.effective_profile(codex, "gpt-a", "ultra", codex_cat), "do x", session_id="thr-1")
+    assert argv[1:5] == ["exec", "resume", "thr-1", "--json"]
+    assert argv[argv.index("-m") + 1] == "gpt-a" and 'model_reasoning_effort="ultra"' in argv and argv[-1] == "do x"
+    assert "--full-auto" not in argv and 'sandbox_mode="workspace-write"' in argv and "--skip-git-repo-check" in argv
+    assert not any("network_access" in a for a in argv)
+    with pytest.raises(ValueError, match="does not take effort 'ultra'"):
+        agent_mod.effective_profile(codex, "gpt-b", "ultra", codex_cat)
+    assert agent_mod.selection_options(codex, codex_cat)["default_efforts"] == ["low", "medium", "high"]
+
+    # a custom CLI takes no model or effort from the panel
+    custom = {"name": "bot", "kind": "custom", "command": "bot", "args": []}
+    assert agent_mod.selection_options(custom, agent_mod.model_catalog(custom))["supports_selection"] is False
+    with pytest.raises(ValueError, match="custom CLI"):
+        agent_mod.effective_profile(custom, "x", None, {"models": []})
+
+    # the model the CLI reports it runs
+    assert agent_mod.parse_stream_line("claude", json.dumps({"type": "system", "subtype": "init", "session_id": "s", "model": "claude-opus-5-5"}))["model"] == "claude-opus-5-5"
+    assert agent_mod.parse_stream_line("agy", json.dumps({"event": "init", "conversation_id": "c", "init": {"model": "claude-opus-5-5-high"}}))["model"] == "claude-opus-5-5-high"
+    two = [agent_mod.parse_stream_line("codex", json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": t}}))
+           for t in ("I'll check the outline.", "2")]
+    assert "".join(d["text_delta"] for d in two).strip() == "I'll check the outline.\n\n2"
+    retry = agent_mod.parse_stream_line("codex", json.dumps({"type": "error", "message": "Reconnecting... 2/5 (503)"}))
+    assert "error" not in retry and retry["activity"].startswith("Reconnecting")
+
+
+def test_agent_model_effort_choice_persists_and_reaches_cli(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+    log_path = tmp_path / "agy_models.jsonl"
+    fake = _write_fake_agy_models(tmp_path / "fake_agy_models.py", log_path)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(json.dumps({"default": "agy", "agents": {
+        "agy": {"kind": "agy", "label": "Fake Agy", "command": str(fake), "args": [], "warm_stream": False}}}), encoding="utf-8")
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+    calls = lambda: [json.loads(ln)["argv"] for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]  # noqa: E731
+    deck_html = tmp_path / "models.html"
+    create_starter_html(deck_html, title="Model Deck")
+
+    with Background(deck_html, port=8977) as bg:
+        st, cfg = _http(bg.base, "/api/agent/config")      # the config never asks the CLI
+        agy_entry = cfg["agents"][0]
+        assert st == 200 and agy_entry["supports_selection"] is True and agy_entry["models_complete"] is False
+        assert agy_entry["default_model_label"] == "claude-sonnet-5-5-low" and agy_entry["default_effort_label"] == "low"
+        assert not log_path.exists()
+
+        st, info = _http(bg.base, "/api/agent/models?agent=agy")
+        assert st == 200 and info["models_source"] == "agy models"
+        assert [m["id"] for m in info["models"]][:2] == ["gemini-4-neon", "gemini-pro-orchestrator"]
+        _http(bg.base, "/api/agent/models?agent=agy")      # cached: asked once
+        assert calls() == [["models"]]
+
+        st, bad = _http(bg.base, "/api/agent/choose", {"agent": "agy", "model": "claude-opus-5-5", "effort": "max"})
+        assert st == 400 and "does not take effort 'max'" in bad["error"]
+        st, ok = _http(bg.base, "/api/agent/choose", {"agent": "agy", "model": "claude-opus-5-5", "effort": "high"})
+        assert st == 200 and ok["choice"] == {"model": "claude-opus-5-5", "effort": "high"}
+        assert ok["cli"] == {"model": "claude-opus-5-5-high", "effort": None}
+        stored = json.loads((tmp_path / "cache" / "agent-choice.json").read_text(encoding="utf-8"))
+        assert stored == {"agent": "agy", "agents": {"agy": {"model": "claude-opus-5-5", "effort": "high"}}}
+
+        st, _ = _http(bg.base, "/api/agent/send", {"prompt": "hello"})   # the stored choice applies
+        assert st == 200
+        assert _wait_for(lambda: not _http(bg.base, "/api/agent/state")[1]["running"], timeout=10.0)
+        msg = _http(bg.base, "/api/agent/state")[1]["messages"][-1]
+        assert msg["status"] == "done" and msg["text"] == "ran claude-opus-5-5-high"
+        assert (msg["model"], msg["effort"], msg["args_model"], msg["cli_model"]) == ("claude-opus-5-5", "high", "claude-opus-5-5-high", "claude-opus-5-5-high")
+        assert msg["first_output_s"] is not None
+        argv = calls()[-1]
+        assert argv[argv.index("--model") + 1] == "claude-opus-5-5-high" and "--effort" not in argv
+
+        # send with an explicit Default goes back to the profile's own model and stores that
+        st, _ = _http(bg.base, "/api/agent/send", {"prompt": "again", "model": None, "effort": None})
+        assert st == 200
+        assert _wait_for(lambda: not _http(bg.base, "/api/agent/state")[1]["running"], timeout=10.0)
+        argv = calls()[-1]
+        assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5-low" and argv[argv.index("-r") + 1] == "conv-m1"
+        assert _http(bg.base, "/api/agent/state")[1]["messages"][-1]["model"] is None
+
+        st, bad = _http(bg.base, "/api/agent/send", {"prompt": "x", "effort": "bogus"})
+        assert st == 400 and "bogus" in bad["error"]
+        n = len(calls())
+        assert _http(bg.base, "/api/agent/state")[1]["running"] is False and len(calls()) == n
+
+    # a new server (the editor opened again) reads the stored choice
+    _http_runner = agent_mod.AgentRunner(lambda: None)
+    assert _http_runner.choice_for("agy") == {"model": None, "effort": None} and _http_runner.active_agent == "agy"
+    agent_mod.save_choices({"agent": "agy", "agents": {"agy": {"model": "claude-sonnet-5-5", "effort": "medium"}}})
+    assert agent_mod.AgentRunner(lambda: None).choice_for("agy") == {"model": "claude-sonnet-5-5", "effort": "medium"}
+
+
+def test_warm_agy_restarts_with_new_model_and_keeps_conversation(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+    log_path = tmp_path / "agy_warm.jsonl"
+    fake = _write_fake_agy_models(tmp_path / "fake_agy_warm.py", log_path)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(json.dumps({"default": "agy", "agents": {
+        "agy": {"kind": "agy", "command": str(fake), "args": [], "warm_stream": True}}}), encoding="utf-8")
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+    calls = lambda: [json.loads(ln)["argv"] for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]  # noqa: E731
+    deck_html = tmp_path / "warm.html"
+    create_starter_html(deck_html, title="Warm Deck")
+
+    with Background(deck_html, port=8978) as bg:
+        def turn(prompt: str) -> dict:
+            st, _ = _http(bg.base, "/api/agent/send", {"prompt": prompt})
+            assert st == 200
+            assert _wait_for(lambda: not _http(bg.base, "/api/agent/state")[1]["running"], timeout=10.0)
+            return _http(bg.base, "/api/agent/state")[1]["messages"][-1]
+
+        m1 = turn("first")
+        assert m1["text"] == "warm claude-sonnet-5-5-low resumed=None" and m1["cli_model"] == "claude-sonnet-5-5-low"
+        st, _ = _http(bg.base, "/api/agent/choose", {"agent": "agy", "effort": "high"})
+        assert st == 200
+        m2 = turn("second")
+        assert m2["text"] == "warm claude-sonnet-5-5-high resumed=conv-m1" and m2["cli_model"] == "claude-sonnet-5-5-high"
+        starts = [a for a in calls() if "--input-format" in a]
+        assert len(starts) == 2 and "-r" not in starts[0] and starts[1][starts[1].index("-r") + 1] == "conv-m1"
+        m3 = turn("third")                                  # same choice: the same warm worker
+        assert m3["text"].startswith("warm claude-sonnet-5-5-high")
+        assert len([a for a in calls() if "--input-format" in a]) == 2
+
+
+def test_agent_model_effort_selectors_in_browser(chromium, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+    log_path = tmp_path / "agy_ui_models.jsonl"
+    fake = _write_fake_agy_models(tmp_path / "fake_agy_ui_models.py", log_path)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(json.dumps({"default": "agy", "agents": {
+        "agy": {"kind": "agy", "label": "Fake Agy", "command": str(fake), "args": [], "warm_stream": False},
+        "bot": {"kind": "custom", "label": "Bot", "command": str(fake), "args": ["{prompt}"]}}}), encoding="utf-8")
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+    deck_html = tmp_path / "ui_models.html"
+    create_starter_html(deck_html, title="UI Models")
+
+    with Background(deck_html, port=8979) as bg:
+        page = chromium.new_page(viewport={"width": 1440, "height": 900})
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        try:
+            page.goto(bg.base + "/", wait_until="networkidle")
+            page.locator("#agent-btn").click()
+            opts = page.locator("#agent-opts")
+            opts.wait_for(state="visible", timeout=5000)
+            model, effort = page.locator("#agent-model"), page.locator("#agent-effort")
+            expect_text = lambda loc, text: loc.locator("option", has_text=text).first.wait_for(state="attached", timeout=5000)  # noqa: E731
+            expect_text(model, "Default · Claude Sonnet 5.5")    # the profile's claude-sonnet-5-5-low, by family
+            expect_text(model, "Gemini 4 Neon")                # from `agy models`, asked when the panel opened
+            assert effort.locator("option").all_inner_texts() == ["Default · low", "low", "medium", "high"]
+
+            model.select_option("claude-opus-5-5")
+            page.wait_for_function("() => [...document.querySelectorAll('#agent-effort option')].map(o => o.value).join() === ',low,high'")
+            effort.select_option("high")
+            assert _wait_for(lambda: bg.session.agent.choice_for("agy") == {"model": "claude-opus-5-5", "effort": "high"}, timeout=5.0)
+
+            page.locator("#agent-input").fill("hello")
+            page.locator("#agent-send").click()
+            page.locator(".msg-asst .msg-body", has_text="ran claude-opus-5-5-high").wait_for(timeout=10000)
+            chip = page.locator(".msg-asst .msg-model").last
+            assert chip.inner_text() == "claude-opus-5-5-high"
+            assert "the CLI reported claude-opus-5-5-high" in (chip.get_attribute("title") or "")
+
+            # the choice survives a reload; a custom CLI shows no selectors
+            page.reload(wait_until="networkidle")
+            page.locator("#agent-btn").click()
+            page.wait_for_function("() => document.querySelector('#agent-model').value === 'claude-opus-5-5' && document.querySelector('#agent-effort').value === 'high'")
+            page.locator("#agent-select").select_option("bot")
+            page.wait_for_function("() => document.querySelector('#agent-opts').hidden")
+            assert _wait_for(lambda: bg.session.agent.active_agent == "bot", timeout=5.0)
+            assert page_errors == [], f"JS page errors: {page_errors}"
+        finally:
+            page.close()

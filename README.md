@@ -75,10 +75,19 @@ for `claude` and `codex`. Customize the default provider, flags, model, or add a
   "agents": {
     "agy": { "command": "agy", "args": ["--dangerously-skip-permissions", "--disable-slash-commands"], "model": "claude-sonnet-5-5-low", "warm_stream": true },
     "claude": { "command": "claude", "args": ["--permission-mode", "acceptEdits"] },
-    "codex": { "command": "codex", "args": ["--full-auto"] }
+    "codex": { "command": "codex", "args": ["-c", "sandbox_mode=\"workspace-write\"", "--skip-git-repo-check"] }
   }
 }
 ```
+
+The **Model** and **Effort** selectors under the agent picker choose what the next turn runs on. The lists come from each
+CLI: Claude Code's aliases (`sonnet`, `opus`, `haiku`, `fable`, with `--effort low…max`), `agy models` (agy's ids carry the
+level, so *Claude Opus 5.5* at *high* runs `--model claude-opus-5-5-high`), and `codex debug models` (each model with the
+reasoning levels it supports, passed as `-c model_reasoning_effort=…`). **Default** adds nothing to the profile above,
+and a level the model does not take is refused before anything runs. The choice is kept per agent (in liv's cache
+folder, not in `agent.json`), and each reply shows the model it ran on. A profile's `"models": ["id", …]` replaces the list.
+Codex runs in any deck folder (`--skip-git-repo-check`), but its sandbox keeps the network off, so its `liv` commands
+cannot reach the editor; add `"-c", "sandbox_workspace_write.network_access=true"` to its `args` to allow that.
 
 ### Importing from other formats
 

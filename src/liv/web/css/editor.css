@@ -279,6 +279,11 @@ dialog::backdrop { background: #17203055; }
 .agent-head { display: flex; align-items: center; gap: 6px; padding: 9px 10px 8px 12px; background: #fff; border-bottom: 1px solid var(--ui-line); }
 .agent-head h3 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ui-muted); flex: none; }
 #agent-select { flex: 1; min-width: 0; text-overflow: ellipsis; }
+.agent-opts { display: flex; align-items: center; gap: 6px; padding: 6px 10px 7px 12px; background: #fff; border-bottom: 1px solid var(--ui-line); }
+.agent-opts[hidden] { display: none; }
+#agent-model { flex: 1 1 auto; min-width: 0; text-overflow: ellipsis; }
+#agent-effort { flex: 0 0 112px; min-width: 0; text-overflow: ellipsis; }
+.msg-model { min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: #f1f3f5; color: var(--ui-muted); }
 .agent-sel { padding: 5px 12px; font-size: 11.5px; color: var(--ui-accent); background: var(--ui-accent-soft); border-bottom: 1px solid #cce7ec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-cfg { padding: 5px 12px; font-size: 11.5px; border-bottom: 1px solid var(--ui-line); }
 .agent-cfg.is-err { background: #fdecea; color: var(--ui-danger); }
