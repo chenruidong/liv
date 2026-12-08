@@ -103,6 +103,7 @@ function receive(payload) {
   const prevSlide = current();
   const prevFile = S.payload && S.payload.file;
   const fileChanged = Boolean(prevFile && payload.file && prevFile !== payload.file);
+  const hadSlideSel = !fileChanged && nav.hasSelection();
   if (fileChanged) {
     S.slideId = null; S.step = 1; S.sel = null; S.multi = null;
     S.measured = {}; S.interacting = null; S.lintLocal = []; S.lintPop = null; S.lintMark = null;
@@ -131,6 +132,10 @@ function receive(payload) {
     const idx = !fileChanged && prevSlide ? Math.min(prevSlide.index, vis.length - 1) : 0;
     S.slideId = vis.length ? vis[idx].id : null;
     S.step = 1; S.sel = null;
+    if (hadSlideSel && S.slideId) nav.selectSlide(S.slideId);
+    else nav.clearSelection();
+  } else if (fileChanged) {
+    nav.clearSelection();
   }
   seeState(payload.state, payload.state_open, true);
   renderAll();
@@ -731,6 +736,7 @@ $("lint-pane-list").addEventListener("keydown", (e) => {          // Enter / Spa
 $("stage-wrap").addEventListener("pointerdown", () => clearLintMark(), true);   // a click anywhere on the canvas
 
 function select(eid) {
+  nav.clearSelection();
   const slide = current();
   if (S.interacting && (!slide || S.interacting !== `${slide.id}/${eid}`)) exitInteract();
   S.sel = eid; S.multi = null; LINK.picked = true;
@@ -1403,6 +1409,7 @@ function selectionIds(slide) {                            // what is selected no
   return groupable(el) ? [el.id] : [];
 }
 function selectMany(ids) {
+  nav.clearSelection();
   const slide = current(); if (!slide) return;
   const want = new Set(ids), keep = slide.elements.filter(e => want.has(e.id) && groupable(e)).map(e => e.id);
   if (keep.length < 2) return select(keep[0] || null);
@@ -1588,6 +1595,7 @@ async function removeMany() {
 
 // --------------------------------------------------------------------------------------------------- stage ---
 document.addEventListener("pointerdown", (e) => {
+  if (nav.hasSelection() && e.target.closest("#stage-wrap, #lint-pane, #side, #agent-panel")) nav.clearSelection();
   if (!S.interacting) return;
   if (e.target.closest("#stage .el-html.is-interacting, #ins-interact, #ins-widget-code")) return;
   exitInteract();
@@ -1786,12 +1794,15 @@ function startItemDrag(e, el, slide, onClick = null) {
   e.preventDefault();
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
-function gotoSlide(dir, lastStep = false) {
+function gotoSlide(dir, lastStep = false, range = false) {
   const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
   const n = Math.max(0, Math.min(slides.length - 1, k + dir));
   if (n === k) return;
+  const keepSlideSel = nav.hasSelection();
   exitInteract();
-  S.slideId = slides[n].id; S.step = lastStep ? (slides[n].steps || 1) : 1; S.sel = null; renderAll();
+  S.slideId = slides[n].id; S.step = lastStep ? (slides[n].steps || 1) : 1; S.sel = null; S.multi = null;
+  if (keepSlideSel) nav.selectSlide(S.slideId, range);
+  renderAll();
   const th = $("thumbs").children[n]; if (th) th.scrollIntoView({ block: "nearest" });
 }
 async function pickFigure(slide) {
@@ -2264,7 +2275,7 @@ document.addEventListener("keydown", async (e) => {
         return setPoints(el, [el.start[0] + dx, el.start[1] + dy], [el.end[0] + dx, el.end[1] + dy]);
       }
       if (multi().length > 1) { e.preventDefault(); if (!mod) nudgeMany(e); return; }   // several: they move together (no resize)
-      if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") gotoSlide(e.key === "ArrowUp" ? -1 : 1); return; }
+      if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); gotoSlide(e.key === "ArrowUp" ? -1 : 1, false, e.shiftKey); } return; }
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1, b = el.box.slice();
       if (mod) { if (e.key === "ArrowRight") b[2] += d; if (e.key === "ArrowLeft") b[2] -= d; if (e.key === "ArrowDown") b[3] += d; if (e.key === "ArrowUp") b[3] -= d; }
@@ -2273,7 +2284,7 @@ document.addEventListener("keydown", async (e) => {
     }
     case "[": case "]": if (el && el.kind === "text") { e.preventDefault(); return setSize(el, (el.style.size || 22) + (e.key === "]" ? 2 : -2)); } return;
     case "0": if (el && el.pinned && slide) { e.preventDefault(); return op({ op: "reset_box", at: `${slide.id}/${el.id}` }); } return;
-    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } if (multi().length > 1) { e.preventDefault(); return removeMany(); } return;
+    case "Backspace": case "Delete": if (el) { e.preventDefault(); return removeSelected(); } if (multi().length > 1) { e.preventDefault(); return removeMany(); } if (nav.hasSelection()) { e.preventDefault(); return nav.slideAction("delete-slide"); } return;
     case "n": case "N": if (!mod) { e.preventDefault(); return demote(); } return;
     case "t": case "T": if (!mod) { e.preventDefault(); return promote(); } return;
     case "a": case "A": if (!mod) { e.preventDefault(); return spill(); } return;
