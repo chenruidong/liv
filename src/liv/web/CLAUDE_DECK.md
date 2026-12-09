@@ -183,7 +183,7 @@ slides:
 
 ## The rules the lint enforces (`liv lint --json`)
 
-Audience text is at most 30 words per slide (error above 50); nothing below the deck's floor (18 pt unless `theme.yaml`
+Audience text is at most 30 words per view (build step; error above 50); nothing below the deck's floor (18 pt unless `theme.yaml`
 sets `floor`: a deck imported from a .pptx has its original's smallest size; appendix slides 14 or less); titles at
 most two lines (a warning); every figure slide has a takeaway; figure text must print at 14 pt or more. Fix by moving detail to
 `notes` (op `demote_to_notes`), to an appendix slide (`spill_to_appendix`), or by splitting into steps or slides.

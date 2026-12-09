@@ -793,7 +793,8 @@ def cmd_lint(a):
         print(json.dumps({"findings": findings, "summary": lint.summary(findings), "measured": measured is not None}, ensure_ascii=False, indent=1))
     else:
         for f in findings:
-            print(f"{f['level']:<7} {f['slide'] or '-':<20} {(f['el'] or ''):<16} {f['rule']:<16} {f['message']}")
+            loc = f["el"] or (f"step {f['step']}" if f.get("step") is not None else "")
+            print(f"{f['level']:<7} {f['slide'] or '-':<20} {loc:<16} {f['rule']:<16} {f['message']}")
         s = lint.summary(findings)
         print(f"{s['errors']} error(s), {s['warnings']} warning(s), {s['info']} note(s)" + ("" if measured else "  (not measured: run with --measure for overflow)"))
     sys.exit(lint.exit_code(findings))

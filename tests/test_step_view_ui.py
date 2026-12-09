@@ -246,3 +246,67 @@ def test_off_step_handles_lint_dots_and_layers_jump(page, fx):
     assert _vis(page, "v2") == "hidden"
     expect(page.locator("#overlay .handle")).to_have_count(0)
     expect(page.locator('#overlay .lint-dot[data-el="v2"]')).to_have_count(0)
+
+
+def test_word_count_badge_and_lint_pane_follow_views(page, fx):
+    """The slide word badge counts only visible elements on the active step, and clicking a per-view words finding in
+    the lint pane jumps straight to the offending step."""
+    w18 = " ".join(f"one{i}" for i in range(18))
+    w30 = " ".join(f"two{i}" for i in range(30))
+    w16 = " ".join(f"three{i}" for i in range(16))
+    fx.yaml.write_text(
+        f"""liv: 1
+meta: {{title: Per-view words test, author: Test Author}}
+slides:
+  - id: views
+    template: free
+    title: Six words in the slide title
+    extras:
+      - {{id: v1, type: text, text: "{w18}", box: [80, 140, 760, 120], step: 1, until: 2, style: {{size: 22}}}}
+      - {{id: v2, type: text, text: "{w30}", box: [80, 140, 760, 160], step: 2, until: 3, style: {{size: 22}}}}
+      - {{id: v3, type: text, text: "{w16}", box: [80, 140, 760, 120], step: 3, style: {{size: 22}}}}
+""",
+        encoding="utf-8",
+    )
+    open_editor(page, fx)
+    word_badge = page.locator("#slide-badges .badge").first
+
+    # Total across all views is 70 words (would be an error as one unit), but only step 2 (36 words) exceeds warn (30)
+    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
+    expect(word_badge).to_have_text("24 words")
+    expect(word_badge).not_to_have_class(re.compile(r"\b(warning|error)\b"))
+    expect(page.locator("#lint-sum")).to_have_text("1 warning")
+
+    # Step 2: badge updates to 36 words with warning class
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    page.keyboard.press(".")
+    expect(page.locator("#step-label")).to_have_text("step 2 of 3")
+    expect(word_badge).to_have_text("36 words")
+    expect(word_badge).to_have_class(re.compile(r"\bwarning\b"))
+
+    # Step 3: badge updates to 22 words and clears warning class
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    page.keyboard.press(".")
+    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
+    expect(word_badge).to_have_text("22 words")
+    expect(word_badge).not_to_have_class(re.compile(r"\b(warning|error)\b"))
+
+    # Open lint pane from step 3: lists only step 2's warning, and clicking it jumps straight to step 2
+    page.locator("#lint-sum").click()
+    item = page.locator("#lint-pane .lpn-item")
+    expect(item).to_have_count(1)
+    expect(item.locator(".lp-rule")).to_have_text("words")
+    expect(item.locator(".lp-on")).to_have_text("step 2")
+    expect(item.locator(".lp-msg")).to_contain_text("step 2 of 3: 36 words on the audience layer")
+    item.locator(".lp-msg").click()
+    expect(page.locator("#step-label")).to_have_text("step 2 of 3")
+    expect(word_badge).to_have_text("36 words")
+    mark = page.locator("#overlay .lint-mark.whole")
+    expect(mark).to_have_count(1)
+    expect(mark.locator(".lint-mark-tag")).to_have_text("warning · words · step 2")
+
+    # Stepping to step 3 hides the step-2 lint mark
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    page.keyboard.press(".")
+    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
+    expect(page.locator("#overlay .lint-mark")).to_have_count(0)

@@ -52,7 +52,7 @@ font too small, built for the author's own iteration rather than for an audience
    byte-identical; cross-version reproducibility is the page model (`layout.json`) plus a pixel diff.
 8. **Type scale** (pt on a 960 x 540 page): display 48 · title 36 · agenda 32 · body 26 · takeaway 24 · label 22 ·
    aside 24 · cite 16 · number 12 · appendix 18 · floor 18. About 1.3x the talk the user liked.
-9. **Word budgets** on the audience layer: warn above 30 words, error above 50; `text` and `appendix` templates are
+9. **Word budgets** on the audience layer, counted per view (build step): warn above 30 words, error above 50; `text` and `appendix` templates are
    exempt from the count but not from the line limit. Calibration test: the talk passes, every v0 slide fails.
 10. **Figure text lint.** Printed text size of a raster figure = assumed 10 pt (or the PNG's dpi metadata) scaled by
     box width / figure width; below 14 pt printed is an error with fixes "crop one panel" or "split into n slides".
@@ -613,7 +613,7 @@ sans Liberation Sans, mono Liberation Mono. Keys that decks made by `import` use
 
 | rule | threshold | fix |
 | --- | --- | --- |
-| words | > 30 warn, > 50 error on the audience layer | demote, spill |
+| words | > 30 warn, > 50 error on the audience layer, per view (build step) | demote, spill |
 | overflow | measured text taller than its box | demote, spill, split steps |
 | min_pt | any audience text under the deck's floor (theme `floor`: 18 unless it says; appendix 14) | reset style |
 | title_lines | 3 lines warn; > 14 words warn | shorten |

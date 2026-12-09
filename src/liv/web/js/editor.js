@@ -543,6 +543,7 @@ function renderSlideView(force = false) {
   anim.render();
   measureCurrent(slide);
   renderOverlay(slide);
+  renderSlideBadges(slide);
   if (chan) chan.postMessage({ type: "goto", slide: slide.id, step: S.step });
   scheduleState(); renderChip();
   if (!$("back-row").hidden) renderBackRow();
@@ -734,6 +735,15 @@ function fixLabel(f) {
     default: return fix.op;
   }
 }
+const findingTarget = (f) => f.el || (f.step != null ? `step ${f.step}` : "");
+function visibleAtStep(slide, el, step) {
+  if (!isOn(el, step)) return false;
+  if (el.parent) {
+    const parent = elementMap(slide)[el.parent];
+    if (parent && !isOn(parent, step)) return false;
+  }
+  return true;
+}
 function lintItems(slide, eid) {
   return lintFor(slide.id).filter(f => !eid || f.el === eid)
     .map((f, i) => [f, i]).sort((a, b) => (LEVEL_RANK[a[0].level] ?? 3) - (LEVEL_RANK[b[0].level] ?? 3) || a[1] - b[1]).map(x => x[0]);
@@ -748,13 +758,16 @@ function renderLintPop() {
   const anchor = want.el ? $("overlay").querySelector(`.lint-dot[data-el="${CSS.escape(want.el)}"]`)
     : $("slide-badges").querySelector(`[data-lint="${want.badge}"]`) || $("slide-badges").querySelector("[data-lint]");
   if (!items.length || !anchor) return hide();
-  const sig = JSON.stringify([want, items.map(f => [f.level, f.rule, f.el, f.message, f.fix && !f.local ? fixLabel(f) : null])]);
+  const sig = JSON.stringify([want, items.map(f => [f.level, f.rule, f.el, f.step ?? null, f.message, f.fix && !f.local ? fixLabel(f) : null])]);
   if (pop.dataset.sig !== sig) {                                  // unchanged: only move it, so a click on its button is not lost to a rebuild
     pop.dataset.sig = sig;
     const n = items.length, where = want.el ? `on <b>${esc(want.el)}</b>` : `on slide <b>${esc(slide.id)}</b>`;
     pop.innerHTML = `<div class="lp-head"><span>Lint: ${n} finding${n > 1 ? "s" : ""} ${where}</span><button class="lp-x" data-close title="Close (Esc)" aria-label="Close">×</button></div>`
-      + `<div class="lp-list">` + items.map((f, i) => `<div class="lp-item ${esc(f.level)}"><div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${!want.el && f.el ? `<span class="lp-on">${esc(f.el)}</span>` : ""}</div>`
-        + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" data-fix="${i}">${esc(fixLabel(f))}</button></div>` : ""}</div>`).join("") + `</div>`
+      + `<div class="lp-list">` + items.map((f, i) => {
+        const target = !want.el ? findingTarget(f) : "";
+        return `<div class="lp-item ${esc(f.level)}"><div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${target ? `<span class="lp-on">${esc(target)}</span>` : ""}</div>`
+          + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" data-fix="${i}">${esc(fixLabel(f))}</button></div>` : ""}</div>`;
+      }).join("") + `</div>`
       + `<div class="lp-foot">Lint is a badge: it never blocks editing, presenting or export.</div>`;
     pop.onclick = (e) => {
       if (e.target.closest("[data-close]")) return closeLintPop();
@@ -784,7 +797,7 @@ document.addEventListener("pointerdown", (e) => {                  // anywhere b
 // finding going away clears the mark; the pane stays open until its × or the count again closes it, so one finding
 // after another can be shown and fixed. Like the note, nothing in it blocks anything.
 const PANE_LEVELS = new Set(["error", "warning"]);
-const lintKey = (f) => `${f.slide}|${f.el ?? ""}|${f.rule}`;
+const lintKey = (f) => `${f.slide}|${f.el ?? ""}|${f.step ?? ""}|${f.rule}`;
 const countText = (e, w) => e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
 let paneItems = new Map();                                        // the listed findings by their item's key
 function renderLintCount() {
@@ -823,8 +836,9 @@ function renderLintPane() {
           + `<b>${s && s.number != null ? s.number : "–"}</b><span class="mono">${esc(f.slide)}</span><span class="lpn-title">${esc(slideTitle(s))}</span></div>`;
         group = f.slide;
       }
+      const target = findingTarget(f);
       html += `<div class="lpn-item ${esc(f.level)}" role="button" tabindex="0" data-key="${esc(k)}" title="Show it on its slide">`
-        + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${f.el ? `<span class="lp-on">${esc(f.el)}</span>` : ""}</div>`
+        + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${target ? `<span class="lp-on">${esc(target)}</span>` : ""}</div>`
         + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" type="button" data-fix>${esc(fixLabel(f))}</button></div>` : ""}</div>`;
     }
     list.innerHTML = group === undefined ? `<div class="lpn-empty">No errors or warnings in this deck.</div>` : html + "</div>";
@@ -847,10 +861,10 @@ function toggleLintPane(force) {
 function showFinding(f, key, mark = true) {
   const slide = S.deck.slides.find(s => s.id === f.slide); if (!slide) return;
   const el = f.el ? elementMap(slide)[f.el] || null : null;
-  const shownAt = (step) => !el || (step >= (el.step || 1) && (el.until == null || step < el.until));
-  const step = slide.id === S.slideId && shownAt(S.step) ? S.step : el ? (el.step || 1) : 1;
+  const shownAt = (step) => !el || visibleAtStep(slide, el, step);
+  const step = f.step != null ? f.step : (slide.id === S.slideId && shownAt(S.step) ? S.step : el ? (el.step || 1) : 1);
   S.lintPop = null;
-  S.lintMark = mark ? { slide: slide.id, el: el ? el.id : null, rule: f.rule, level: f.level, key, base: lintKey(f) } : null;
+  S.lintMark = mark ? { slide: slide.id, el: el ? el.id : null, step: f.step ?? null, rule: f.rule, level: f.level, key, base: lintKey(f) } : null;
   jump(slide.id, step);
   if (el) select(el.id);
   const th = $("thumbs").querySelector(`.thumb[data-id="${CSS.escape(slide.id)}"]`); if (th) th.scrollIntoView({ block: "nearest" });
@@ -859,6 +873,7 @@ function showFinding(f, key, mark = true) {
 function drawLintMark(ov, slide, map) {
   const m = S.lintMark; if (!m) return;
   if (m.slide !== slide.id || !lintAll().some(f => lintKey(f) === m.base)) { S.lintMark = null; markPaneItem(); return; }
+  if (m.step != null && m.step !== S.step) return;
   const el = m.el ? map[m.el] : null, box = el ? elBox(el, slide) : null;
   const ring = document.createElement("div"); ring.className = `lint-mark ${m.level}${box ? "" : " whole"}`; ring.dataset.key = m.key;
   const pad = 4; let top = 0;
@@ -868,7 +883,8 @@ function drawLintMark(ov, slide, map) {
   }
   // its tag goes above the ring, on the stage or in the grey above it, and inside when the canvas has no room there
   if ($("stage-box").getBoundingClientRect().top + top - $("stage-wrap").getBoundingClientRect().top < 24) ring.classList.add("tag-in");
-  const tag = document.createElement("span"); tag.className = "lint-mark-tag"; tag.textContent = `${m.level} · ${m.rule}`;
+  const tag = document.createElement("span"); tag.className = "lint-mark-tag";
+  tag.textContent = `${m.level} · ${m.rule}${m.step != null ? ` · step ${m.step}` : ""}`;
   ring.appendChild(tag); ov.appendChild(ring);
 }
 function clearLintMark() {
@@ -916,7 +932,6 @@ function renderSide() {
   const slide = current();
   renderInspector();
   if (!slide) { $("notes").value = ""; $("sources").innerHTML = ""; return; }
-  const lint = lintFor(slide.id);
   const takeaway = document.querySelector('#slide-head [data-act="insert-takeaway"]');      // only figure and free slides have one
   const canTake = !weekly() && (slide.template === "figure" || slide.template === "free"), hasTake = !!elementMap(slide).takeaway;
   takeaway.hidden = weekly();
@@ -932,10 +947,22 @@ function renderSide() {
   $("notes").dataset.expect = slide.notes || "";
   const src = slide.sources || [];
   $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc([s.source, s.recipe ? "recipe " + JSON.stringify(s.recipe) : ""].filter(Boolean).join(" · ") || "no source recorded")}</div>`).join("") : "";
+  renderSlideBadges(slide);
+}
+function renderSlideBadges(slide) {
   const badges = $("slide-badges");
+  if (!slide || !badges) return;
+  const lint = lintFor(slide.id);
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
-  const aud = slide.elements.filter(x => x.kind === "text" && !x.hint && !["cite", "number"].includes(x.role)).reduce((n, x) => n + words(x.text), 0);
-  badges.innerHTML = `<span class="badge${aud > (budgets().words_error || 50) ? " error" : aud > (budgets().words_warn || 30) ? " warning" : ""}" title="words on the audience layer (warn above ${budgets().words_warn || 30}, error above ${budgets().words_error || 50})">${aud} words</span>`
+  const aud = slide.elements
+    .filter(x => x.kind === "text" && !x.hint && !["cite", "number"].includes(x.role) && visibleAtStep(slide, x, S.step))
+    .reduce((n, x) => n + words(x.text), 0);
+  const steps = slide.steps || 1;
+  const scope = steps > 1 ? `on step ${S.step} of ${steps}` : "on the audience layer";
+  const warn = budgets().words_warn || 30, err = budgets().words_error || 50;
+  const exempt = ["text", "appendix", "agenda"].includes(slide.template);
+  const cls = !exempt && aud > err ? " error" : !exempt && aud > warn ? " warning" : "";
+  badges.innerHTML = `<span class="badge${cls}" title="words ${scope} (warn above ${warn}, error above ${err})">${aud} words</span>`
     + (e ? `<span class="badge error" data-lint="error" title="Click to read the findings">${e} error${e > 1 ? "s" : ""}</span>` : "")
     + (w ? `<span class="badge warning" data-lint="warning" title="Click to read the findings">${w} warning${w > 1 ? "s" : ""}</span>` : "");
   badges.querySelectorAll("[data-lint]").forEach(b => b.onclick = () => {
