@@ -367,7 +367,7 @@ function toast(text, kind = "info", action = null) {
 
 // -------------------------------------------------------------------------------------------------- render ---
 function renderAll() {
-  renderBar(); renderFilm(); renderSlideView(); renderSide(); nav.layers(); anim.render(); nav.refreshFind();
+  renderBar(); renderFilm(); renderLiteSlides(); renderSlideView(); renderSide(); nav.layers(); anim.render(); nav.refreshFind();
 }
 
 function renderBar() {
@@ -475,9 +475,59 @@ function fitThumb(el) {
   stage.style.transform = `scale(${k})`;
 }
 
+function renderLiteSlides() {
+  const bar = $("lite-slides");
+  if (!bar) return;
+  const on = document.body.classList.contains("lite");
+  bar.hidden = !on;
+  if (!on) return;
+  const slides = S.deck.slides || [];
+  let pills = bar.querySelector(".lite-pills");
+  if (!pills) {
+    bar.innerHTML = `<div class="lite-pills"></div><div class="lite-steps" hidden></div>`;
+    pills = bar.querySelector(".lite-pills");
+  }
+  const html = slides.map((slide, k) => {
+    const active = slide.id === S.slideId;
+    const num = slide.number ?? (k + 1);
+    const title = slide.title || slide.id || `Slide ${num}`;
+    return `<button type="button" class="lite-slide-pill${active ? " is-active" : ""}${slide.hidden ? " is-hidden" : ""}" data-lite-slide="${esc(slide.id)}" aria-current="${active ? "page" : "false"}" title="${esc(title)}">Slide ${esc(num)}</button>`;
+  }).join("");
+  if (pills.dataset.html !== html) {
+    pills.dataset.html = html;
+    pills.innerHTML = html;
+    pills.querySelectorAll("[data-lite-slide]").forEach((btn) => {
+      btn.onclick = () => jump(btn.dataset.liteSlide);
+    });
+  }
+  const activeBtn = pills.querySelector(".lite-slide-pill.is-active");
+  if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+    activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  const stepWrap = bar.querySelector(".lite-steps");
+  const cur = current();
+  const totalSteps = (cur && cur.steps) || 1;
+  if (totalSteps > 1) {
+    stepWrap.hidden = false;
+    stepWrap.innerHTML =
+      `<span>Step ${S.step}/${totalSteps}</span>` +
+      `<button type="button" class="btn small" data-lite-step="-1" title="Previous step (,)"${S.step <= 1 ? " disabled" : ""}>◀</button>` +
+      `<button type="button" class="btn small" data-lite-step="1" title="Next step (.)"${S.step >= totalSteps ? " disabled" : ""}>▶</button>`;
+    stepWrap.querySelectorAll("[data-lite-step]").forEach((b) => {
+      b.onclick = () => setStep(S.step + Number(b.dataset.liteStep));
+    });
+  } else {
+    stepWrap.hidden = true;
+    stepWrap.innerHTML = "";
+  }
+}
+
 function fitStage() {
   const wrap = $("stage-wrap"), box = $("stage-box");
-  const availW = wrap.clientWidth - 8, availH = wrap.clientHeight - 8;
+  const cs = getComputedStyle(wrap);
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const availW = Math.max(120, wrap.clientWidth - padX - 4), availH = Math.max(80, wrap.clientHeight - padY - 4);
   const k = S.zoom || Math.max(0.1, Math.min(availW / 1280, availH / 720));
   S.scale = k;
   box.style.width = `${1280 * k}px`; box.style.height = `${720 * k}px`;
@@ -1861,8 +1911,8 @@ async function action(act) {
     fitStage(); renderOverlay(slide); return;
   }
   if (act === "animation-pane") { openAnimation(); return; }
-  if (act === "prev-step") { if (S.step > 1) { S.step--; renderSlideView(); } else gotoSlide(-1, true); }
-  else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderSlideView(); } else gotoSlide(1); }
+  if (act === "prev-step") { if (S.step > 1) { S.step--; renderLiteSlides(); renderSlideView(); } else gotoSlide(-1, true); }
+  else if (act === "next-step") { if (slide && S.step < (slide.steps || 1)) { S.step++; renderLiteSlides(); renderSlideView(); } else gotoSlide(1); }
   else if (!slide) return;
   else if (act === "insert-text") { const r = await op({ op: "add_element", slide: slide.id, element: { type: "text", text: "Text", box: [360, 240, 240, 48], style: { size: 22 } } }); if (r.ok) { S.pendingEdit = r.summary.match(/text (\S+) added/)?.[1]; } }
   else if (act === "insert-bullet") {
@@ -2435,7 +2485,65 @@ function toggleProperties(force) {
 }
 if ($("props-btn")) $("props-btn").onclick = () => toggleProperties();
 if ($("props-close")) $("props-close").onclick = () => toggleProperties(false);
-function toggleView() { document.body.classList.toggle("talk"); $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view"; setTimeout(() => renderSlideView(), 50); }
+function toggleView() {
+  if (document.body.classList.contains("lite")) return;
+  document.body.classList.toggle("talk");
+  $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view";
+  setTimeout(() => renderSlideView(), 50);
+}
+let liteSaved = null;
+function toggleLite(force) {
+  const cur = document.body.classList.contains("lite");
+  const on = typeof force === "boolean" ? force : !cur;
+  if (on === cur) return;
+  const btn = $("lite-btn");
+  if (on) {
+    liteSaved = {
+      propsOpen: $("side") ? !$("side").hidden : false,
+      agentOpen: agentChat ? agentChat.isOpen() : false,
+      talkMode: document.body.classList.contains("talk"),
+    };
+    if (document.body.classList.contains("talk")) {
+      document.body.classList.remove("talk");
+      $("view").textContent = "Talk view";
+    }
+    if (S.lintPane) toggleLintPane(false);
+    if ($("help-box")) $("help-box").hidden = true;
+    if ($("back-row")) $("back-row").hidden = true;
+    if ($("file-menu") && !$("file-menu").hidden) closeFileMenu();
+    toggleProperties(false);
+    document.body.classList.add("lite");
+    if (agentChat) agentChat.toggle(true, { jobs: false });
+    if (btn) {
+      btn.textContent = "Full editor";
+      btn.classList.add("is-active");
+      btn.setAttribute("aria-pressed", "true");
+      btn.title = "Return to full editor (⇧⌘L)";
+    }
+    renderLiteSlides();
+  } else {
+    document.body.classList.remove("lite");
+    renderLiteSlides();
+    if (btn) {
+      btn.textContent = "Lite";
+      btn.classList.remove("is-active");
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = "Lite mode: focused agent editing (⇧⌘L)";
+    }
+    const prev = liteSaved;
+    liteSaved = null;
+    if (prev) {
+      toggleProperties(prev.propsOpen);
+      if (agentChat) agentChat.toggle(prev.agentOpen);
+      if (prev.talkMode) {
+        document.body.classList.add("talk");
+        $("view").textContent = "Work view";
+      }
+    }
+  }
+  setTimeout(() => { renderFilm(); fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
+}
+if ($("lite-btn")) $("lite-btn").onclick = () => toggleLite();
 function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step, { thumb: true }); st.appendChild(sec); settle(sec, slide); } }
 
 // -------------------------------------------------------------------------------------------------- keys ---
@@ -2443,8 +2551,17 @@ document.addEventListener("keydown", async (e) => {
   const mod = e.metaKey || e.ctrlKey;
   const inField = e.target.closest("input, textarea, select, [contenteditable]");
   if (document.querySelector("dialog[open]")) return;
-  if (mod && !e.shiftKey && e.key.toLowerCase() === "j") { e.preventDefault(); if (agentChat) agentChat.toggle(); return; }
-  if (mod && !e.shiftKey && e.code === "Backslash") { e.preventDefault(); toggleProperties(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); toggleLite(); return; }
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "j") {
+    e.preventDefault();
+    if (document.body.classList.contains("lite")) { const inp = $("agent-input"); if (inp && !inp.disabled) inp.focus(); return; }
+    if (agentChat) agentChat.toggle();
+    return;
+  }
+  if (mod && !e.shiftKey && e.code === "Backslash") {
+    if (document.body.classList.contains("lite")) return;
+    e.preventDefault(); toggleProperties(); return;
+  }
   if (mod && !inField && !S.editing && ["KeyF","KeyK"].includes(e.code)) {
     e.preventDefault(); return e.code === "KeyF" ? nav.findOpen() : nav.palette();
   }
@@ -2587,6 +2704,7 @@ function setStep(s) {
   const clamped = Math.max(1, Math.min(s, slide.steps || 1));
   if (S.step === clamped) return;
   S.step = clamped;
+  renderLiteSlides();
   renderSlideView();
 }
 function openAnimation() {
@@ -2608,5 +2726,6 @@ if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
   else if (slide && st.slide === slide.id && (st.selections || []).length > 1 && st.selections.every(id => elementMap(slide)[id])) S.multi = { slide: slide.id, ids: st.selections.slice() };
 }
 renderAll();
+if (new URLSearchParams(location.search).get("lite") === "1") toggleLite(true);
 document.fonts.ready.then(() => renderSlideView());
 connect();

@@ -68,11 +68,15 @@ liv export mydeck --html -o talk.html                     # export folder deck t
 liv install-app                                           # installs ~/Applications/Liv.app (LSHandlerRank = Alternate)
 ```
 
-### Built-in Agent Chat (`⌘J`)
+### Built-in Agent Chat (`⌘J`) & Lite Mode (`⇧⌘L`)
 
 Click **Agent** in the editor toolbar (or press `⌘J`) to open the built-in chat panel without leaving the editor. Every
 message automatically includes the live deck path, current slide, and selected element(s) (including linked figure code),
 and routes edits straight into the running editor so changes appear live and stay undoable with `⌘Z`.
+
+Click **Lite** (or press `⇧⌘L`, or open with `?lite=1`) to switch into a clutter-free workspace built for focused
+agent-driven edits: a clean dark top bar with running-job status, horizontal slide pills, the slide canvas, and the
+tabbed Agent Chat panel—nothing else. Click **Full editor** (or press `⇧⌘L` again) to restore your full editor layout.
 
 By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast
 direct ops, ~2–3 s per edit, escalating to full CLI tools automatically for code-backed figures), with built-in adapters
