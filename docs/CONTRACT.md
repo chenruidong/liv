@@ -173,6 +173,7 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
   is how the server knows that page is open (a closed one is noticed within about 2 s); the projector names no tab.
 - Before each op on a folder deck, the server reads `deck.yaml` and reloads when it is not the deck in memory (`Session.catch_up`). On an HTML deck (`storage == "html"`), edits stay in memory + crash-recovery journal until explicit `⌘S` (`POST /api/save`) or `⇧⌘S` (`POST /api/save-as`); see §10.
 - `POST /api/op` (and `/api/ops`), `/api/undo`, `/api/redo`, `/api/layout {measured}` (→ `state_dir/layout.json`),
+  `/api/clipboard/copy {id, kind: "slides"|"elements", ...}`, `/api/clipboard/paste {clip_id?, after?}`, `/api/clipboard/import-assets {clip_id}` (user-local staging under `cache_dir()/clipboard/` so `⌘C`/`⌘X`/`⌘V` copies slides or elements across separately opened decks on different ports, importing referenced assets into `figures/` or `#liv-assets` and applying pasted slides as one undo step),
   `/api/page-close {tab?, ops?}` (sent with `keepalive: true` on `pagehide`: flushes pending inline text/notes ops, saves dirty HTML decks to disk when the last editor tab closes, and arms server shutdown),
   `/api/save {message? | force?}`, `/api/save-as {path, public?, no_remote?, strip_notes?, compact?}`,
   `/api/recover {action: "apply"|"discard"}`, `/api/new {path, title?, discard?}`, `/api/open {path, discard?}`,
@@ -889,7 +890,7 @@ Every native `.html` deck emitted by `bundle.py` / `htmldoc.py` is self-containe
 ## 10. Keynote Save Semantics, Recovery & Running-Server Discovery (`server.py`, `cli.py`)
 
 - **HTML Session (`storage == "html"`):**
-  - Edits (`POST /api/op`, `undo`, `redo`, `/api/upload`, `/api/fig-refresh`) mutate in-memory working state only without rewriting `talk.html` on disk.
+  - Edits (`POST /api/op`, `undo`, `redo`, `/api/upload`, `/api/clipboard/paste`, `/api/clipboard/import-assets`, `/api/fig-refresh`) mutate in-memory working state only without rewriting `talk.html` on disk.
   - `clean_doc_sha` + `clean_assets_sha` compute `dirty` (`• Edited` when non-zero, `Saved` when clean; undoing back to baseline clears `dirty`).
   - Every mutation writes `<cache_dir>/recovery/<sha256[:16]>/draft.json` (plus `journal.jsonl` and pending blobs in `assets/`). Never creates `.liv/` beside standalone `.html` files (`state_dir_for` uses `<cache_dir>/state/<sha256[:16]>`).
   - Explicit Save (`⌘S` -> `POST /api/save`): flushes pending inline edits and notes, resolves remote credentials, runs `htmldoc.save_html` with round-trip verification + `deck_lock` + `disk_sha256` check (HTTP 409 `conflict: true` if changed on disk unless `force: true`), clears recovery draft, and auto-trusts the saved digest.

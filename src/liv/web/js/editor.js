@@ -30,8 +30,13 @@ const TAB = "t" + Math.random().toString(36).slice(2, 10);       // this page, i
 const LINK = { seen: initial.state || {}, open: !!initial.state_open, acted: 0, sent: 0, picked: false, posting: null };
 
 // ------------------------------------------------------------------------------------------------- server ---
-async function post(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Liv": "1" }, body: JSON.stringify(body || {}) });
+async function post(url, body, opts = {}) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Liv": "1" },
+    body: JSON.stringify(body || {}),
+    ...(opts.keepalive ? { keepalive: true } : {}),
+  });
   let j; try { j = await r.json(); } catch { j = { ok: false, error: `HTTP ${r.status}` }; }
   if (j && typeof j === "object" && !("status" in j)) j.status = r.status;
   return j;
@@ -110,7 +115,7 @@ function receive(payload) {
     S.measured = {}; S.interacting = null; S.lintLocal = []; S.lintPop = null; S.lintMark = null;
     S.thumbCache = {}; S.cropKey = null; S.editing = null;
     S.renderedSlideId = null; S.renderedSig = null;
-    S.pendingSelection = null; S.pendingEdit = null; S.zoom = null;
+    S.pendingSelection = null; S.pendingSlides = null; S.pendingEdit = null; S.zoom = null;
     S.seenMessages = 0;
     const pdfLink = $("pdf");
     if (pdfLink) { pdfLink.hidden = true; pdfLink.removeAttribute("href"); }
@@ -140,6 +145,11 @@ function receive(payload) {
   }
   seeState(payload.state, payload.state_open, true);
   renderAll();
+  if (S.pendingSlides) {
+    const ids = S.pendingSlides;
+    S.pendingSlides = null;
+    selectSlidesAfter(ids);
+  }
   if (S.pendingSelection) {
     const {sid, ids} = S.pendingSelection;
     S.pendingSelection = null;
@@ -178,9 +188,160 @@ function selectAfter(sid, ids) {
   if (ids.every(id => elementMap(current())[id])) selectMany(ids);
   else S.pendingSelection = {sid, ids};
 }
+function selectSlidesAfter(ids) {
+  if (!ids || !ids.length) return;
+  const have = new Set((S.deck.slides || []).map(s => s.id));
+  if (ids.every(id => have.has(id))) nav.selectSlides(ids);
+  else S.pendingSlides = ids;
+}
+const CLIP_TAG = "__liv_clipboard__";
+let localClip = null;
+const deckKey = () => S.payload?.deck_key || S.payload?.file || "";
+function makeClipId() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return `clip-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+function parseClipEnvelope(text) {
+  if (!text || text[0] !== "{") return null;
+  try {
+    const obj = JSON.parse(text);
+    if (obj && obj[CLIP_TAG] === 1 && (obj.kind === "slides" || obj.kind === "elements")) return obj;
+  } catch {}
+  return null;
+}
+function copyToClipboard({ isCut = false, clipboardData = null, forceSlides = false } = {}) {
+  const slide = current();
+  if (!slide) return false;
+  const elements = forceSlides ? [] : picks();
+  if (elements.length) {
+    const copied = commands.snapshotElements(elements);
+    if (!copied.length) return false;
+    const clipId = makeClipId();
+    const env = {
+      [CLIP_TAG]: 1, id: clipId, kind: "elements",
+      deck_key: deckKey(), source_slide_id: slide.id, was_cut: isCut, items: copied,
+    };
+    localClip = env;
+    const raw = JSON.stringify(env);
+    if (clipboardData) clipboardData.setData("text/plain", raw);
+    else navigator.clipboard?.writeText(raw).catch(() => {});
+    const assets = commands.collectElementAssets(copied);
+    const stagePromise = post("/api/clipboard/copy", {
+      id: clipId, kind: "elements", source_slide_id: slide.id, was_cut: isCut, items: copied, assets,
+    }, { keepalive: true }).catch(() => ({ ok: false }));
+    if (isCut && copied.length === elements.length && elements.every(e => !e.locked)) {
+      const doRemove = () => (multi().length ? removeMany() : removeSelected());
+      if (assets.length) stagePromise.then(() => doRemove());
+      else doRemove();
+    }
+    return true;
+  }
+  if (isCut && !forceSlides && !nav.hasSelection()) return false;
+  const list = nav.targets();
+  if (!list.length) return false;
+  const slideIds = list.map(s => s.id);
+  const clipId = makeClipId();
+  const env = {
+    [CLIP_TAG]: 1, id: clipId, kind: "slides",
+    deck_key: deckKey(), slide_ids: slideIds, was_cut: isCut,
+  };
+  localClip = env;
+  const raw = JSON.stringify(env);
+  if (clipboardData) clipboardData.setData("text/plain", raw);
+  else navigator.clipboard?.writeText(raw).catch(() => {});
+  const stagePromise = post("/api/clipboard/copy", {
+    id: clipId, kind: "slides", slide_ids: slideIds, was_cut: isCut,
+  }, { keepalive: true }).catch(() => ({ ok: false }));
+  if (isCut) {
+    const cutRun = (S.commit || Promise.resolve()).then(async () => {
+      const staged = await stagePromise;
+      if (!staged?.ok) { toast(staged?.error || "Could not cut slide", "error"); return; }
+      const total = (S.deck.slides || []).length;
+      if (list.length >= total) {
+        toast("Copied slide(s); a deck must keep at least one slide");
+        return;
+      }
+      const r = await post("/api/op", list.map(s => ({ op: "remove_slide", slide: s.id })));
+      if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0);
+      else if (r && !r.ok) toast(r.error || "Could not cut slide", "error");
+    });
+    S.commit = cutRun.catch(() => {});
+  }
+  return true;
+}
+async function pasteFromEnvelope(env) {
+  if (!env) return false;
+  if (env.kind === "slides") {
+    const t = nav.targets();
+    const after = t.length ? t[t.length - 1].id : (current()?.id || null);
+    const run = (S.commit || Promise.resolve())
+      .then(() => post("/api/clipboard/paste", { clip_id: env.id || null, after }))
+      .then(r => { if (r && r.ok) S.committed = Math.max(S.committed || 0, r.rev || 0); return r; });
+    S.commit = run.catch(() => {});
+    const r = await run;
+    if (!r || !r.ok) { toast(r?.error || "Could not paste slide", "error"); return false; }
+    if (r.slide_ids?.length) selectSlidesAfter(r.slide_ids);
+    return true;
+  }
+  if (env.kind === "elements") {
+    const sameDeck = !env.deck_key || env.deck_key === deckKey();
+    const items = env.items || [];
+    let assetMap = null;
+    if (!sameDeck && env.id && commands.collectElementAssets(items).length) {
+      const imp = await post("/api/clipboard/import-assets", { clip_id: env.id });
+      if (imp && imp.ok && imp.map) assetMap = imp.map;
+    }
+    await commands.pasteElements(items, {
+      sourceDeckKey: env.deck_key || null,
+      sourceSlideId: env.source_slide_id || null,
+      wasCut: !!env.was_cut,
+      clipId: env.id || null,
+      assetMap,
+    });
+    return true;
+  }
+  return false;
+}
+async function pasteFromClipboard() {
+  try {
+    if (navigator.clipboard?.readText) {
+      const txt = await navigator.clipboard.readText();
+      const env = parseClipEnvelope(txt);
+      if (env) return pasteFromEnvelope(env);
+    }
+  } catch {}
+  const t = nav.targets();
+  const after = t.length ? t[t.length - 1].id : (current()?.id || null);
+  const run = (S.commit || Promise.resolve())
+    .then(() => post("/api/clipboard/paste", { clip_id: null, after }))
+    .then(r => { if (r && r.ok && r.rev) S.committed = Math.max(S.committed || 0, r.rev || 0); return r; });
+  S.commit = run.catch(() => {});
+  const r = await run;
+  if (r && r.ok) {
+    if (r.kind === "slides") {
+      if (r.slide_ids?.length) selectSlidesAfter(r.slide_ids);
+      return true;
+    }
+    if (r.kind === "elements") {
+      await commands.pasteElements(r.items || [], {
+        sourceDeckKey: r.source_deck_key || null,
+        sourceSlideId: r.source_slide_id || null,
+        wasCut: !!r.was_cut,
+        clipId: r.id || null,
+        assetMap: r.map || null,
+      });
+      return true;
+    }
+  }
+  if (localClip) return pasteFromEnvelope(localClip);
+  return false;
+}
 const commands = objectCommands({current, picks, selectMany, selectAfter, groupable, op,
   duplicateSlides:() => action("duplicate"), remove:() => multi().length ? removeMany() : removeSelected(),
-  step:() => S.step, boxOf:(el) => elBox(el, current()), theme});
+  step:() => S.step, boxOf:(el) => elBox(el, current()), theme, deckKey,
+  onCopy:() => copyToClipboard({ isCut: false }),
+  onCut:() => copyToClipboard({ isCut: true }),
+  onPaste:() => pasteFromClipboard()});
 const isCropping = () => { const s = current(), e = selected(); return !!(s && e && e.kind === "image" && S.cropKey === `${s.id}/${e.id}`); };
 function toggleCrop() {
   const s = current(), e = selected();
@@ -2274,8 +2435,8 @@ document.addEventListener("keydown", async (e) => {
   if (inField || S.editing) { if (e.key === "Escape" && inField) e.target.blur(); return; }
   if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod) {
-    const key = e.code, shortcuts = {KeyD:"duplicate-selection",KeyA:"select-all",KeyX:"cut",
-      KeyC:e.altKey?"copy-style":"copy",KeyV:e.altKey?"paste-style":"paste",KeyB:"bold",KeyI:"italic",KeyU:"underline",
+    const key = e.code, shortcuts = {KeyD:"duplicate-selection",KeyA:"select-all",
+      KeyC:e.altKey?"copy-style":null,KeyV:e.altKey?"paste-style":null,KeyB:"bold",KeyI:"italic",KeyU:"underline",
       KeyG:e.shiftKey?"ungroup":"group",KeyL:"toggle-lock",BracketRight:e.shiftKey?"bring-front":"bring-forward",
       BracketLeft:e.shiftKey?"send-back":"send-backward",Equal:"zoom-in",Minus:"zoom-out",Digit0:"zoom-fit"};
     if (shortcuts[key]) { e.preventDefault(); const act=shortcuts[key]; return act.startsWith("zoom-") ? action(act) : commands.run(act); }
@@ -2326,6 +2487,31 @@ document.addEventListener("keydown", async (e) => {
       }
       if (e.key.toLowerCase() === "s" && e.shiftKey && !mod && slide) { e.preventDefault(); const at = elementMap(slide).body ? "body" : elementMap(slide)["asides.0"] ? "asides" : null; if (at) return op({ op: "split_steps", at: `${slide.id}/${at}` }); }
   }
+});
+function canHandleClipboard(e, isRead = false) {
+  if (document.querySelector("dialog[open]") || S.interacting || S.editing) return false;
+  if (e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable]")) return false;
+  if (!isRead && !picks().length && window.getSelection) {
+    const sel = window.getSelection();
+    if (sel && sel.toString() && !sel.anchorNode?.parentElement?.closest?.("#thumbs, #stage-wrap")) return false;
+  }
+  return true;
+}
+document.addEventListener("copy", (e) => {
+  if (!canHandleClipboard(e, false)) return;
+  if (copyToClipboard({ isCut: false, clipboardData: e.clipboardData })) e.preventDefault();
+});
+document.addEventListener("cut", (e) => {
+  if (!canHandleClipboard(e, false)) return;
+  if (copyToClipboard({ isCut: true, clipboardData: e.clipboardData })) e.preventDefault();
+});
+document.addEventListener("paste", (e) => {
+  if (!canHandleClipboard(e, true)) return;
+  const txt = e.clipboardData?.getData("text/plain") || "";
+  const env = parseClipEnvelope(txt);
+  if (!env) return;
+  e.preventDefault();
+  pasteFromEnvelope(env);
 });
 addEventListener("resize", () => { fitStage(); renderOverlay(current() || { elements: [] }); document.querySelectorAll(".thumb").forEach(fitThumb); });
 
@@ -2383,6 +2569,9 @@ function openAnimation() {
 function jump(id, step = 1) { exitInteract(); S.slideId = id; S.step = step; S.sel = null; S.multi = null; renderAll(); }
 const anim = initAnimationPane({ current, step: () => S.step, setStep, picks, select, selectMany, groupable, op });
 const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,jump,setStep,openAnimation,
+  copySlides:() => copyToClipboard({ isCut: false, forceSlides: true }),
+  cutSlides:() => copyToClipboard({ isCut: true, forceSlides: true }),
+  pasteSlides:() => pasteFromClipboard(),
   remove:()=>multi().length ? removeMany() : removeSelected()});
 document.querySelector('[data-act="grid"]').onclick = nav.grid;
 if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;

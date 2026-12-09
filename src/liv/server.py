@@ -37,6 +37,7 @@ import webbrowser
 from pathlib import Path
 
 from . import agent as agent_mod
+from . import clipboard as clipboard_mod
 from . import export as export_mod
 from . import htmldoc
 from . import model
@@ -65,7 +66,8 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/api/open", "api.open"), ("/api/dialog/*", "api.dialog"), ("/api/export-html", "api.export"),
           ("/api/trust", "api.trust"), ("/api/remote-info", "api.remote"),
           ("/api/exported-pdf", "api.export"), ("/api/export", "api.export"), ("/api/reload", "api.reload"),
-          ("/api/files", "api.files"), ("/api/upload", "api.upload"), ("/api/fig-refresh", "api.figure.redraw"),
+          ("/api/files", "api.files"), ("/api/upload", "api.upload"), ("/api/clipboard/*", "api.clipboard"),
+          ("/api/fig-refresh", "api.figure.redraw"),
           ("/api/figure/set", "api.figure.redraw"),
           ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"),
           ("/api/agent*", "api.agent"), ("/api/*", "api")]
@@ -602,6 +604,7 @@ class Session:
                 "findings": findings, "error": self.error, "state": self.state, "state_open": self.state_open(),
                 "can_undo": bool(self.undo), "can_redo": bool(self.redo), "git": self.git_info(),
                 "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
+                "deck_key": self._deck_key(),
                 "filename": self.path.name, "storage": self.storage, "dirty": self.dirty,
                 "external_conflict": self.external_conflict, "recovery": self._recovery_summary(),
                 "untrusted": self.untrusted, "remote_configured": _is_remote_configured(self.deck),
@@ -1615,6 +1618,285 @@ class Session:
         self.watcher.resync()
         return {"path": rel_path}
 
+    # ------------------------------------------------------------------------------------------- clipboard ---
+    def _deck_key(self) -> str:
+        return os.path.realpath(str(self.path))
+
+    def _ingest_asset_bytes(self, name: str, data: bytes, mime: str | None = None) -> tuple[str, bool]:
+        """Store ``data`` into this deck (HTML embedded asset or figures/ file). Caller holds ``self.lock``.
+        Returns ``(ref, wrote_disk)``."""
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(name or "figure.png")).strip("-") or "figure.png"
+        from . import bundle as bundle_mod
+        eff_mime = mime or bundle_mod._guess_mime(Path(safe_name), data)
+        ext = _MIME_EXT.get(eff_mime) or (Path(safe_name).suffix.lower() or ".bin")
+        if not Path(safe_name).suffix and ext:
+            safe_name = f"{safe_name}{ext}"
+
+        if self.storage == "html" and not self._has_sidecar():
+            key = self.deck.add_asset_bytes(data, eff_mime, name=safe_name)
+            digest = key.split(":", 1)[1]
+            if self.recovery_dir is not None:
+                assets_dir = self.recovery_dir / "assets"
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                blob_name = f"{digest}{ext}"
+                (assets_dir / blob_name).write_bytes(data)
+                self._pending_asset_refs[key] = {"file": blob_name, "mime": eff_mime, "name": safe_name}
+            return key, False
+
+        folder = self.dir / "figures"
+        self._guard(folder / safe_name, follow=False)
+        folder.mkdir(exist_ok=True)
+        target = folder / safe_name
+        stem, suffix = target.stem, target.suffix
+        n = 2
+        while target.exists() and target.read_bytes() != data:
+            target = folder / f"{stem}-{n}{suffix}"
+            n += 1
+        wrote_disk = False
+        if not target.exists():
+            self._guard(target)
+            target.write_bytes(data)
+            wrote_disk = True
+        rel_path = target.relative_to(self.dir).as_posix()
+        if self.storage == "html" and self.deck is not None:
+            self.deck.add_asset_bytes(data, eff_mime, name=rel_path)
+        return rel_path, wrote_disk
+
+    def _import_clipboard_assets(self, assets: dict[str, dict], *, same_deck: bool) -> dict[str, str]:
+        """Bring staged clipboard asset bytes into this deck; caller holds ``self.lock``."""
+        ref_map: dict[str, str] = {}
+        wrote_any = False
+        for old_ref, info in (assets or {}).items():
+            if not isinstance(old_ref, str) or not isinstance(info, dict):
+                continue
+            if same_deck and self.deck is not None and self.deck._asset_exists(old_ref):
+                ref_map[old_ref] = old_ref
+                continue
+            raw_b64 = info.get("data")
+            if not isinstance(raw_b64, str) or not raw_b64:
+                continue
+            try:
+                raw = base64.b64decode(raw_b64)
+            except ValueError:
+                continue
+            if not raw:
+                continue
+            new_ref, wrote_disk = self._ingest_asset_bytes(
+                str(info.get("name") or "figure.png"),
+                raw,
+                str(info.get("mime")) if info.get("mime") else None,
+            )
+            ref_map[old_ref] = new_ref
+            wrote_any = wrote_any or wrote_disk
+        if wrote_any:
+            self.watcher.resync()
+        return ref_map
+
+    def clipboard_copy(self, body: dict) -> dict:
+        """Stage copied slides or elements (plus referenced assets) in the user-local clipboard store."""
+        try:
+            clip_id = clipboard_mod.validate_clip_id(body.get("id"))
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+        kind = str(body.get("kind") or "")
+        if kind not in ("slides", "elements"):
+            raise HttpError(400, f"unknown clipboard kind: {kind!r}")
+
+        with self.lock:
+            if self.storage != "html":
+                self.catch_up()
+            if self.deck is None or self.error:
+                raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+            deck_key = self._deck_key()
+            if kind == "slides":
+                slide_ids = [str(s) for s in (body.get("slide_ids") or []) if s]
+                slides, assets = clipboard_mod.serialize_slides(self.deck, slide_ids)
+                if not slides:
+                    raise HttpError(400, "no matching slides to copy")
+                entry = {
+                    "kind": "slides",
+                    "deck_key": deck_key,
+                    "was_cut": bool(body.get("was_cut")),
+                    "slides": slides,
+                    "assets": assets,
+                }
+                count = len(slides)
+            else:
+                items = body.get("items") or []
+                refs: list[str] = [str(r) for r in (body.get("assets") or []) if isinstance(r, str)]
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    for src_val in (it.get("src"), (it.get("original") or {}).get("src") if isinstance(it.get("original"), dict) else None):
+                        if isinstance(src_val, str) and src_val:
+                            refs.append(src_val)
+                    orig = it.get("original") if isinstance(it.get("original"), dict) else {}
+                    if isinstance(orig.get("poster"), str) and orig["poster"]:
+                        refs.append(orig["poster"])
+                    for field in ("html", "css", "js"):
+                        val = orig.get(field)
+                        if isinstance(val, str):
+                            refs.extend(clipboard_mod._SHA256_REF_RE.findall(val))
+                assets = clipboard_mod.extract_assets(self.deck, refs)
+                entry = {
+                    "kind": "elements",
+                    "deck_key": deck_key,
+                    "source_slide_id": body.get("source_slide_id"),
+                    "was_cut": bool(body.get("was_cut")),
+                    "items": items,
+                    "assets": assets,
+                }
+                count = len(items)
+
+        clipboard_mod.save_entry(clip_id, entry)
+        return {"id": clip_id, "kind": kind, "count": count, "assets": len(assets)}
+
+    def clipboard_import_assets(self, body: dict) -> dict:
+        """Import assets from a staged clipboard entry into this deck (used by cross-deck element paste)."""
+        clip_id = body.get("clip_id")
+        if not clip_id:
+            return {"map": {}}
+        entry = clipboard_mod.wait_entry(str(clip_id))
+        if entry is None:
+            return {"map": {}}
+        with self.lock:
+            if self.storage != "html":
+                self.catch_up()
+            if self.deck is None or self.error:
+                raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+            same_deck = entry.get("deck_key") == self._deck_key()
+            ref_map = self._import_clipboard_assets(entry.get("assets") or {}, same_deck=same_deck)
+            if self.storage == "html" and ref_map:
+                self._recompute_dirty()
+                self._sync_recovery_draft(ops_delta=0)
+            return {"map": ref_map}
+
+    def clipboard_paste(self, body: dict) -> dict:
+        """Paste slides (applied atomically as one undo step) or return staged elements with imported assets."""
+        clip_id = body.get("clip_id")
+        entry = clipboard_mod.wait_entry(str(clip_id)) if clip_id else clipboard_mod.load_latest()
+        if entry is None:
+            raise HttpError(404, "nothing on the liv clipboard to paste")
+        kind = entry.get("kind")
+
+        if kind == "elements":
+            with self.lock:
+                if self.storage != "html":
+                    self.catch_up()
+                if self.deck is None or self.error:
+                    raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+                same_deck = entry.get("deck_key") == self._deck_key()
+                ref_map = self._import_clipboard_assets(entry.get("assets") or {}, same_deck=same_deck)
+                if self.storage == "html" and ref_map:
+                    self._recompute_dirty()
+                    self._sync_recovery_draft(ops_delta=0)
+            return {
+                "kind": "elements",
+                "id": entry.get("id"),
+                "items": entry.get("items") or [],
+                "map": ref_map,
+                "source_deck_key": entry.get("deck_key"),
+                "source_slide_id": entry.get("source_slide_id"),
+                "was_cut": bool(entry.get("was_cut")),
+            }
+
+        if kind != "slides":
+            raise HttpError(400, f"unsupported clipboard kind: {kind!r}")
+        slides_in = entry.get("slides") or []
+        if not slides_in:
+            raise HttpError(400, "clipboard has no slides")
+        after_req = body.get("after")
+
+        def _build_ops(same_deck: bool, ref_map: dict[str, str]) -> tuple[list[dict], list[str]]:
+            taken = {str(s.get("id")) for s in ops_mod.slides_list(self.deck) if isinstance(s, dict)}
+            cursor = str(after_req) if after_req and str(after_req) in taken else None
+            ops_list: list[dict] = []
+            pasted_ids: list[str] = []
+            for item in slides_in:
+                spec, sid = clipboard_mod.adapt_slide_for_deck(item, self.deck, same_deck=same_deck, taken_ids=taken)
+                spec = clipboard_mod.rewrite_slide_refs(spec, ref_map)
+                ops_list.append({"op": "add_slide", "id": sid, "after": cursor, "slide": spec})
+                cursor = sid
+                pasted_ids.append(sid)
+            return ops_list, pasted_ids
+
+        with self.lock:
+            if self.storage == "html":
+                if self.deck is None or self.error:
+                    raise HttpError(409, f"{self.path.name} does not load: {self.error}")
+                before_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
+                before_assets = dict(self.deck.assets)
+                same_deck = entry.get("deck_key") == self._deck_key()
+                try:
+                    ref_map = self._import_clipboard_assets(entry.get("assets") or {}, same_deck=same_deck)
+                    ops_list, pasted_ids = _build_ops(same_deck, ref_map)
+                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                except (ops_mod.OpError, HttpError) as error:
+                    self.deck.doc = _to_ruamel(json.loads(before_doc))
+                    self.deck.assets = dict(before_assets)
+                    raw_idx = self.deck.plain().get("asset_index")
+                    self.deck.asset_index = {str(k): str(v) for k, v in raw_idx.items()} if isinstance(raw_idx, dict) else {}
+                    self.deck.refresh_theme()
+                    if isinstance(error, HttpError):
+                        raise
+                    raise HttpError(409, str(error)) from None
+                self.deck.findings = self.deck.check()
+                after_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
+                after_assets = dict(self.deck.assets)
+                summary = "; ".join(summaries)
+                self.undo.append({
+                    "before_doc": before_doc, "before_assets": before_assets,
+                    "after_doc": after_doc, "after_assets": after_assets,
+                    "summary": summary,
+                })
+                self.undo = self.undo[-200:]
+                self.redo.clear()
+                self._recompute_dirty()
+                self._sync_recovery_draft(ops_delta=len(ops_list))
+                self._journal(ops_list, summaries)
+                self.error = None
+                self.rev.bump(summary)
+                return {
+                    "kind": "slides", "slide_ids": pasted_ids,
+                    "rev": self.rev.rev, "summary": summary, "dirty": self.dirty,
+                }
+
+            ref_map_cache: dict[str, str] | None = None
+            for _ in range(20):
+                self.catch_up()
+                if self.deck is None or self.error:
+                    raise HttpError(409, f"deck.yaml does not load, so nothing is written until it is fixed: {self.error}")
+                before = self.deck.text
+                same_deck = entry.get("deck_key") == self._deck_key()
+                if ref_map_cache is None:
+                    ref_map_cache = self._import_clipboard_assets(entry.get("assets") or {}, same_deck=same_deck)
+                ops_list, pasted_ids = _build_ops(same_deck, ref_map_cache)
+                try:
+                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                except ops_mod.OpError as error:
+                    raise HttpError(409, str(error)) from None
+                try:
+                    after = self.deck.save()
+                    break
+                except DeckChanged:
+                    continue
+                except DeckError as error:
+                    self.deck = Deck.from_text(before, self.path)
+                    raise HttpError(500, str(error)) from None
+            else:
+                raise HttpError(409, "deck.yaml kept changing while this edit was written: try again")
+            self.deck.findings = self.deck.check()
+            self.written_sha = hashlib.sha1(after.encode("utf-8")).hexdigest()
+            summary = "; ".join(summaries)
+            self.undo.append({"before": before, "after": after, "summary": summary})
+            self.undo = self.undo[-200:]
+            self.redo.clear()
+            self._journal(ops_list, summaries)
+            self.watcher.resync()
+            self.error = None
+            self.rev.bump(summary)
+            return {"kind": "slides", "slide_ids": pasted_ids, "rev": self.rev.rev, "summary": summary}
+
     def _guard(self, path: Path, follow: bool = True) -> None:
         """409 when the folder ``path`` goes in (and, with ``follow``, ``path`` itself) resolves into a folder that
         deck.yaml lists under ``protect``."""
@@ -1871,6 +2153,9 @@ def build_app(session: Session) -> App:
     app.post["/api/reload"] = _post_wrap(lambda b: (session.reload("reloaded"), {})[1])
     app.get["/api/files"] = lambda q: session.list_files()
     app.post["/api/upload"] = _post_wrap(session.upload)
+    app.post["/api/clipboard/copy"] = _post_wrap(session.clipboard_copy)
+    app.post["/api/clipboard/paste"] = _post_wrap(session.clipboard_paste)
+    app.post["/api/clipboard/import-assets"] = _post_wrap(session.clipboard_import_assets)
     app.get["/api/figure"] = session.figure_info
     app.post["/api/fig-refresh"] = _post_wrap(session.fig_refresh)
     app.post["/api/figure/set"] = _post_wrap(session.figure_set)
