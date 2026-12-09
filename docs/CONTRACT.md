@@ -251,8 +251,11 @@ than the box; `drawn` is the image rectangle after `object-fit: contain`.
 ## 5. Lint (`lint.py`)
 
 `lint(resolved_deck, measured=None) -> list[dict]`, each `{"slide": id, "el": id|null, "rule": name, "level":
-"error"|"warning"|"info", "value": any, "message": str, "fix": {"op": ..., ...}|null}`. Rules and thresholds:
-docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck. `min_pt` compares audience
+"error"|"warning"|"info", "value": any, "message": str, "fix": {"op": ..., ...}|null}` (plus `"step": int` when a
+finding scopes to one view of a multi-step slide, such as `words`). Rules and thresholds:
+docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck. `words`
+counts visible audience text per view (build step `1..steps`, respecting `step` and `until`) and flags only views that
+exceed the budget. `min_pt` compares audience
 text with the deck's `theme.floor` (18 unless the theme sets it; `appendix_floor` 14 and `annotation_floor`, neither above
 `floor`; `floor_exempt` roles aside), the value the editor's stepper (`floorFor`) stops at. `title_lines` is a warning at
 three measured lines and above `title_words_warn` words.

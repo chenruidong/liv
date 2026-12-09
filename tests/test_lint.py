@@ -218,6 +218,118 @@ def test_words_error_with_no_demotable_element_has_no_fix(tmp_path: Path):
         """)
     [finding] = of(lint.lint(deck), "words")
     assert finding["level"] == "error" and finding["value"] == 55 and finding["fix"] is None
+    assert "step" not in finding
+
+
+def test_words_counted_per_view_passes_when_each_step_is_within_budget(tmp_path: Path):
+    """A slide whose total words across swapped views exceed the budget (e.g. 125 words across 5 views) passes when
+    every individual view is within the warn limit."""
+    folder = tmp_path / "words_views_ok"
+    png(folder / "figures" / "a.png", 1200, 800, 150)
+    deck = resolve(folder, f"""\
+        liv: 1
+        slides:
+          - id: stepped
+            template: figure
+            title: A claim about the data in eight words
+            figure: {{src: figures/a.png, source: lab}}
+            cite: {prose(15, 'cite')}
+            extras:
+              - {{id: v1, type: text, text: {prose(22, 'one')}, box: [48, 360, 400, 60], step: 1, until: 2}}
+              - {{id: v2, type: text, text: {prose(22, 'two')}, box: [48, 360, 400, 60], step: 2, until: 3}}
+              - {{id: v3, type: text, text: {prose(22, 'three')}, box: [48, 360, 400, 60], step: 3, until: 4}}
+              - {{id: v4, type: text, text: {prose(22, 'four')}, box: [48, 360, 400, 60], step: 4, until: 5}}
+              - {{id: v5, type: text, text: {prose(22, 'five')}, box: [48, 360, 400, 60], step: 5}}
+        """)
+    # 8 + 5*22 = 118 audience words (+ 15 cite = 133) across the whole slide, but every view has 30 audience words
+    assert of(lint.lint(deck), "words") == []
+
+
+def test_words_flags_only_views_exceeding_limits_with_step_scoped_fix(tmp_path: Path):
+    """Only views exceeding the budget produce findings, each carrying its step and a fix targeting an element visible
+    in that view."""
+    folder = tmp_path / "words_views_flag"
+    png(folder / "figures" / "a.png", 1200, 800, 150)
+    deck = resolve(folder, f"""\
+        liv: 1
+        slides:
+          - id: views
+            template: figure
+            title: Six words in the slide title
+            figure: {{src: figures/a.png, source: lab}}
+            extras:
+              - {{id: v1, type: text, text: {prose(18, 'v1')}, box: [48, 360, 400, 60], step: 1, until: 2}}
+              - {{id: v2a, type: text, text: {prose(10, 'v2a')}, box: [48, 360, 400, 60], step: 2, until: 3}}
+              - {{id: v2b, type: text, text: {prose(25, 'v2b')}, box: [48, 420, 400, 60], step: 2, until: 3}}
+              - {{id: v3, type: text, text: {prose(20, 'v3')}, box: [48, 360, 400, 60], step: 3, until: 4}}
+              - {{id: v4, type: text, text: {prose(50, 'v4')}, box: [48, 360, 400, 60], step: 4}}
+        """)
+    found = of(lint.lint(deck), "words")
+    assert len(found) == 2
+    warn_f, err_f = found
+    assert warn_f["step"] == 2 and warn_f["level"] == "warning" and warn_f["value"] == 41
+    assert "step 2 of 4: 41 words" in warn_f["message"]
+    assert warn_f["fix"] == {"op": "demote_to_notes", "at": "views/v2b", "expect": prose(25, "v2b")}
+    assert err_f["step"] == 4 and err_f["level"] == "error" and err_f["value"] == 56
+    assert "step 4 of 4: 56 words" in err_f["message"]
+    assert err_f["fix"] == {"op": "demote_to_notes", "at": "views/v4", "expect": prose(50, "v4")}
+
+
+def test_words_cumulative_build_flags_only_steps_crossing_budget(tmp_path: Path):
+    """Cumulative builds (no until) keep early steps clean and flag only later views that cross the threshold."""
+    folder = tmp_path / "words_build"
+    deck = resolve(folder, f"""\
+        liv: 1
+        slides:
+          - id: build
+            template: free
+            title: Six words in the slide title
+            extras:
+              - {{id: b1, type: text, text: {prose(15, 'b1')}, box: [48, 120, 400, 60], step: 1}}
+              - {{id: b2, type: text, text: {prose(15, 'b2')}, box: [48, 200, 400, 60], step: 2}}
+              - {{id: b3, type: text, text: {prose(20, 'b3')}, box: [48, 280, 400, 60], step: 3}}
+        """)
+    found = of(lint.lint(deck), "words")
+    assert [(f["step"], f["level"], f["value"]) for f in found] == [(2, "warning", 36), (3, "error", 56)]
+    assert found[1]["fix"] == {"op": "demote_to_notes", "at": "build/b3", "expect": prose(20, "b3")}
+
+
+def test_words_view_fix_ignores_demotable_elements_hidden_in_that_view(tmp_path: Path):
+    """A view with no visible demotable element has fix=None even if another step has a demotable extra."""
+    folder = tmp_path / "words_hidden_fix"
+    deck = resolve(folder, f"""\
+        liv: 1
+        slides:
+          - id: only_title_s1
+            template: free
+            title: {prose(35, 'title')}
+            extras:
+              - {{id: later, type: text, text: {prose(10, 'later')}, box: [48, 200, 400, 60], step: 2}}
+        """)
+    s1, s2 = of(lint.lint(deck), "words")
+    assert s1["step"] == 1 and s1["value"] == 35 and s1["fix"] is None
+    assert s2["step"] == 2 and s2["value"] == 45 and s2["fix"] == {"op": "demote_to_notes", "at": "only_title_s1/later", "expect": prose(10, "later")}
+
+
+def test_cli_lint_prints_step_for_per_view_words(tmp_path: Path, capsys):
+    from liv import cli
+
+    folder = tmp_path / "cli_words_step"
+    resolve(folder, f"""\
+        liv: 1
+        slides:
+          - id: views
+            template: free
+            title: Six words in the slide title
+            extras:
+              - {{id: v1, type: text, text: {prose(18, 'v1')}, box: [48, 140, 400, 60], step: 1, until: 2}}
+              - {{id: v2, type: text, text: {prose(30, 'v2')}, box: [48, 140, 400, 60], step: 2}}
+        """)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lint", str(folder)])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "step 2" in out and "step 2 of 2: 36 words on the audience layer" in out
 
 
 # ===================================================================================================== overflow ===

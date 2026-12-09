@@ -172,6 +172,26 @@ class _Slide:
     def title_text(self) -> str:
         return str(self.data.get("title") or "")
 
+    @property
+    def steps(self) -> int:
+        seen = [int(self.data.get("steps") or 1)]
+        for e in self.elements:
+            if e.get("step"):
+                seen.append(int(e["step"]))
+            if e.get("until"):
+                seen.append(int(e["until"]) - 1)
+        return max(1, max(seen))
+
+    def visible_at(self, element: dict, step: int) -> bool:
+        if not _is_on(element, step):
+            return False
+        parent_id = element.get("parent")
+        if parent_id:
+            parent = self.by_id(str(parent_id))
+            if parent is not None and not _is_on(parent, step):
+                return False
+        return True
+
     def by_id(self, eid: str) -> dict | None:
         return next((e for e in self.elements if e.get("id") == eid), None)
 
@@ -191,8 +211,12 @@ class _Slide:
         return f"{self.id}/{eid}"
 
     def finding(self, rule: str, level: str, value: Any, message: str, el: str | None = None,
-                fix: dict | None = None) -> Finding:
-        return {"slide": self.id, "el": el, "rule": rule, "level": level, "value": value, "message": message, "fix": fix}
+                fix: dict | None = None, step: int | None = None) -> Finding:
+        out: Finding = {"slide": self.id, "el": el, "rule": rule, "level": level, "value": value,
+                        "message": message, "fix": fix}
+        if step is not None:
+            out["step"] = step
+        return out
 
     def takeaway_fix(self) -> dict:
         """Insert the placeholder takeaway; ``expect: ""`` refuses the op if a takeaway has appeared meanwhile."""
@@ -205,19 +229,27 @@ class _Slide:
 
 # ======================================================================================================== rules ===
 def _rule_words(s: _Slide) -> list[Finding]:
-    """Words on the audience layer: every text element but cite and page number; text/appendix slides exempt."""
+    """Words on the audience layer per view (build step): every visible text element but cite and page number;
+    text/appendix/agenda slides exempt."""
     if s.template in WORDS_EXEMPT_TEMPLATES:
         return []
-    count = sum(words(str(e.get("text") or "")) for e in s.texts() if e.get("role") not in AUDIENCE_EXEMPT_ROLES)
     warn, error = s.budgets["words_warn"], s.budgets["words_error"]
-    if count <= warn:
-        return []
-    level = "error" if count > error else "warning"
-    target = _largest_demotable(s)
-    fix = s.demote_fix(target) if target else None
-    message = (f"{count} words on the audience layer (warn above {warn}, error above {error}); "
-               "demote the detail to notes or spill it to an appendix slide")
-    return [s.finding("words", level, count, message, fix=fix)]
+    steps = s.steps
+    audience = [e for e in s.texts() if not e.get("hint") and e.get("role") not in AUDIENCE_EXEMPT_ROLES]
+    out: list[Finding] = []
+    for step in range(1, steps + 1):
+        visible = [e for e in audience if s.visible_at(e, step)]
+        count = sum(words(str(e.get("text") or "")) for e in visible)
+        if count <= warn:
+            continue
+        level = "error" if count > error else "warning"
+        target = _largest_demotable(visible)
+        fix = s.demote_fix(target) if target else None
+        prefix = f"step {step} of {steps}: " if steps > 1 else ""
+        message = (f"{prefix}{count} words on the audience layer (warn above {warn}, error above {error}); "
+                   "demote the detail to notes or spill it to an appendix slide")
+        out.append(s.finding("words", level, count, message, fix=fix, step=step if steps > 1 else None))
+    return out
 
 
 def _rule_overflow(s: _Slide) -> list[Finding]:
@@ -701,11 +733,18 @@ _WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _
 
 
 # ====================================================================================================== helpers ===
-def _largest_demotable(s: _Slide) -> dict | None:
+def _is_on(element: dict, step: int) -> bool:
+    """Whether ``element`` is visible on build ``step`` (same rule as ``render.js`` ``isOn``)."""
+    start = int(element.get("step") or 1)
+    until = element.get("until")
+    return step >= start and (until is None or step < int(until))
+
+
+def _largest_demotable(texts: list[dict]) -> dict | None:
     """The element whose demotion to notes removes the most words: the largest text extra, else the largest aside,
     else the takeaway."""
     for roles in (("extra",), ("aside",), ("takeaway",)):
-        candidates = [e for e in s.texts() if e.get("role") in roles and str(e.get("text") or "").strip()]
+        candidates = [e for e in texts if e.get("role") in roles and str(e.get("text") or "").strip()]
         if candidates:
             return max(candidates, key=lambda e: words(str(e.get("text"))))
     return None
