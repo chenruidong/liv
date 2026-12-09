@@ -699,7 +699,10 @@ class Deck:
                 role = "annotation" if "annotation" in (extra.get("style"), extra.get("role")) else "extra"
                 more = dict(look)
                 if extra.get("lines"):
-                    more["lines"] = extra["lines"]
+                    more["lines"] = [
+                        {**ln, "color": _color(colors, ln["color"])} if isinstance(ln, dict) and ln.get("color") else ln
+                        for ln in extra["lines"]
+                    ]
                 add(eid, role, text=_text(extra.get("text")), box=_boxf(extra.get("box")), own_style=extra.get("style"),
                     **more, **common)
             elif et == "image":

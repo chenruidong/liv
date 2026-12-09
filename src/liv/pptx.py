@@ -50,6 +50,8 @@ import math
 import os
 import posixpath
 import re
+import shutil
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -71,8 +73,12 @@ NS = {
     "p14": "http://schemas.microsoft.com/office/powerpoint/2010/main",
     "mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
     "adec": "http://schemas.microsoft.com/office/drawing/2017/decorative",
+    "asvg": "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+    "dgm": "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "dsp": "http://schemas.microsoft.com/office/drawing/2008/diagram",
 }
 A, P = "{%s}" % NS["a"], "{%s}" % NS["p"]
+DSP = "{%s}" % NS["dsp"]
 R_ID, R_EMBED, R_LINK = ("{%s}%s" % (NS["r"], k) for k in ("id", "embed", "link"))
 EMU_PT = 12700
 PAGE = (960.0, 540.0)
@@ -96,6 +102,8 @@ SOURCE_RE = re.compile(r"^\s*(sources?|(image |photo |figure )?credits?)\s*[:：
 SHOWN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 CONVERT = (".tif", ".tiff", ".bmp")
 """Formats a browser cannot show that Pillow turns into PNG."""
+VECTOR_CONVERT = (".emf", ".wmf", ".pdf")
+"""Vector formats converted to PNG when LibreOffice (soffice) or pdftoppm is available."""
 RESERVED_IDS = frozenset({"title", "subtitle", "byline", "hero", "takeaway", "cite", "number", "body", "hint"})
 SKIPPED_PH = ("sldNum", "dt", "ftr")
 """Placeholders the layout fills (page number, date, footer): liv numbers its own pages."""
@@ -490,9 +498,16 @@ def _paras(body, chain_sizes: list[dict], notes: bool = False, scheme: dict | No
     chain = [own_list] + list(lists or [])
     out = []
     counters: dict[int, int] = {}
+    pending_gap = 0.0
 
     def face(f):
         return fonts.get("minor" if f == "+mn-lt" else "major") if f in ("+mn-lt", "+mj-lt") else f
+
+    def ps_style(f: str | None) -> tuple[bool, bool]:
+        if not f or "-" not in f:
+            return False, False
+        suf = f.rsplit("-", 1)[1].lower()
+        return ("bold" in suf or "black" in suf or "heavy" in suf), ("italic" in suf or "oblique" in suf)
 
     def rdef(level, getter):
         for lst in chain:
@@ -526,12 +541,16 @@ def _paras(body, chain_sizes: list[dict], notes: bool = False, scheme: dict | No
                             pass
                     b = rpr.get("b") if rpr is not None else None
                     i_ = rpr.get("i") if rpr is not None else None
-                    bold.append((b if b is not None else rdef(level, lambda d: d.get("b"))) in ("1", "true"))
-                    italic.append((i_ if i_ is not None else rdef(level, lambda d: d.get("i"))) in ("1", "true"))
                     lat = rpr.find("a:latin", NS) if rpr is not None else None
                     f = lat.get("typeface") if lat is not None else None
-                    runfonts.append(face(f or rdef(level, lambda d: (d.find("a:latin", NS).get("typeface")
-                                                                      if d.find("a:latin", NS) is not None else None))))
+                    resolved_font = face(f or rdef(level, lambda d: (d.find("a:latin", NS).get("typeface")
+                                                                     if d.find("a:latin", NS) is not None else None)))
+                    runfonts.append(resolved_font)
+                    ps_b, ps_i = ps_style(f)
+                    b_eff = b if b is not None else rdef(level, lambda d: d.get("b"))
+                    i_eff = i_ if i_ is not None else rdef(level, lambda d: d.get("i"))
+                    bold.append((b_eff in ("1", "true")) if b_eff is not None else ps_b)
+                    italic.append((i_eff in ("1", "true")) if i_eff is not None else ps_i)
                     col = solid_color(rpr, scheme) if rpr is not None else None
                     runcolors.append(col or rdef(level, lambda d: solid_color(d, scheme)))
                     try:
@@ -546,6 +565,26 @@ def _paras(body, chain_sizes: list[dict], notes: bool = False, scheme: dict | No
         if not text.strip():
             if notes:
                 out.append(Para(text=""))
+            elif out and lists is not None:
+                # Preserve intentional blank paragraphs between non-empty paragraphs as vertical space before the next line.
+                end_pr = p.find("a:endParaRPr", NS)
+                esize = None
+                if end_pr is not None and end_pr.get("sz"):
+                    try:
+                        esize = int(end_pr.get("sz")) / 100
+                    except ValueError:
+                        esize = None
+                if esize is None:
+                    for c in [own] + chain_sizes:
+                        if level in c:
+                            esize = c[level]
+                            break
+                if esize is None:
+                    esize = out[-1].size or 18.0
+                eleading = _leading(ppr, esize, chain, level) or LINE_PCT
+                ebef = _inherited(ppr, chain, level, lambda lv: _spacing_of("spcBef", lv, esize)) or 0.0
+                eaft = _inherited(ppr, chain, level, lambda lv: _spacing_of("spcAft", lv, esize)) or 0.0
+                pending_gap += esize * eleading + ebef + eaft
             continue
         size = max(sizes) if sizes else None
         if size is None:
@@ -577,6 +616,9 @@ def _paras(body, chain_sizes: list[dict], notes: bool = False, scheme: dict | No
             para.marl = _emu(marl) if marl is not None else None
             para.indent = _emu(ind) if ind is not None else None
             para.before = _inherited(ppr, chain, level, lambda lv: _spacing_of("spcBef", lv, size))
+            if pending_gap > 0:
+                para.before = (para.before or 0.0) + pending_gap
+                pending_gap = 0.0
             para.after = _inherited(ppr, chain, level, lambda lv: _spacing_of("spcAft", lv, size))
         out.append(para)
     return out
@@ -620,11 +662,13 @@ PRESET_COLORS = {"black": "#000000", "white": "#ffffff", "red": "#ff0000", "gree
 COLOR_TAGS = ("srgbClr", "schemeClr", "sysClr", "prstClr", "scrgbClr", "hslClr")
 
 
-def theme_info(z: "_Zip") -> dict:
-    """What the first theme part gives: ``colors`` (dk1 ... accent6 as "#rrggbb"), ``fonts`` ({major, minor} typefaces),
-    ``line_widths`` (pt, one per line style) and ``shadows`` (one per effect style: [dx, dy, blur, colour] or None)."""
+def theme_info(z: "_Zip", part: str | None = None) -> dict:
+    """What a theme part (or the first theme part when ``part`` is None) gives: ``colors`` (dk1 ... accent6 as "#rrggbb"),
+    ``fonts`` ({major, minor} typefaces), ``line_widths`` (pt, one per line style) and ``shadows`` (one per effect style:
+    [dx, dy, blur, colour] or None)."""
     info: dict = {"colors": {}, "fonts": {}, "line_widths": [], "shadows": []}
-    name = next((n for n in sorted(z.names) if n.startswith("ppt/theme/theme") and n.endswith(".xml")), None)
+    name = part if (part and part in z.names) else next(
+        (n for n in sorted(z.names) if n.startswith("ppt/theme/theme") and n.endswith(".xml")), None)
     if name is None:
         return info
     root = z.xml(name)
@@ -861,7 +905,11 @@ class _SlideReader:
             elif tag == "grpSp":
                 self.walk(el, tf.group(el.find("p:grpSpPr/a:xfrm", NS)), out)
             elif tag == "graphicFrame":
-                out.append(self.frame(el, tf))
+                res = self.frame(el, tf)
+                if isinstance(res, list):
+                    out.extend(res)
+                else:
+                    out.append(res)
             elif tag == "cxnSp":
                 out.append(self.connector(el, tf))
             elif tag == "AlternateContent":
@@ -938,6 +986,9 @@ class _SlideReader:
         if box is not None and look.get("line"):
             look["geom"] = "line"
             return Shape("other", name=self.name(el), what="a connector line", box=box, **look)
+        ln = el.find("p:spPr/a:ln", NS)
+        if ln is not None and ln.find("a:noFill", NS) is not None:
+            return Shape("skip", name=self.name(el))
         return Shape("other", name=self.name(el), what="a connector line")
 
     def look(self, el, tf: _Transform, body, key) -> dict:
@@ -983,7 +1034,8 @@ class _SlideReader:
                 first = _color_child(ln.find("a:gradFill/a:gsLst/a:gs", NS))
                 line_color = css_color(first, self.scheme) if first is not None else None
             if ln.get("w"):
-                width = _emu(ln.get("w"))
+                w_pt = _emu(ln.get("w"))
+                width = w_pt if w_pt > 0 else 0.75
             pd = ln.find("a:prstDash", NS)
             kind = (pd.get("val") if pd is not None else "solid") or "solid"
             dash = "dotted" if kind in ("sysDot", "dot") else "dashed" if kind != "solid" else None
@@ -1037,8 +1089,17 @@ class _SlideReader:
             self.messages.append(f"a {what} ({name}): only its poster picture is imported")
         if blip is None:
             return Shape("other", name=name, what="a picture without an image")
-        embed = blip.get(R_EMBED)
-        kind, target = self.rels.get(embed, (None, None)) if embed else (None, None)
+        svg_blip = blip.find(".//asvg:svgBlip", NS)
+        svg_embed = svg_blip.get(R_EMBED) if svg_blip is not None else None
+        embed = None
+        target = None
+        if svg_embed:
+            _, svg_target = self.rels.get(svg_embed, (None, None))
+            if svg_target and svg_target in self.z.names and posixpath.splitext(svg_target)[1].lower() == ".svg":
+                embed, target = svg_embed, svg_target
+        if not target:
+            embed = blip.get(R_EMBED)
+            _, target = self.rels.get(embed, (None, None)) if embed else (None, None)
         if not embed or target is None:
             linked = blip.get(R_LINK) or embed
             return Shape("other", name=name, what="a linked picture (its file is outside the .pptx; liv follows no link)"
@@ -1062,9 +1123,44 @@ class _SlideReader:
         look = self.look(el, tf, None, None)
         return Shape("picture", name=name, ph=key[0] if key else None, box=box, media=target, crop=crop, alt=alt,
                      decorative=decorative, geom=look.get("geom"), radius=look.get("radius", 0.0), rot=look.get("rot", 0.0),
-                     shadow=look.get("shadow"))
+                     flip=look.get("flip", (False, False)), shadow=look.get("shadow"))
 
-    def frame(self, el, tf: _Transform) -> Shape:
+    def _smartart_shapes(self, data_el, box: list | None, tf: _Transform) -> list[Shape] | None:
+        """Read a SmartArt diagram's cached ``diagrams/drawing*.xml`` as regular shapes + text."""
+        if box is None:
+            return None
+        drawing_part = None
+        rel_ids = data_el.find("dgm:relIds", NS)
+        if rel_ids is not None:
+            dm_rid = rel_ids.get("{%s}dm" % NS["r"])
+            _, dm_part = self.rels.get(dm_rid, (None, None)) if dm_rid else (None, None)
+            if dm_part and dm_part in self.z.names:
+                dm_root = self.z.xml(dm_part)
+                ext = dm_root.find(".//dsp:dataModelExt", NS)
+                if ext is not None and ext.get("relId"):
+                    _, cand = self.rels.get(ext.get("relId"), (None, None))
+                    if cand and cand in self.z.names:
+                        drawing_part = cand
+        if drawing_part is None:
+            cands = [t for kind, t in self.rels.values() if kind == "diagramDrawing" and t in self.z.names]
+            if len(cands) == 1:
+                drawing_part = cands[0]
+        if drawing_part is None:
+            return None
+        root = self.z.xml(drawing_part)
+        # SmartArt drawing XML mirrors PresentationML (<dsp:sp>, <dsp:spPr>, <dsp:txBody>, ...).
+        for node in root.iter():
+            if node.tag.startswith(DSP):
+                node.tag = P + node.tag[len(DSP):]
+        sp_tree = root.find("p:spTree", NS)
+        if sp_tree is None:
+            return None
+        sub = _SlideReader(self.z, drawing_part, self.inherit, self.media_out, self.messages, self.tinfo, decor=self.decor)
+        found: list[Shape] = []
+        sub.walk(sp_tree, _Transform(tf.sx, tf.sy, box[0], box[1]), found)
+        return found or None
+
+    def frame(self, el, tf: _Transform) -> Shape | list[Shape]:
         name = self.name(el)
         box = _xfrm_box(el.find("p:xfrm", NS), tf)
         data = el.find("a:graphic/a:graphicData", NS)
@@ -1072,6 +1168,10 @@ class _SlideReader:
         tbl = data.find("a:tbl", NS) if data is not None else None
         if tbl is not None:
             return self.table(tbl, box, name)
+        if "diagram" in uri and data is not None:
+            smart = self._smartart_shapes(data, box, tf)
+            if smart:
+                return smart
         pic = data.find(".//p:pic", NS) if data is not None else None
         if pic is not None:                                      # an embedded object's picture
             shape = self.picture(pic, tf)
@@ -1114,7 +1214,8 @@ class _SlideReader:
                     ln = pr.find(f"a:{side}", NS) if pr is not None else None
                     col = solid_color(ln, self.scheme) if ln is not None and ln.find("a:noFill", NS) is None else None
                     if col:
-                        border = (col, _emu(ln.get("w"), 1.0), None, None, None)
+                        raw_w = _emu(ln.get("w"), 1.0) if ln.get("w") is not None else 1.0
+                        border = (col, raw_w if raw_w > 0 else 0.75, None, None, None)
                         break
                 if paras or css or border:
                     cells.append({"box": [x, y, cw, ch], "paras": paras, "inset": inset, "row": i, "col": j,
@@ -1219,7 +1320,8 @@ def read(path: Path) -> Presentation:
     masters: dict = {}
     layouts: dict = {}
     media: dict = {}
-    tinfo = theme_info(z)
+    default_tinfo = theme_info(z)
+    themes: dict[str | None, dict] = {}
     shared: dict = {}
     slides = []
     for order, sid in enumerate(pres.findall("p:sldIdLst/p:sldId", NS), 1):
@@ -1237,19 +1339,25 @@ def read(path: Path) -> Presentation:
             if master_part not in masters:
                 m = z.xml(master_part) if master_part else None
                 tx = m.find("p:txStyles", NS) if m is not None else None
+                theme_part = next((t for kind, t in z.rels(master_part).values() if kind == "theme" and t in z.names), None) \
+                    if master_part else None
+                if theme_part not in themes:
+                    themes[theme_part] = theme_info(z, theme_part) if theme_part else default_tinfo
+                m_tinfo = themes[theme_part]
                 masters[master_part] = (m, {k: _lvl_sizes(tx.find(f"p:{k}Style", NS)) if tx is not None else {}
                                             for k in ("title", "body", "other")},
                                         {k: tx.find(f"p:{k}Style", NS) if tx is not None else None for k in ("title", "body", "other")},
-                                        master_part)
-            m, styles, style_els, master_part = masters[master_part]
+                                        master_part, m_tinfo)
+            m, styles, style_els, master_part, m_tinfo = masters[master_part]
             cm = m.find("p:clrMap", NS) if m is not None else None
             map_m = dict(cm.attrib) if cm is not None else {}
             ov = layout.find("p:clrMapOvr/a:overrideClrMapping", NS) if layout is not None else None
             map_l = {**map_m, **(dict(ov.attrib) if ov is not None else {})}
-            tinfo_m = {**tinfo, "colors": with_clrmap(tinfo["colors"], map_m)}
-            tinfo_l = {**tinfo, "colors": with_clrmap(tinfo["colors"], map_l)}
+            tinfo_m = {**m_tinfo, "colors": with_clrmap(m_tinfo["colors"], map_m)}
+            tinfo_l = {**m_tinfo, "colors": with_clrmap(m_tinfo["colors"], map_l)}
             if "master" not in shared:
                 shared["master"] = tinfo_m["colors"]
+                shared["theme"] = m_tinfo
             inherit = _Inherit(layout, m, styles, defaults, style_els, default_el)
             # what the layout and the master draw on every slide that uses them: their shapes that are not placeholders
             decor_shapes: dict = {}
@@ -1269,10 +1377,10 @@ def read(path: Path) -> Presentation:
             bg = (_read_bg(z, layout, layout_part, tinfo_l, media) if layout is not None else None) \
                 or _read_bg(z, m, master_part, tinfo_m, media)
             layouts[layout_part] = (layout, inherit, decor_shapes, bg, layout.get("showMasterSp") if layout is not None else None,
-                                    map_l, tinfo_l)
-        layout, inherit, decor_shapes, layout_bg, layout_show_master, map_l, tinfo_l = layouts[layout_part]
+                                    map_l, tinfo_l, m_tinfo)
+        layout, inherit, decor_shapes, layout_bg, layout_show_master, map_l, tinfo_l, m_tinfo = layouts[layout_part]
         so = root.find("p:clrMapOvr/a:overrideClrMapping", NS)
-        tinfo_s = {**tinfo, "colors": with_clrmap(tinfo["colors"], {**map_l, **(dict(so.attrib) if so is not None else {})})} \
+        tinfo_s = {**m_tinfo, "colors": with_clrmap(m_tinfo["colors"], {**map_l, **(dict(so.attrib) if so is not None else {})})} \
             if so is not None else tinfo_l
         csld = layout.find("p:cSld", NS) if layout is not None else None
         messages: list[str] = []
@@ -1300,8 +1408,10 @@ def read(path: Path) -> Presentation:
     for sec in pres.iter("{%s}section" % NS["p14"]):
         ids = [str(s.get("id")) for s in sec.iter("{%s}sldId" % NS["p14"])]
         sections.append((clean_text(sec.get("name") or "").strip(), ids))
+    pres_tinfo = shared.get("theme") or default_tinfo
     return Presentation(path=path, page=page, slides=slides, sections=sections, media=media, generator=generator,
-                        fonts=embedded_fonts(z, pres, prels), scheme=shared.get("master") or with_clrmap(tinfo["colors"], None), theme=tinfo)
+                        fonts=embedded_fonts(z, pres, prels), scheme=shared.get("master") or with_clrmap(pres_tinfo["colors"], None),
+                        theme=pres_tinfo)
 
 
 # ============================================================================================= the mapping ===
@@ -1361,6 +1471,7 @@ class _Build:
     k: float = 1.0
     ox: float = 0.0
     oy: float = 0.0
+    source_path: Path | None = None                   # original file path recorded in meta/figure.yaml (e.g. .key)
     figures: dict = field(default_factory=dict)       # media part -> cache record (or None when not importable)
     plain_files: dict = field(default_factory=dict)   # media part -> figures/<name> (hero, decoration)
     messages: list = field(default_factory=list)      # (slide id or None, text)
@@ -1370,6 +1481,7 @@ class _Build:
     faithful: bool = True                             # the faithful import (pptx_faithful.py), else the template mapping
     preset_missing: set = field(default_factory=set)  # preset geometries drawn as rectangles (no path for them yet)
     faithful_state: object = None                     # pptx_faithful.Faithful after the slides are built (typefaces, counts)
+    converted_vectors: dict = field(default_factory=dict)  # media part -> PNG bytes for converted EMF/WMF/PDF
 
     def box(self, box: list, inset: tuple | None = None) -> CommentedSeq:
         """A box in pt on the 960 x 540 page.  A text's box starts inside its shape's insets (where its text started)
@@ -1408,7 +1520,7 @@ def _style(b: _Build, paras: list[Para]) -> CommentedMap:
     sizes = [p.size for p in paras if p.size]
     style = CommentedMap()
     style["size"] = _r(max(sizes) * b.k) if sizes else _r(18 * b.k)
-    if len({p.size for p in paras if p.size}) > 1:
+    if not b.faithful and len({p.size for p in paras if p.size}) > 1:
         b.count("mixed_sizes")
     if paras and all(p.bold for p in paras):
         style["weight"] = "bold"
@@ -1440,25 +1552,163 @@ def _title_style(b: _Build, paras: list[Para]) -> CommentedMap:
     return style
 
 
-def _image_bytes(b: _Build, part: str) -> tuple[bytes, str] | None:
-    """The picture's bytes and suffix as the browser can show them (TIFF and BMP become PNG); None when it cannot."""
+def _is_valid_vector(suffix: str, data: bytes) -> bool:
+    if suffix == ".emf":
+        return len(data) >= 88 and data[:4] == b"\x01\x00\x00\x00" and data[40:44] == b" EMF"
+    if suffix == ".wmf":
+        return len(data) >= 22 and data[:4] in (b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00", b"\x02\x00\x09\x00")
+    if suffix == ".pdf":
+        return data.lstrip()[:5] == b"%PDF-"
+    return False
+
+
+def _trim_page_png(png_bytes: bytes, pad: int = 2) -> bytes:
+    """Trim uniform outer page margins that LibreOffice adds when converting standalone EMF/WMF graphics."""
+    from PIL import Image, ImageChops
+    with Image.open(io.BytesIO(png_bytes)) as raw:
+        im = raw.convert("RGBA")
+        rgb = im.convert("RGB")
+        bg = Image.new("RGB", rgb.size, rgb.getpixel((0, 0)))
+        bbox = ImageChops.difference(rgb, bg).getbbox()
+        if not bbox:
+            return png_bytes
+        l, t, r, bt = bbox
+        l, t = max(0, l - pad), max(0, t - pad)
+        r, bt = min(im.width, r + pad), min(im.height, bt + pad)
+        if (l, t, r, bt) == (0, 0, im.width, im.height):
+            return png_bytes
+        buf = io.BytesIO()
+        im.crop((l, t, r, bt)).save(buf, "PNG")
+        return buf.getvalue()
+
+
+def _convert_vectors(media: dict[str, bytes]) -> dict[str, bytes]:
+    """Batch-convert valid EMF, WMF and embedded PDF media parts into PNG bytes using soffice/pdftoppm when available."""
+    if os.environ.get("LIV_NO_VECTOR_CONVERT") == "1":
+        return {}
+    emf_wmf: list[tuple[str, str, bytes]] = []
+    pdfs: list[tuple[str, bytes]] = []
+    for part, data in media.items():
+        suf = posixpath.splitext(part)[1].lower()
+        if suf in (".emf", ".wmf") and _is_valid_vector(suf, data):
+            emf_wmf.append((part, suf, data))
+        elif suf == ".pdf" and _is_valid_vector(suf, data):
+            pdfs.append((part, data))
+    if not emf_wmf and not pdfs:
+        return {}
+    soffice = shutil.which("soffice")
+    pdftoppm = shutil.which("pdftoppm")
+    sips = shutil.which("sips")
+    out: dict[str, bytes] = {}
+    with tempfile.TemporaryDirectory(prefix="liv-vec-") as tmp:
+        td = Path(tmp)
+        pdf_jobs: list[tuple[str, Path, bool]] = []      # (part, pdf_path, needs_trim)
+        if emf_wmf and soffice:
+            in_files: list[tuple[str, Path]] = []
+            for idx, (part, suf, data) in enumerate(emf_wmf):
+                fp = td / f"vec_{idx:04d}{suf}"
+                fp.write_bytes(data)
+                in_files.append((part, fp))
+            profile = (td / "lo_profile").as_uri()
+            target_fmt = "pdf" if (pdftoppm or sips) else "png"
+            try:
+                subprocess.run(
+                    [soffice, "--headless", f"-env:UserInstallation={profile}", "--convert-to", target_fmt,
+                     "--outdir", str(td), *[str(fp) for _, fp in in_files]],
+                    capture_output=True, text=True, timeout=90,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            for part, fp in in_files:
+                if target_fmt == "pdf":
+                    pdf_p = td / (fp.stem + ".pdf")
+                    if pdf_p.is_file() and pdf_p.stat().st_size > 0:
+                        pdf_jobs.append((part, pdf_p, True))
+                else:
+                    png_p = td / (fp.stem + ".png")
+                    if png_p.is_file() and png_p.stat().st_size > 0:
+                        try:
+                            out[part] = _trim_page_png(png_p.read_bytes())
+                        except Exception:                   # noqa: BLE001
+                            pass
+        for idx, (part, data) in enumerate(pdfs):
+            pdf_p = td / f"pdf_{idx:04d}.pdf"
+            pdf_p.write_bytes(data)
+            pdf_jobs.append((part, pdf_p, False))
+        for part, pdf_p, needs_trim in pdf_jobs:
+            png_p = td / (pdf_p.stem + ".png")
+            rendered = False
+            if pdftoppm:
+                try:
+                    res = subprocess.run(
+                        [pdftoppm, "-png", "-r", "250", "-f", "1", "-l", "1", "-singlefile", str(pdf_p), str(td / pdf_p.stem)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    rendered = res.returncode == 0 and png_p.is_file() and png_p.stat().st_size > 0
+                except (OSError, subprocess.SubprocessError):
+                    rendered = False
+            if not rendered and sips:
+                try:
+                    res = subprocess.run(
+                        [sips, "-s", "format", "png", str(pdf_p), "--out", str(png_p)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    rendered = res.returncode == 0 and png_p.is_file() and png_p.stat().st_size > 0
+                except (OSError, subprocess.SubprocessError):
+                    rendered = False
+            if rendered:
+                try:
+                    raw = png_p.read_bytes()
+                    out[part] = _trim_page_png(raw) if needs_trim else raw
+                except Exception:                           # noqa: BLE001
+                    pass
+    return out
+
+
+def _flip_crop(crop: list | None, flip: tuple[bool, bool]) -> list | None:
+    if not crop or flip == (False, False):
+        return crop
+    l, t, r, bt = crop
+    if flip[0]:
+        l, r = round(1 - r, 4), round(1 - l, 4)
+    if flip[1]:
+        t, bt = round(1 - bt, 4), round(1 - t, 4)
+    return [l, t, r, bt]
+
+
+def _image_bytes(b: _Build, part: str, flip: tuple[bool, bool] = (False, False)) -> tuple[bytes, str] | None:
+    """The picture's bytes and suffix as the browser can show them (TIFF, BMP and supported EMF/WMF/PDF become PNG);
+    applies ``flip`` (flipH, flipV) to raster images when set; None when it cannot be shown."""
     data = b.pres.media.get(part)
     suffix = posixpath.splitext(part)[1].lower()
     if data is None:
         return None
     from PIL import Image
-    if suffix in CONVERT:
+    converted = b.converted_vectors.get(part)
+    if converted is not None:
+        data, suffix = converted, ".png"
+    elif suffix in CONVERT:
         try:
             with Image.open(io.BytesIO(data)) as im:
                 buffer = io.BytesIO()
                 im.save(buffer, "PNG")
-                return buffer.getvalue(), ".png"
+                data, suffix = buffer.getvalue(), ".png"
         except Exception:                                   # noqa: BLE001 - Pillow raises several kinds
             return None
-    if suffix not in SHOWN:
+    elif suffix not in SHOWN:
         return None
     if suffix != ".svg":
         try:
+            if flip != (False, False):
+                with Image.open(io.BytesIO(data)) as im:
+                    out_im = im.copy()
+                    if flip[0]:
+                        out_im = out_im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                    if flip[1]:
+                        out_im = out_im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+                    buffer = io.BytesIO()
+                    out_im.save(buffer, "PNG")
+                    return buffer.getvalue(), ".png"
             with Image.open(io.BytesIO(data)) as im:
                 im.verify()
         except Exception:                                   # noqa: BLE001
@@ -1475,14 +1725,16 @@ def _tmp_file(b: _Build, name: str, data: bytes) -> Path:
 
 
 def _figure(b: _Build, shape: Shape, sid: str, ids: _Ids) -> dict | None:
-    """The cache folder of a picture's image (one per media part, shared by every slide that shows it)."""
+    """The cache folder of a picture's image (one per media part + flip, shared by every slide that shows it)."""
     from . import cache
     part = shape.media
-    if part in b.figures:
-        return b.figures[part]
-    got = _image_bytes(b, part)
+    flip = shape.flip if shape.flip else (False, False)
+    key = (part, flip)
+    if key in b.figures:
+        return b.figures[key]
+    got = _image_bytes(b, part, flip=flip)
     if got is None:
-        b.figures[part] = None
+        b.figures[key] = None
         b.say(sid, f"picture {shape.name or part}: {posixpath.basename(part)} is a format a browser cannot show "
                    f"(EMF, WMF, ...) or is damaged; not imported: export it as PNG and add it")
         return None
@@ -1491,7 +1743,7 @@ def _figure(b: _Build, shape: Shape, sid: str, ids: _Ids) -> dict | None:
     fid = ids.make(stem, "picture")
     path = _tmp_file(b, f"{fid}{suffix}", data)
     source = CommentedMap()
-    source["presentation"] = _home(b.pres.path)
+    source["presentation"] = _home(b.source_path or b.pres.path)
     source["part"] = part
     source["sha256"] = hashlib.sha256(data).hexdigest()
     source["bytes"] = len(data)
@@ -1502,7 +1754,7 @@ def _figure(b: _Build, shape: Shape, sid: str, ids: _Ids) -> dict | None:
     record = cache.add_image(b.out_dir, path, fid, source)
     if record["id"] != fid:                                   # figures/<fid> was taken already
         ids.taken.add(record["id"])
-    b.figures[part] = record
+    b.figures[key] = record
     b.count("figures")
     return record
 
@@ -1510,11 +1762,13 @@ def _figure(b: _Build, shape: Shape, sid: str, ids: _Ids) -> dict | None:
 def _plain_file(b: _Build, shape: Shape, sid: str) -> str | None:
     """A picture kept as a plain file under figures/ (a cover's hero, a rule, a connector, a decorative image)."""
     part = shape.media
-    if part in b.plain_files:
-        return b.plain_files[part]
-    got = _image_bytes(b, part)
+    flip = shape.flip if shape.flip else (False, False)
+    key = (part, flip)
+    if key in b.plain_files:
+        return b.plain_files[key]
+    got = _image_bytes(b, part, flip=flip)
     if got is None:
-        b.plain_files[part] = None
+        b.plain_files[key] = None
         b.say(sid, f"picture {shape.name or part}: {posixpath.basename(part)} is a format a browser cannot show; not imported")
         return None
     data, suffix = got
@@ -1525,8 +1779,8 @@ def _plain_file(b: _Build, shape: Shape, sid: str) -> str | None:
     while (root / name).exists():
         name, n = f"{stem}-{n}{suffix}", n + 1
     (root / name).write_bytes(data)
-    b.plain_files[part] = f"figures/{name}"
-    return b.plain_files[part]
+    b.plain_files[key] = f"figures/{name}"
+    return b.plain_files[key]
 
 
 def _is_page_number(b: _Build, shape: Shape, slide: Slide) -> bool:
@@ -1560,13 +1814,15 @@ def _classify(b: _Build, slide: Slide) -> dict:
     cite = next((s for s in rest if len(s.paras) == 1 and SOURCE_RE.match(s.paras[0].text) and s is not subtitle), None)
     others = [s for s in rest if s is not cite]
     figs, decor = [], []
-    shown: dict[str, int] = {}                               # the same image more than once on the slide: tiles, bullets
+    shown: dict[tuple, int] = {}                              # identical uncropped image repeated on a slide: tiles, bullets
     for s in pictures:
-        shown[_sha(b, s)] = shown.get(_sha(b, s), 0) + 1
+        ckey = (_sha(b, s), tuple(s.crop or ()), s.flip)
+        shown[ckey] = shown.get(ckey, 0) + 1
     for s in pictures:
+        ckey = (_sha(b, s), tuple(s.crop or ()), s.flip)
         thin = s.box is not None and min(s.box[2], s.box[3]) * b.k < THIN_PT
         small = s.box is not None and max(s.box[2], s.box[3]) * b.k < SMALL_PT
-        (decor if (s.decorative or thin or small or shown[_sha(b, s)] > 1) else figs).append(s)
+        (decor if (s.decorative or thin or small or shown[ckey] > 1) else figs).append(s)
     return {"title": title, "subtitle": subtitle, "cite": cite, "others": others, "figs": figs, "decor": decor,
             "tables": tables, "other": other}
 
@@ -1734,8 +1990,9 @@ def _image_extra(b: _Build, shape: Shape, sid: str, extras: CommentedSeq, used: 
     e["type"] = "image"
     e["src"] = src
     e["box"] = b.box(shape.box)
-    if shape.crop:
-        e["crop"] = _flow(shape.crop)
+    crop = _flip_crop(shape.crop, shape.flip)
+    if crop:
+        e["crop"] = _flow(crop)
     extras.append(e)
     b.count("decorations")
 
@@ -1788,20 +2045,22 @@ def _free_extras(b: _Build, slide: Slide, sid: str, c: dict, extras: CommentedSe
                 extras.append(e)
 
 
-def build(pres: Presentation, out_dir: Path, faithful: bool = True) -> tuple[CommentedMap, dict]:
+def build(pres: Presentation, out_dir: Path, faithful: bool = True, source_path: Path | None = None) -> tuple[CommentedMap, dict]:
     """The deck document for a presentation, its figure cache folders and plain files written under
     ``out_dir/figures/`` (and, faithful, its fonts and theme.yaml); returns (document, report).  ``faithful`` (the default)
     keeps every slide as it is (pptx_faithful.py); ``faithful=False`` maps slides onto liv's templates."""
     w, h = pres.page
     k = min(PAGE[0] / w, PAGE[1] / h)
-    b = _Build(pres=pres, out_dir=Path(out_dir), k=k, ox=(PAGE[0] - w * k) / 2, oy=(PAGE[1] - h * k) / 2, faithful=faithful)
+    display_path = Path(source_path) if source_path is not None else pres.path
+    b = _Build(pres=pres, out_dir=Path(out_dir), k=k, ox=(PAGE[0] - w * k) / 2, oy=(PAGE[1] - h * k) / 2,
+               source_path=display_path, faithful=faithful, converted_vectors=_convert_vectors(pres.media))
     doc = CommentedMap()
     doc["liv"] = 1
     first_title = next((_text_of(s) for sl in pres.slides for s in sl.shapes
                         if s.kind == "text" and s.ph in ("title", "ctrTitle")), None)
     meta = CommentedMap()
-    meta["title"] = (first_title or pres.path.stem).replace("\n", " ")
-    meta["imported_from"] = _home(pres.path)
+    meta["title"] = (first_title or display_path.stem).replace("\n", " ")
+    meta["imported_from"] = _home(display_path)
     meta["imported"] = dt.date.today().isoformat()
     doc["meta"] = meta
     slide_ids = _Ids()

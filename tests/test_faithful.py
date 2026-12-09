@@ -71,7 +71,7 @@ MASTER = f"""<?xml version="1.0"?><p:sldMaster {NS}><p:cSld><p:bg><p:bgPr>{solid
 </p:spTree></p:cSld>
 <p:txStyles><p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="4000" b="1"><a:solidFill><a:schemeClr val="tx2"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>
 <p:bodyStyle><a:lvl1pPr marL="342900" indent="-342900"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPts val="1000"/></a:spcBef><a:buChar char="&#8226;"/><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr>
-<a:lvl2pPr marL="742950" indent="-285750"><a:buChar char="&#8211;"/><a:defRPr sz="2000"/></a:lvl2pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>"""
+<a:lvl2pPr marL="742950" indent="-285750"><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buChar char="&#8211;"/><a:defRPr sz="2000"/></a:lvl2pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>"""
 
 LAYOUT = f"""<?xml version="1.0"?><p:sldLayout {NS}><p:cSld name="Content"><p:spTree>
 {sp("Logo", (880, 20, 50, 30), geom="ellipse", fill='<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>')}
@@ -217,7 +217,7 @@ def test_bullets_margins_and_spacing_are_inherited_from_the_master(imported):
     assert body["lines"][0]["bullet"] == "•" and body["lines"][0]["margin"] == 27 and body["lines"][0]["indent"] == -27
     assert body["lines"][1]["bullet"] == "–" and body["lines"][1]["margin"] == 58.5 and body["lines"][1]["size"] == 20
     assert body["style"]["size"] == 24 and body["style"]["leading"] == 1.08                # 90% of a single line (1.2 sizes)
-    assert body["lines"][0]["before"] == 10
+    assert "before" not in body["lines"][0] and body["lines"][1]["before"] == 6
 
 
 def test_shapes_gradients_shadows_rotation_arrows_and_style_references(imported):
