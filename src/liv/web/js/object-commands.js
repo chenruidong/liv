@@ -10,12 +10,71 @@ const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: 
 const FIGURE_TEMPLATES = new Set(["figure", "free", "last-week", "this-week", "overview", "point", "summary"]);
 const IMAGE_KEYS = ["crop", "radius", "shadow", "opacity", "rotate", "group", "step", "until"];
 
-export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove, step = () => 1, boxOf = el => el.box, theme = () => ({})}) {
+export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove, step = () => 1, boxOf = el => el.box, theme = () => ({}), deckKey = () => "", onCopy = null, onCut = null, onPaste = null}) {
   let clipboard = { items: [], sourceSlideId: null, wasCut: false }, style = null;
+  const consumedCuts = new Set();
   const at = el => current().id+"/"+el.id;
   const deco = (el, values) => ({op:"set_deco", at:at(el), deco:values,
     expect:Object.fromEntries(Object.keys(values).map(k => [k, el.original?.[k] ?? null]))});
   const copyable = e => !e.hint && !e.computed && (editableObject(e) || ((e.kind === "text" || e.kind === "image") && !!(e.box || boxOf(e))));
+
+  function snapshotElements(elements) {
+    return (elements || []).filter(copyable).map(e => {
+      const snap = structuredClone(e);
+      if (!isLine(e) && !snap.box) snap.box = boxOf(e)?.slice() || null;
+      return snap;
+    });
+  }
+  function collectElementAssets(items) {
+    const refs = new Set();
+    const shaRe = /sha256:[0-9a-f]{64}/g;
+    for (const el of items || []) {
+      if (!el || typeof el !== "object") continue;
+      if (typeof el.src === "string" && el.src && !el.src.startsWith("data:")) refs.add(el.src);
+      const orig = el.original && typeof el.original === "object" ? el.original : null;
+      if (orig) {
+        if (typeof orig.src === "string" && orig.src && !orig.src.startsWith("data:")) refs.add(orig.src);
+        if (typeof orig.poster === "string" && orig.poster && !orig.poster.startsWith("data:")) refs.add(orig.poster);
+        for (const f of ["html", "css", "js"]) {
+          if (typeof orig[f] === "string") for (const m of orig[f].match(shaRe) || []) refs.add(m);
+        }
+      }
+    }
+    return [...refs];
+  }
+  function applyAssetMap(items, assetMap) {
+    if (!assetMap || !Object.keys(assetMap).length) return items;
+    return (items || []).map(el => {
+      const copy = structuredClone(el);
+      if (typeof copy.src === "string" && assetMap[copy.src]) copy.src = assetMap[copy.src];
+      if (copy.original && typeof copy.original === "object") {
+        if (typeof copy.original.src === "string" && assetMap[copy.original.src]) copy.original.src = assetMap[copy.original.src];
+        if (typeof copy.original.poster === "string" && assetMap[copy.original.poster]) copy.original.poster = assetMap[copy.original.poster];
+        for (const f of ["html", "css", "js"]) {
+          if (typeof copy.original[f] === "string") {
+            let v = copy.original[f];
+            for (const [oldRef, newRef] of Object.entries(assetMap)) {
+              if (oldRef && oldRef !== newRef && v.includes(oldRef)) v = v.replaceAll(oldRef, newRef);
+            }
+            copy.original[f] = v;
+          }
+        }
+      }
+      return copy;
+    });
+  }
+  function pasteElements(items, { sourceDeckKey = null, sourceSlideId = null, wasCut = false, clipId = null, assetMap = null } = {}) {
+    const slide = current();
+    if (!slide || !items || !items.length) return;
+    const sameDeck = !sourceDeckKey || sourceDeckKey === deckKey();
+    const cutPending = wasCut && (!clipId || !consumedCuts.has(clipId));
+    const sameSlide = sameDeck && sourceSlideId === slide.id && !cutPending;
+    const offset = sameSlide ? 16 : 0;
+    const crossSlide = !sameDeck || sourceSlideId !== slide.id;
+    if (sameDeck && wasCut && !crossSlide && clipId) consumedCuts.add(clipId);
+    const mapped = sameDeck ? items : applyAssetMap(items, assetMap);
+    return paste(mapped, offset, offset, { crossSlide });
+  }
 
   function paste(items, dx=16, dy=16, { crossSlide = false } = {}) {
     const slide = current(), groups = new Map(), ids = [], ops = [];
@@ -114,16 +173,15 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
     if (act === "select-all") return selectMany(slide.elements.filter(e => groupable(e) && isOn(e, step())).map(e => e.id));
     if (act === "duplicate-selection") return elements.length ? paste(elements) : duplicateSlides();
     if (act === "copy" || act === "cut") {
-      const copied = elements.filter(copyable).map(e => {
-        const snap = structuredClone(e);
-        if (!isLine(e) && !snap.box) snap.box = boxOf(e)?.slice() || null;
-        return snap;
-      });
+      if (act === "copy" && onCopy) return onCopy();
+      if (act === "cut" && onCut) return onCut();
+      const copied = snapshotElements(elements);
       clipboard = { items: copied, sourceSlideId: slide.id, wasCut: act === "cut" };
       if (act === "cut" && copied.length === elements.length && unlocked.length === elements.length) return remove();
       return;
     }
     if (act === "paste") {
+      if (onPaste) return onPaste();
       const sameSlide = clipboard.sourceSlideId === slide.id && !clipboard.wasCut;
       const offset = sameSlide ? 16 : 0;
       const crossSlide = clipboard.sourceSlideId !== slide.id;
@@ -166,5 +224,5 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
     }
     if (ops.length) return op(ops);
   }
-  return {run,paste,deco};
+  return {run,paste,deco,snapshotElements,collectElementAssets,pasteElements};
 }

@@ -11,7 +11,7 @@ function fuzzy(name, query) {
   for (const c of query.toLowerCase()) { pos = name.toLowerCase().indexOf(c,pos+1); if (pos < 0) return false; }
   return true;
 }
-export function navigation({state,current,select,selectMany,picks,jump,action,op,commands,remove,renderFilm,setStep,openAnimation}) {
+export function navigation({state,current,select,selectMany,picks,jump,action,op,commands,remove,renderFilm,setStep,openAnimation,copySlides,cutSlides,pasteSlides}) {
   const chosen = new Set();
   let anchor = null, dragged = null, cursor = 0;
   const slides = () => state.deck.slides;
@@ -20,6 +20,14 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
     chosen.clear();
     if (range && start >= 0 && end >= 0) slides().slice(Math.min(start,end),Math.max(start,end)+1).forEach(s => chosen.add(s.id));
     else if (end >= 0) {anchor = id; chosen.add(id);}
+  }
+  function selectSlides(ids) {
+    const valid = (ids || []).filter(id => slides().some(s => s.id === id));
+    if (!valid.length) return;
+    chosen.clear();
+    anchor = valid[0];
+    valid.forEach(id => chosen.add(id));
+    jump(valid[0]);
   }
   function chooseSlide(id, range=false) {
     selectSlide(id, range);
@@ -40,6 +48,9 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   function slideAction(act) {
     const list = targets(); if (!list.length) return;
     if (act === "new-slide") return $("add-slide").click();
+    if (act === "copy-slides") return copySlides?.();
+    if (act === "cut-slides") return cutSlides?.();
+    if (act === "paste-slides") return pasteSlides?.();
     if (act === "move-up" || act === "move-down") {
       const dir = act === "move-up" ? -1 : 1;
       if (!slides()[list[0].index+dir] || !slides()[list.at(-1).index+dir]) return;
@@ -109,7 +120,7 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   $("thumbs").oncontextmenu = ev=>{
     const t = ev.target.closest(".thumb"); if (!t) return;
     if (!chosen.has(t.dataset.id)) chooseSlide(t.dataset.id);
-    openMenu(ev,[["New slide","new-slide"],["Duplicate","duplicate"],["Move up","move-up"],["Move down","move-down"],["Hide / show","hide"],["Delete","delete-slide"]].map(([name,a])=>[name,()=>slideAction(a)]));
+    openMenu(ev,[["New slide","new-slide"],["Copy","copy-slides"],["Cut","cut-slides"],["Paste","paste-slides"],["Duplicate","duplicate"],["Move up","move-up"],["Move down","move-down"],["Hide / show","hide"],["Delete","delete-slide"]].map(([name,a])=>[name,()=>slideAction(a)]));
   };
   function grid() {
     const dlg = $("slide-grid"), content = dlg.querySelector(".grid-content"); content.replaceChildren(); dlg.showModal();
@@ -163,6 +174,9 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   for (const [label,id] of [["Present","present"],["Phone remote","remote-btn"],["Properties","props-btn"],["Agent chat","agent-btn"],["New deck","menu-new"],["Open deck","menu-open"],["Save","save"],["Save As","menu-save-as"],["Export Public HTML","menu-export-html"],["Export PDF","export"],["Talk view","view"],["New slide","add-slide"],["Undo","undo"],["Redo","redo"]]) actions.set(label,()=>$(id)?.click());
   actions.set("Find and replace",findOpen); actions.set("Slide grid",grid);
   actions.set("Animation pane", () => openAnimation?.());
+  actions.set("Copy slide", () => copySlides?.());
+  actions.set("Cut slide", () => cutSlides?.());
+  actions.set("Paste slide", () => pasteSlides?.());
   function palette() {
     const dlg = $("palette"), input = $("palette-input"); dlg.showModal(); input.value=""; input.focus();
     function filter() {
@@ -173,5 +187,5 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
     input.onkeydown=e=>{if(e.key==="Enter") {e.preventDefault();$("palette-list").firstElementChild?.click();} if(e.key==="ArrowDown") $("palette-list").firstElementChild?.focus();};
   }
   for (const dlg of document.querySelectorAll("dialog")) dlg.querySelector("[data-close]").onclick = ()=>dlg.close();
-  return {chooseSlide,selectSlide,hasSelection,clearSelection,chosen,slideAction,layers,grid,palette,findOpen,refreshFind:()=>{if ($("find-dialog").open) find(0,false);}};
+  return {chooseSlide,selectSlide,selectSlides,hasSelection,clearSelection,targets,chosen,slideAction,layers,grid,palette,findOpen,refreshFind:()=>{if ($("find-dialog").open) find(0,false);}};
 }
