@@ -37,7 +37,8 @@
     <button id="present" class="btn" title="Open the projector window (P)">Present</button>
     <button id="remote-btn" class="btn tb-btn" title="Phone remote (R)"><span id="remote-dot"></span>Remote</button>
     <button id="props-btn" class="btn tb-btn is-active" title="Properties panel (⌘\)" aria-pressed="true">Properties</button>
-    <button id="agent-btn" class="btn tb-btn" title="Agent chat (⌘J)"><span id="agent-dot"></span>Agent</button>
+    <button id="agent-jobs-btn" class="pill agent-jobs-pill" type="button" hidden aria-expanded="false" aria-controls="agent-panel" title="Running &amp; background agent jobs: click to view, open, or stop tasks"><span id="agent-jobs-icon" class="agent-jobs-icon" aria-hidden="true"></span><span id="agent-jobs-label"></span></button>
+    <button id="agent-btn" class="btn tb-btn" title="Agent chat (⌘J) — closing keeps running jobs alive"><span id="agent-dot"></span>Agent</button>
     <button id="export" class="btn" title="Export the PDF (⌘E)">Export PDF</button>
     <a id="pdf" class="btn" target="_blank" rel="noopener" hidden>Open PDF</a>
     <button id="save" class="btn primary" title="Commit deck.yaml to git (⌘S)">Save</button>
@@ -139,23 +140,33 @@
     <div class="agent-head">
       <h3>Agent</h3>
       <select id="agent-select" class="btn small" aria-label="Agent CLI"></select>
-      <button id="agent-new" class="btn small" type="button" title="Start a new chat">New</button>
-      <button id="agent-close" class="btn small ghost" type="button" aria-label="Close agent chat">×</button>
+      <button id="agent-jobs-toggle" class="btn small agent-jobs-toggle" type="button" aria-pressed="false" title="View all running &amp; recent agent jobs"><span id="agent-jobs-toggle-dot" class="agent-jobs-toggle-dot" aria-hidden="true"></span><span id="agent-jobs-toggle-label">Jobs</span></button>
+      <button id="agent-new" class="btn small" type="button" title="Start a new task tab (running jobs keep running)">+ New</button>
+      <button id="agent-close" class="btn small ghost" type="button" aria-label="Hide agent panel" title="Hide panel (running jobs keep running)">×</button>
     </div>
-    <div id="agent-opts" class="agent-opts" hidden>
-      <select id="agent-model" class="btn small" aria-label="Agent model"></select>
-      <select id="agent-effort" class="btn small" aria-label="Agent effort"></select>
-    </div>
-    <div id="agent-sel" class="agent-sel">Sees: nothing selected</div>
-    <div id="agent-cfg-note" class="agent-cfg" hidden></div>
-    <div id="agent-messages" class="agent-messages"></div>
-    <div class="agent-compose">
-      <textarea id="agent-input" rows="2" placeholder="Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)"></textarea>
-      <div class="agent-actions">
-        <span class="muted">Edits appear live · ⌘Z undoes</span>
-        <span class="grow"></span>
-        <button id="agent-stop" class="btn small danger" type="button" hidden>Stop</button>
-        <button id="agent-send" class="btn small primary" type="button">Send</button>
+    <div id="agent-tabs" class="agent-tabs" role="tablist" aria-label="Agent tasks" hidden></div>
+    <div id="agent-jobs-view" class="agent-jobs-view" hidden></div>
+    <div id="agent-task-view" class="agent-task-view">
+      <div id="agent-opts" class="agent-opts" hidden>
+        <select id="agent-model" class="btn small" aria-label="Agent model"></select>
+        <select id="agent-effort" class="btn small" aria-label="Agent effort"></select>
+      </div>
+      <div id="agent-sel" class="agent-sel">Sees: nothing selected</div>
+      <div id="agent-cfg-note" class="agent-cfg" hidden></div>
+      <div id="agent-messages" class="agent-messages"></div>
+      <div class="agent-compose">
+        <div id="agent-running-bar" class="agent-running-bar" hidden>
+          <span class="agent-running-status"><span class="spin-dot"></span><span id="agent-running-text">Running…</span></span>
+          <span class="grow"></span>
+          <button id="agent-detach" class="btn small" type="button" title="Collapse this running job to a tab and start a new task">New task</button>
+          <button id="agent-stop" class="btn small danger" type="button" title="Stop only this running task">Stop</button>
+        </div>
+        <textarea id="agent-input" rows="2" placeholder="Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)"></textarea>
+        <div class="agent-actions">
+          <span class="muted">Edits appear live · ⌘Z undoes</span>
+          <span class="grow"></span>
+          <button id="agent-send" class="btn small primary" type="button">Send</button>
+        </div>
       </div>
     </div>
   </aside>

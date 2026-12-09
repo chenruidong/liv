@@ -1055,9 +1055,20 @@ class Session:
         chosen = body.get("agent")
         chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
         new_chat = bool(body.get("new_chat"))
+        new_task = bool(body.get("new_task"))
+        task_id = body.get("task_id")
+        task_id_str = str(task_id).strip() if isinstance(task_id, str) and task_id.strip() else None
         choice = {k: body[k] for k in ("model", "effort") if k in body}   # null or "" = Default
         try:
-            return self.agent.send(prompt, ctx=ctx, agent_name=chosen_str, new_chat=new_chat, **choice)
+            return self.agent.send(
+                prompt,
+                ctx=ctx,
+                agent_name=chosen_str,
+                new_chat=new_chat,
+                task_id=task_id_str,
+                new_task=new_task,
+                **choice,
+            )
         except RuntimeError as error:
             raise HttpError(409, str(error)) from None
         except ValueError as error:
@@ -1087,10 +1098,45 @@ class Session:
             raise HttpError(400, str(error)) from None
 
     def agent_cancel(self, body: dict) -> dict:
-        return self.agent.cancel()
+        task_id = body.get("task_id") if isinstance(body, dict) else None
+        task_id_str = str(task_id).strip() if isinstance(task_id, str) and task_id.strip() else None
+        all_tasks = bool(body.get("all")) if isinstance(body, dict) else False
+        try:
+            return self.agent.cancel(task_id=task_id_str, all_tasks=all_tasks)
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
 
     def agent_reset(self, body: dict) -> dict:
-        return self.agent.reset()
+        task_id = body.get("task_id") if isinstance(body, dict) else None
+        task_id_str = str(task_id).strip() if isinstance(task_id, str) and task_id.strip() else None
+        try:
+            return self.agent.reset(task_id=task_id_str)
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+
+    def agent_task_new(self, body: dict) -> dict:
+        title = body.get("title") if isinstance(body, dict) else None
+        select = bool(body.get("select", True)) if isinstance(body, dict) else True
+        out = self.agent.create_task(title=title if isinstance(title, str) else None, select=select)
+        self.agent_warm({})
+        return out
+
+    def agent_task_select(self, body: dict) -> dict:
+        task_id = body.get("task_id") if isinstance(body, dict) else None
+        try:
+            return self.agent.select_task(str(task_id or ""))
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
+
+    def agent_task_close(self, body: dict) -> dict:
+        task_id = body.get("task_id") if isinstance(body, dict) else None
+        force = bool(body.get("force")) if isinstance(body, dict) else False
+        try:
+            return self.agent.close_task(str(task_id or ""), force=force)
+        except RuntimeError as error:
+            raise HttpError(409, str(error)) from None
+        except ValueError as error:
+            raise HttpError(400, str(error)) from None
 
     def agent_warm(self, body: dict) -> dict:
         with self.lock:
@@ -2168,6 +2214,9 @@ def build_app(session: Session) -> App:
     app.post["/api/agent/reset"] = _post_wrap(session.agent_reset)
     app.post["/api/agent/warm"] = _post_wrap(session.agent_warm)
     app.post["/api/agent/choose"] = _post_wrap(session.agent_choose)
+    app.post["/api/agent/task/new"] = _post_wrap(session.agent_task_new)
+    app.post["/api/agent/task/select"] = _post_wrap(session.agent_task_select)
+    app.post["/api/agent/task/close"] = _post_wrap(session.agent_task_close)
     app.get["/api/agent/models"] = session.agent_models
 
     def events(handler, query):

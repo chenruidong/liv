@@ -1067,26 +1067,169 @@ class _WarmAgyWorker:
                 pass
 
 
+MAX_TASKS = 24
+MAX_IDLE_WARM = 3
+
+
+def _task_title_from_prompt(prompt: str, fallback: str = "New task") -> str:
+    clean = " ".join(str(prompt or "").split())
+    if not clean:
+        return fallback
+    if len(clean) <= 44:
+        return clean
+    cut = clean[:43].rsplit(" ", 1)[0]
+    if len(cut) < 20:
+        cut = clean[:43]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+class _AgentTask:
+    """One independent agent conversation / job tab managed by :class:`AgentRunner`."""
+
+    def __init__(self, task_id: str, *, title: str = "New task", agent_name: str | None = None):
+        self.id = task_id
+        self.title = title
+        self.custom_title = title != "New task"
+        self.created_at = _now()
+        self.updated_at = self.created_at
+        self.updated_mono = time.monotonic()
+        self.started_at: float | None = None
+        self.agent_name: str | None = agent_name
+        self.selection: str = ""
+        self.messages: list[dict[str, Any]] = []
+        self.sessions: dict[str, str] = {}
+        self.running: bool = False
+        self.status: str = "idle"                     # "idle" | "running" | "done" | "error" | "cancelled"
+        self.activity: str = ""
+        self.error: str | None = None
+        self.unread: bool = False
+        self._proc: subprocess.Popen | None = None
+        self._warm: _WarmAgyWorker | None = None
+        self._warm_lock = threading.Lock()
+        self._cancelled: bool = False
+        self._thread: threading.Thread | None = None
+
+
 class AgentRunner:
-    """Manages one chat session, optional warm ``agy`` worker, and active CLI subprocess for a Liv :class:`Session`."""
+    """Manages one or more concurrent agent task tabs, warm ``agy`` workers, and CLI subprocesses for a Liv :class:`Session`."""
 
     def __init__(self, on_change: Callable[[], None], apply_ops: Callable[[list[dict[str, Any]]], dict] | None = None):
         self._lock = threading.RLock()
         self._on_change = on_change
         self._apply_ops = apply_ops
-        self.messages: list[dict[str, Any]] = []
-        self.sessions: dict[str, str] = {}              # agent_name -> CLI conversation/session id
         self._choices: dict[str, Any] = load_choices()  # the panel's agent, model and effort (cache dir)
         self.active_agent: str | None = self._choices.get("agent")
-        self.running: bool = False
-        self._proc: subprocess.Popen | None = None
-        self._warm: _WarmAgyWorker | None = None
+        self._tasks: dict[str, _AgentTask] = {}
+        self._task_seq: int = 0
+        self._active_task_id: str = ""
+        self._idle_warm: _WarmAgyWorker | None = None
+        self._idle_warm_lock = threading.Lock()
         self._warm_disabled: set[tuple] = set()
-        self._warm_lock = threading.Lock()
         self._catalogs: dict[tuple, tuple[float, dict[str, Any]]] = {}
         self._catalog_lock = threading.Lock()
-        self._cancelled: bool = False
-        self._thread: threading.Thread | None = None
+        initial = self._new_task_locked()
+        self._active_task_id = initial.id
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return any(t.running for t in self._tasks.values())
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._active_task_locked().messages
+
+    @property
+    def sessions(self) -> dict[str, str]:
+        with self._lock:
+            return self._active_task_locked().sessions
+
+    def _new_task_locked(self, title: str | None = None) -> _AgentTask:
+        self._task_seq += 1
+        tid = f"t{self._task_seq}-{uuid.uuid4().hex[:6]}"
+        clean_title = title.strip() if isinstance(title, str) and title.strip() else "New task"
+        task = _AgentTask(tid, title=clean_title, agent_name=self.active_agent)
+        self._tasks[tid] = task
+        return task
+
+    def _prune_tasks_locked(self) -> list[_AgentTask]:
+        removed: list[_AgentTask] = []
+        if len(self._tasks) <= MAX_TASKS:
+            return removed
+        candidates = [
+            t for t in self._tasks.values()
+            if not t.running and t.id != self._active_task_id
+        ]
+        candidates.sort(key=lambda t: t.updated_mono)
+        while len(self._tasks) > MAX_TASKS and candidates:
+            victim = candidates.pop(0)
+            popped = self._tasks.pop(victim.id, None)
+            if popped is not None:
+                removed.append(popped)
+        return removed
+
+    def _active_task_locked(self) -> _AgentTask:
+        task = self._tasks.get(self._active_task_id)
+        if task is not None:
+            return task
+        if self._tasks:
+            self._active_task_id = next(iter(self._tasks))
+            return self._tasks[self._active_task_id]
+        fresh = self._new_task_locked()
+        self._active_task_id = fresh.id
+        return fresh
+
+    def create_task(self, title: str | None = None, *, select: bool = True) -> dict[str, Any]:
+        """Create a new idle task tab without disturbing any running jobs."""
+        with self._lock:
+            task = self._new_task_locked(title=title)
+            if select:
+                self._active_task_id = task.id
+            pruned = self._prune_tasks_locked()
+            task_id = task.id
+        for old in pruned:
+            self._close_task_warm(old)
+        self._notify()
+        return {"ok": True, "task_id": task_id}
+
+    def select_task(self, task_id: str) -> dict[str, Any]:
+        """Switch the active task tab and clear its unread marker."""
+        tid = str(task_id or "").strip()
+        with self._lock:
+            task = self._tasks.get(tid)
+            if task is None:
+                raise ValueError(f"unknown task {tid!r}")
+            self._active_task_id = tid
+            task.unread = False
+        self._notify()
+        return {"ok": True, "task_id": tid}
+
+    def close_task(self, task_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Close a task tab. Refuses while the task is running unless ``force=True`` so work is never stopped accidentally."""
+        tid = str(task_id or "").strip()
+        with self._lock:
+            task = self._tasks.get(tid)
+            if task is None:
+                raise ValueError(f"unknown task {tid!r}")
+            if task.running and not force:
+                raise RuntimeError("this task is still running; stop it first or keep it running in its tab")
+            was_running = task.running
+        if was_running and force:
+            self.cancel(task_id=tid)
+        with self._lock:
+            removed = self._tasks.pop(tid, None)
+            if not self._tasks:
+                fresh = self._new_task_locked()
+                self._active_task_id = fresh.id
+            elif self._active_task_id == tid or self._active_task_id not in self._tasks:
+                self._active_task_id = list(self._tasks.keys())[-1]
+                self._tasks[self._active_task_id].unread = False
+            active_id = self._active_task_id
+        if removed is not None:
+            self._close_task_warm(removed)
+        self._notify()
+        return {"ok": True, "closed": tid, "active_task_id": active_id}
 
     def _notify(self) -> None:
         try:
@@ -1145,8 +1288,6 @@ class AgentRunner:
         effort = (str(effort).strip().lower() or None) if effort is not None else None
         eff = effective_profile(profile, model, effort, self.catalog(profile)) if (model or effort) else profile
         with self._lock:
-            if self.running and (name != (self.active_agent or cfg["default"]) or {"model": model, "effort": effort} != current):
-                raise RuntimeError("an agent turn is running; change the agent, model or effort when it finishes")
             self.active_agent = name
             agents = dict(self._choices.get("agents") or {})
             agents[name] = {"model": model, "effort": effort}
@@ -1199,19 +1340,58 @@ class AgentRunner:
             "agents": [self._agent_entry(a, self.catalog(a, discover=False)) for a in cfg["agents"].values()],
         }
 
+    def _task_snapshot_locked(self, task: _AgentTask, default_agent: str) -> dict[str, Any]:
+        msgs = copy.deepcopy(task.messages[-MAX_MESSAGES:])
+        last_asst = next((m for m in reversed(msgs) if m.get("role") == "assistant"), None)
+        last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+        preview = ""
+        if last_asst:
+            preview = str(last_asst.get("error") or last_asst.get("text") or "").strip()
+        return {
+            "id": task.id,
+            "title": task.title,
+            "status": task.status,
+            "running": task.running,
+            "activity": task.activity,
+            "error": task.error,
+            "agent": task.agent_name or default_agent,
+            "selection": task.selection,
+            "created_at": task.created_at,
+            "updated_at": task.updated_at,
+            "started_at": task.started_at,
+            "unread": task.unread,
+            "message_count": len(task.messages),
+            "last_prompt": str((last_user or {}).get("text") or ""),
+            "last_preview": preview[:180],
+            "last_duration_s": (last_asst or {}).get("duration_s"),
+            "last_model": (last_asst or {}).get("cli_model") or (last_asst or {}).get("args_model") or (last_asst or {}).get("model"),
+            "last_effort": (last_asst or {}).get("args_effort") or (last_asst or {}).get("effort"),
+            "messages": msgs,
+            "sessions": dict(task.sessions),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         cfg = self.config_info()
         with self._lock:
+            active = self._active_task_locked()
+            tasks = [self._task_snapshot_locked(t, cfg["active"]) for t in self._tasks.values()]
+            running_count = sum(1 for t in self._tasks.values() if t.running)
+            unread_count = sum(1 for t in self._tasks.values() if t.unread)
             return {
-                "running": self.running,
+                "running": active.running,
+                "any_running": running_count > 0,
+                "running_count": running_count,
+                "unread_count": unread_count,
+                "active_task_id": active.id,
                 "active_agent": cfg["active"],
                 "default_agent": cfg["default"],
                 "config_path": cfg["config_path"],
                 "config_exists": cfg["config_exists"],
                 "config_error": cfg["config_error"],
                 "agents": cfg["agents"],
-                "sessions": dict(self.sessions),
-                "messages": copy.deepcopy(self.messages[-MAX_MESSAGES:]),
+                "sessions": dict(active.sessions),
+                "messages": copy.deepcopy(active.messages[-MAX_MESSAGES:]),
+                "tasks": tasks,
             }
 
     def _warm_key(self, profile: dict[str, Any], ctx: dict[str, Any]) -> tuple[tuple, list[str], str, dict[str, str]]:
@@ -1244,30 +1424,78 @@ class AgentRunner:
                 env[str(k)] = str(v)
         return env
 
-    def _ensure_warm(self, profile: dict[str, Any], ctx: dict[str, Any]) -> _WarmAgyWorker | None:
+    def _ensure_warm(self, task: _AgentTask, profile: dict[str, Any], ctx: dict[str, Any]) -> _WarmAgyWorker | None:
         if not self._should_use_warm(profile, ctx):
             return None
         key, argv, cwd, env = self._warm_key(profile, ctx)
-        with self._lock:                                    # (taken before _warm_lock, as send() does)
-            prior = self.sessions.get(profile["name"])
-        with self._warm_lock:
-            if self._warm is not None and self._warm.key == key and self._warm.is_alive():
-                return self._warm
-            if self._warm is not None:
-                self._warm.close()
-                self._warm = None
+        with self._lock:                                    # (taken before _warm_lock, never the reverse)
+            if task._cancelled:
+                return None
+            prior = task.sessions.get(profile["name"])
+        with task._warm_lock:
+            if task._warm is not None and task._warm.key == key and task._warm.is_alive():
+                return task._warm
+            if not prior:
+                with self._idle_warm_lock:
+                    if self._idle_warm is not None and self._idle_warm.key == key and self._idle_warm.is_alive():
+                        claimed = self._idle_warm
+                        self._idle_warm = None
+                    else:
+                        claimed = None
+                if claimed is not None:
+                    if task._warm is not None:
+                        task._warm.close()
+                    task._warm = claimed
+                    return claimed
+            if task._warm is not None:
+                task._warm.close()
+                task._warm = None
             if prior:                                       # another model for the same chat: agy -r keeps it
                 argv = build_warm_agy_command(profile, path_env=env["PATH"], resume=prior)
             worker = _WarmAgyWorker(key, argv, cwd, env, resumed=bool(prior))
             if worker.start():
-                self._warm = worker
+                with self._lock:
+                    cancelled = task._cancelled
+                if cancelled:
+                    worker.close()
+                    return None
+                task._warm = worker
                 return worker
             self._warm_disabled.add(key)
             return None
 
+    def _ensure_idle_warm(self, profile: dict[str, Any], ctx: dict[str, Any]) -> _WarmAgyWorker | None:
+        if not self._should_use_warm(profile, ctx):
+            return None
+        key, argv, cwd, env = self._warm_key(profile, ctx)
+        with self._idle_warm_lock:
+            if self._idle_warm is not None and self._idle_warm.key == key and self._idle_warm.is_alive():
+                return self._idle_warm
+            if self._idle_warm is not None:
+                self._idle_warm.close()
+                self._idle_warm = None
+            worker = _WarmAgyWorker(key, argv, cwd, env, resumed=False)
+            if worker.start():
+                self._idle_warm = worker
+                return worker
+            self._warm_disabled.add(key)
+            return None
+
+    def _trim_idle_warm_workers(self) -> None:
+        to_close: list[_AgentTask] = []
+        with self._lock:
+            idle_warm_tasks = [
+                t for t in self._tasks.values()
+                if not t.running and t._warm is not None and t.id != self._active_task_id
+            ]
+            if len(idle_warm_tasks) > MAX_IDLE_WARM:
+                idle_warm_tasks.sort(key=lambda t: t.updated_mono)
+                to_close = idle_warm_tasks[: len(idle_warm_tasks) - MAX_IDLE_WARM]
+        for t in to_close:
+            self._close_task_warm(t)
+
     def prewarm(self, ctx: dict[str, Any], agent_name: str | None = None) -> bool:
-        """Pre-spawn the warm ``agy`` worker in the background (e.g. when the user opens the Agent panel),
-        with the panel's stored model / effort so the first turn finds it ready."""
+        """Pre-spawn a warm ``agy`` worker in the background so the next turn or new task finds it ready."""
         cfg = load_config()
         chosen = (agent_name or self.active_agent or cfg["default"]).strip()
         profile = cfg["agents"].get(chosen)
@@ -1275,13 +1503,18 @@ class AgentRunner:
             return False
 
         def bg() -> None:
-            if self.running:
-                return
             try:
                 eff = self.effective(profile)
             except ValueError:
                 return
-            self._ensure_warm(eff, ctx)
+            with self._lock:
+                active = self._active_task_locked()
+                active_has_session = bool(active.sessions.get(eff["name"]))
+                active_running = active.running
+            if active_has_session and not active_running:
+                self._ensure_warm(active, eff, ctx)
+            else:
+                self._ensure_idle_warm(eff, ctx)
 
         threading.Thread(target=bg, daemon=True).start()
         return True
@@ -1293,10 +1526,16 @@ class AgentRunner:
         ctx: dict[str, Any],
         agent_name: str | None = None,
         new_chat: bool = False,
+        task_id: str | None = None,
+        new_task: bool = False,
         **choice: Any,
     ) -> dict[str, Any]:
-        """Start one turn.  ``model`` / ``effort`` keyword arguments (``None`` = Default) are stored as the panel's
-        choice first; without them the stored choice applies."""
+        """Start one turn in ``task_id`` (or the active task, or a new task when ``new_task=True``).
+
+        Other tasks may continue running concurrently in the background.
+        ``model`` / ``effort`` keyword arguments (``None`` = Default) are stored as the panel's choice first;
+        without them the stored choice applies.
+        """
         text = str(prompt or "").strip()
         if not text:
             raise ValueError("prompt cannot be empty")
@@ -1310,41 +1549,79 @@ class AgentRunner:
                 f"agent CLI {profile.get('command')!r} was not found on PATH; "
                 f"install it or configure another CLI in {cfg['config_path']}"
             )
-        with self._lock:
-            if self.running:
-                raise RuntimeError("an agent turn is already running; wait for it to finish or click Stop")
         picked = {k: choice[k] for k in ("model", "effort") if k in choice}
         if picked:
             self.choose(chosen_name, **picked)
         eff = self.effective(profile)
         ch = eff.get("choice") or {"model": None, "effort": None}
 
+        close_old_warm_task: _AgentTask | None = None
+        pruned: list[_AgentTask] = []
         with self._lock:
-            if self.running:
-                raise RuntimeError("an agent turn is already running; wait for it to finish or click Stop")
-            if new_chat:
-                self.messages.clear()
-                self.sessions.clear()
-                self._close_warm()
+            tid = str(task_id or "").strip() or None
+            if new_task:
+                task = self._new_task_locked()
+                self._active_task_id = task.id
+                pruned = self._prune_tasks_locked()
+            elif tid is not None:
+                task = self._tasks.get(tid)
+                if task is None:
+                    raise ValueError(f"unknown task {tid!r}")
+                if task.running:
+                    raise RuntimeError("this task is already running; open a new tab to send another command, or stop this task")
+                if new_chat:
+                    task.messages.clear()
+                    task.sessions.clear()
+                    task.title = "New task"
+                    task.custom_title = False
+                    task.status = "idle"
+                    task.error = None
+                    close_old_warm_task = task
+                self._active_task_id = task.id
+                task.unread = False
+            else:
+                task = self._active_task_locked()
+                if new_chat:
+                    if task.running:
+                        # Never stop a running task when starting a new chat: spin up a fresh tab alongside it
+                        task = self._new_task_locked()
+                        self._active_task_id = task.id
+                        pruned = self._prune_tasks_locked()
+                    else:
+                        task.messages.clear()
+                        task.sessions.clear()
+                        task.title = "New task"
+                        task.custom_title = False
+                        task.status = "idle"
+                        task.error = None
+                        close_old_warm_task = task
+                elif task.running:
+                    raise RuntimeError("this task is already running; open a new tab to send another command, or stop this task")
+
             self.active_agent = chosen_name
-            prior_session = self.sessions.get(chosen_name)
+            prior_session = task.sessions.get(chosen_name)
             first_turn = not bool(prior_session)
 
+            if not task.custom_title and not any(m.get("role") == "user" for m in task.messages):
+                task.title = _task_title_from_prompt(text)
+
+            now_iso = _now()
             user_msg = {
                 "id": uuid.uuid4().hex[:10],
                 "role": "user",
                 "text": text,
                 "agent": chosen_name,
                 "selection": ctx.get("selection_chip") or "",
-                "at": _now(),
+                "at": now_iso,
             }
+            init_activity = f"Thinking ({profile.get('label') or chosen_name})…"
             asst_msg = {
                 "id": uuid.uuid4().hex[:10],
                 "role": "assistant",
                 "text": "",
                 "agent": chosen_name,
                 "status": "running",
-                "activity": f"Thinking ({profile.get('label') or chosen_name})…",
+                "activity": init_activity,
                 "error": None,
                 "duration_s": None,
                 "first_output_s": None,
@@ -1355,38 +1632,84 @@ class AgentRunner:
                 "args_model": eff.get("model"),
                 "args_effort": eff.get("effort"),
                 "cli_model": None,
-                "at": _now(),
+                "at": now_iso,
             }
-            self.messages.append(user_msg)
-            self.messages.append(asst_msg)
-            self.messages = self.messages[-MAX_MESSAGES:]
-            self.running = True
-            self._cancelled = False
+            task.messages.append(user_msg)
+            task.messages.append(asst_msg)
+            task.messages = task.messages[-MAX_MESSAGES:]
+            task.agent_name = chosen_name
+            task.selection = ctx.get("selection_chip") or ""
+            task.running = True
+            task.status = "running"
+            task.activity = init_activity
+            task.error = None
+            task.unread = False
+            task.started_at = time.time()
+            task.updated_at = now_iso
+            task.updated_mono = time.monotonic()
+            task._cancelled = False
             msg_id = asst_msg["id"]
+            out_task_id = task.id
+
+        if close_old_warm_task is not None:
+            self._close_task_warm(close_old_warm_task)
+        for old in pruned:
+            self._close_task_warm(old)
 
         self._notify()
 
         t = threading.Thread(
             target=self._run_worker,
-            args=(msg_id, eff, text, first_turn, prior_session, ctx),
+            args=(task, msg_id, eff, text, first_turn, prior_session, ctx),
             daemon=True,
         )
         with self._lock:
-            self._thread = t
+            task._thread = t
         t.start()
-        return {"ok": True, "message_id": msg_id, "agent": chosen_name}
+        return {"ok": True, "task_id": out_task_id, "message_id": msg_id, "agent": chosen_name}
 
-    def _update_message(self, msg_id: str, **updates: Any) -> None:
+    def _update_message(self, task: _AgentTask, msg_id: str, **updates: Any) -> None:
         with self._lock:
-            for m in reversed(self.messages):
+            for m in reversed(task.messages):
                 if m.get("id") == msg_id:
                     m.update(updates)
                     break
+            if "activity" in updates:
+                task.activity = str(updates["activity"] or "")
+            task.updated_at = _now()
+            task.updated_mono = time.monotonic()
         self._notify()
 
-    def _mark_first_output(self, msg_id: str, t0: float) -> None:
+    def _finish_task(
+        self,
+        task: _AgentTask,
+        msg_id: str,
+        *,
+        text: str,
+        status: str,
+        error: str | None,
+        elapsed: float,
+    ) -> None:
         with self._lock:
-            for m in reversed(self.messages):
+            for m in reversed(task.messages):
+                if m.get("id") == msg_id:
+                    m.update(text=text, status=status, activity="", error=error, duration_s=elapsed)
+                    break
+            task.running = False
+            task.status = status
+            task.activity = ""
+            task.error = error
+            task.started_at = None
+            task.updated_at = _now()
+            task.updated_mono = time.monotonic()
+            if self._active_task_id != task.id and status in ("done", "error"):
+                task.unread = True
+        self._trim_idle_warm_workers()
+        self._notify()
+
+    def _mark_first_output(self, task: _AgentTask, msg_id: str, t0: float) -> None:
+        with self._lock:
+            for m in reversed(task.messages):
                 if m.get("id") == msg_id:
                     m["first_output_s"] = round(time.monotonic() - t0, 2)
                     break
@@ -1403,6 +1726,7 @@ class AgentRunner:
 
     def _run_worker(
         self,
+        task: _AgentTask,
         msg_id: str,
         profile: dict[str, Any],
         user_text: str,
@@ -1411,19 +1735,35 @@ class AgentRunner:
         ctx: dict[str, Any],
     ) -> None:
         t0 = time.monotonic()
+        with self._lock:
+            if task._cancelled:
+                cancelled_early = True
+            else:
+                cancelled_early = False
+        if cancelled_early:
+            self._finish_task(task, msg_id, text="", status="cancelled", error=None, elapsed=round(time.monotonic() - t0, 1))
+            return
 
         # Fast path: persistent warm `agy` stream-json process (0 ms cold start on turns 2+ or when pre-warmed)
-        warm = self._ensure_warm(profile, ctx)
+        warm = self._ensure_warm(task, profile, ctx)
         if warm is not None:
-            self._run_warm_turn(msg_id, profile, warm, user_text, ctx, t0)
+            self._run_warm_turn(task, msg_id, profile, warm, user_text, ctx, t0)
+            return
+
+        with self._lock:
+            if task._cancelled:
+                cancelled_early = True
+        if cancelled_early:
+            self._finish_task(task, msg_id, text="", status="cancelled", error=None, elapsed=round(time.monotonic() - t0, 1))
             return
 
         # Standard one-shot CLI path (`agy` fallback, `claude`, `codex`, `custom`)
         full_prompt = build_prompt(ctx, user_text, first_turn=first_turn)
-        self._run_oneshot_turn(msg_id, profile, full_prompt, prior_session, ctx, t0)
+        self._run_oneshot_turn(task, msg_id, profile, full_prompt, prior_session, ctx, t0)
 
     def _run_warm_turn(
         self,
+        task: _AgentTask,
         msg_id: str,
         profile: dict[str, Any],
         warm: _WarmAgyWorker,
@@ -1433,7 +1773,7 @@ class AgentRunner:
     ) -> None:
         first_turn = warm.turns == 0 and not warm.resumed
         if warm.cli_model:
-            self._update_message(msg_id, cli_model=warm.cli_model)
+            self._update_message(task, msg_id, cli_model=warm.cli_model)
         outline_sig = json.dumps(ctx.get("outline") or [], ensure_ascii=False, separators=(",", ":"))
         theme_sig = json.dumps(ctx.get("theme") or {}, ensure_ascii=False, separators=(",", ":"))
         prompt = build_prompt(
@@ -1456,37 +1796,43 @@ class AgentRunner:
                 changed = True
                 if not first_out[0]:
                     first_out[0] = True
-                    self._mark_first_output(msg_id, t0)
+                    self._mark_first_output(task, msg_id, t0)
             if "activity" in parsed:
                 changed = True
             if not changed:
                 return
             is_ops = _looks_like_ops_payload(streamed_buf[0])
             with self._lock:
-                for m in reversed(self.messages):
+                for m in reversed(task.messages):
                     if m.get("id") == msg_id:
                         if is_ops:
                             m["activity"] = "Preparing edits…"
+                            task.activity = "Preparing edits…"
                         else:
                             m["text"] = streamed_buf[0]
                             if "activity" in parsed:
                                 m["activity"] = parsed["activity"]
+                                task.activity = str(parsed["activity"] or "")
                         break
+                task.updated_at = _now()
+                task.updated_mono = time.monotonic()
             self._notify()
 
+        display_text = ""
+        stream_error: str | None = None
         try:
             display_text, stream_error, used_tools = warm.send_turn(prompt, on_event)
             # If the agent returned a direct liv-ops block, apply it in-process (1 ms, 1 Cmd+Z undo)
-            if not stream_error and not self._cancelled:
+            if not stream_error and not task._cancelled:
                 extracted = extract_liv_ops(display_text)
                 if extracted is not None:
                     ops_list, reply_text = extracted
                     if ops_list:
-                        self._update_message(msg_id, activity="Applying edits…")
+                        self._update_message(task, msg_id, activity="Applying edits…")
                         res, apply_err = self._apply_direct_ops(ops_list)
-                        if apply_err and warm.is_alive() and not self._cancelled:
+                        if apply_err and warm.is_alive() and not task._cancelled:
                             # One fast self-repair turn inside the same warm session
-                            self._update_message(msg_id, activity="Fixing op error…")
+                            self._update_message(task, msg_id, activity="Fixing op error…")
                             streamed_buf[0] = ""
                             repair_prompt = (
                                 f"Applying your liv-ops failed with: {apply_err}\n"
@@ -1508,24 +1854,24 @@ class AgentRunner:
                         display_text = reply_text
         except Exception as exc:  # noqa: BLE001
             display_text, stream_error = "", str(exc)
-            self._close_warm()
+            self._close_task_warm(task)
         finally:
             with self._lock:
-                was_cancelled = self._cancelled
-                self.running = False
+                was_cancelled = task._cancelled
                 if warm.conversation_id and not was_cancelled:
-                    self.sessions[profile["name"]] = warm.conversation_id
+                    task.sessions[profile["name"]] = warm.conversation_id
 
         elapsed = round(time.monotonic() - t0, 1)
         if was_cancelled:
-            self._update_message(msg_id, text=display_text, status="cancelled", activity="", error=None, duration_s=elapsed)
+            self._finish_task(task, msg_id, text=display_text, status="cancelled", error=None, elapsed=elapsed)
         elif stream_error:
-            self._update_message(msg_id, text=display_text, status="error", activity="", error=stream_error, duration_s=elapsed)
+            self._finish_task(task, msg_id, text=display_text, status="error", error=stream_error, elapsed=elapsed)
         else:
-            self._update_message(msg_id, text=display_text or "(done)", status="done", activity="", error=None, duration_s=elapsed)
+            self._finish_task(task, msg_id, text=display_text or "(done)", status="done", error=None, elapsed=elapsed)
 
     def _run_oneshot_turn(
         self,
+        task: _AgentTask,
         msg_id: str,
         profile: dict[str, Any],
         full_prompt: str,
@@ -1563,17 +1909,20 @@ class AgentRunner:
                 env=env,
             )
             with self._lock:
-                self._proc = proc
+                task._proc = proc
+                cancelled_now = task._cancelled
+            if cancelled_now:
+                self._terminate_proc(proc)
         except OSError as exc:
             with self._lock:
-                self.running = False
-                self._proc = None
-            self._update_message(
+                task._proc = None
+            self._finish_task(
+                task,
                 msg_id,
+                text="",
                 status="error",
-                activity="",
                 error=f"failed to start {argv[0]}: {exc}",
-                duration_s=round(time.monotonic() - t0, 1),
+                elapsed=round(time.monotonic() - t0, 1),
             )
             return
 
@@ -1598,6 +1947,7 @@ class AgentRunner:
         err_thread = threading.Thread(target=drain_stderr, daemon=True)
         err_thread.start()
 
+        rc = 0
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
@@ -1608,10 +1958,10 @@ class AgentRunner:
                     if parsed.get("session_id"):
                         captured_sid = parsed["session_id"]
                     if parsed.get("model"):
-                        self._update_message(msg_id, cli_model=parsed["model"])
+                        self._update_message(task, msg_id, cli_model=parsed["model"])
                     if (parsed.get("text_delta") or parsed.get("final_text")) and not first_out:
                         first_out = True
-                        self._mark_first_output(msg_id, t0)
+                        self._mark_first_output(task, msg_id, t0)
                     if parsed.get("text_delta"):
                         streamed_text += parsed["text_delta"]
                         changed = True
@@ -1628,51 +1978,40 @@ class AgentRunner:
                     if changed:
                         is_ops = _looks_like_ops_payload(streamed_text)
                         with self._lock:
-                            for m in reversed(self.messages):
+                            for m in reversed(task.messages):
                                 if m.get("id") == msg_id:
                                     if is_ops:
                                         m["activity"] = "Preparing edits…"
+                                        task.activity = "Preparing edits…"
                                     else:
                                         m["text"] = streamed_text
                                         if "activity" in parsed:
                                             m["activity"] = parsed["activity"]
+                                            task.activity = str(parsed["activity"] or "")
                                     break
+                            task.updated_at = _now()
+                            task.updated_mono = time.monotonic()
                         self._notify()
             rc = proc.wait()
         finally:
             err_thread.join(timeout=1.0)
             with self._lock:
-                was_cancelled = self._cancelled
-                self._proc = None
-                self.running = False
+                was_cancelled = task._cancelled
+                task._proc = None
                 if captured_sid and not was_cancelled:
-                    self.sessions[profile["name"]] = captured_sid
+                    task.sessions[profile["name"]] = captured_sid
 
         elapsed = round(time.monotonic() - t0, 1)
         display_text = (final_text if (final_text and len(final_text) >= len(streamed_text)) else streamed_text).strip()
 
         if was_cancelled:
-            self._update_message(
-                msg_id,
-                text=display_text,
-                status="cancelled",
-                activity="",
-                error=None,
-                duration_s=elapsed,
-            )
+            self._finish_task(task, msg_id, text=display_text, status="cancelled", error=None, elapsed=elapsed)
             return
 
         if stream_error or rc != 0:
             err_tail = "\n".join(ln for ln in stderr_lines[-6:] if ln.strip())
             err_msg = stream_error or err_tail or f"{profile['name']} exited with code {rc}"
-            self._update_message(
-                msg_id,
-                text=display_text,
-                status="error",
-                activity="",
-                error=err_msg,
-                duration_s=elapsed,
-            )
+            self._finish_task(task, msg_id, text=display_text, status="error", error=err_msg, elapsed=elapsed)
             return
 
         # Support fast direct liv-ops from claude / codex / one-shot agy too!
@@ -1680,15 +2019,16 @@ class AgentRunner:
         if extracted is not None:
             ops_list, reply_text = extracted
             if ops_list:
+                self._update_message(task, msg_id, activity="Applying edits…")
                 res, apply_err = self._apply_direct_ops(ops_list)
                 if apply_err:
-                    self._update_message(
+                    self._finish_task(
+                        task,
                         msg_id,
                         text=reply_text or "",
                         status="error",
-                        activity="",
                         error=f"Edit rejected: {apply_err}",
-                        duration_s=elapsed,
+                        elapsed=elapsed,
                     )
                     return
                 if reply_text:
@@ -1698,54 +2038,108 @@ class AgentRunner:
             elif reply_text:
                 display_text = reply_text
 
-        self._update_message(
-            msg_id,
-            text=display_text or "(done)",
-            status="done",
-            activity="",
-            error=None,
-            duration_s=elapsed,
-        )
+        self._finish_task(task, msg_id, text=display_text or "(done)", status="done", error=None, elapsed=elapsed)
 
-    def _close_warm(self) -> None:
-        with self._warm_lock:
-            w = self._warm
-            self._warm = None
+    @staticmethod
+    def _terminate_proc(proc: subprocess.Popen) -> None:
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except OSError:
+            pass
+
+    def _close_task_warm(self, task: _AgentTask) -> None:
+        with task._warm_lock:
+            w = task._warm
+            task._warm = None
         if w is not None:
             w.close()
 
-    def cancel(self) -> dict[str, Any]:
+    def _close_idle_warm(self) -> None:
+        with self._idle_warm_lock:
+            w = self._idle_warm
+            self._idle_warm = None
+        if w is not None:
+            w.close()
+
+    def _cancel_task(self, task: _AgentTask) -> bool:
         with self._lock:
-            proc = self._proc
-            running = self.running
-            if not running:
-                return {"cancelled": False}
-            self._cancelled = True
+            if not task.running:
+                return False
+            task._cancelled = True
+            proc = task._proc
         if proc is not None:
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-            except OSError:
-                pass
+            self._terminate_proc(proc)
         else:
             # Running inside warm worker: kill the warm worker so the blocked turn aborts cleanly
-            self._close_warm()
-        self._notify()
-        return {"cancelled": True}
+            self._close_task_warm(task)
+        return True
 
-    def reset(self, *, cancel_running: bool = True) -> dict[str, Any]:
-        if cancel_running:
-            self.cancel()
-        self._close_warm()
+    def cancel(self, task_id: str | None = None, *, all_tasks: bool = False) -> dict[str, Any]:
+        if all_tasks:
+            with self._lock:
+                targets = [t for t in self._tasks.values() if t.running]
+            cancelled_ids: list[str] = []
+            for t in targets:
+                if self._cancel_task(t):
+                    cancelled_ids.append(t.id)
+            if cancelled_ids:
+                self._notify()
+            return {"cancelled": bool(cancelled_ids), "task_ids": cancelled_ids}
+
+        tid = str(task_id or "").strip() or None
         with self._lock:
-            self.messages.clear()
-            self.sessions.clear()
+            task = self._tasks.get(tid) if tid is not None else self._active_task_locked()
+            if task is None:
+                raise ValueError(f"unknown task {tid!r}")
+        did = self._cancel_task(task)
+        if did:
+            self._notify()
+        return {"cancelled": did, "task_id": task.id}
+
+    def reset(self, *, task_id: str | None = None, cancel_running: bool = True) -> dict[str, Any]:
+        tid = str(task_id or "").strip() or None
+        if tid is not None:
+            with self._lock:
+                task = self._tasks.get(tid)
+                if task is None:
+                    raise ValueError(f"unknown task {tid!r}")
+            if cancel_running:
+                self._cancel_task(task)
+            self._close_task_warm(task)
+            with self._lock:
+                task.messages.clear()
+                task.sessions.clear()
+                task.title = "New task"
+                task.custom_title = False
+                task.status = "idle"
+                task.activity = ""
+                task.error = None
+                task.unread = False
+                task.started_at = None
+            self._notify()
+            return {"reset": True, "task_id": tid}
+
+        if cancel_running:
+            self.cancel(all_tasks=True)
+        with self._lock:
+            old_tasks = list(self._tasks.values())
+            self._tasks.clear()
+            fresh = self._new_task_locked()
+            self._active_task_id = fresh.id
+        for t in old_tasks:
+            self._close_task_warm(t)
+        self._close_idle_warm()
         self._notify()
         return {"reset": True}
 
     def close(self) -> None:
-        self.cancel()
-        self._close_warm()
+        self.cancel(all_tasks=True)
+        with self._lock:
+            tasks = list(self._tasks.values())
+        for t in tasks:
+            self._close_task_warm(t)
+        self._close_idle_warm()
