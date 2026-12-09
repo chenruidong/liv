@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Liv — Linked Interactive Visuals</title>
 <link rel="stylesheet" href="/web/css/stage.css">
 <style>/*LIV_FONTS*/</style>
@@ -142,6 +142,7 @@
     <div class="agent-head">
       <h3>Agent</h3>
       <select id="agent-select" class="btn small" aria-label="Agent CLI"></select>
+      <button id="phone-opts-btn" class="btn small phone-only" type="button" aria-pressed="false" hidden title="Choose agent model &amp; effort">Model</button>
       <button id="agent-jobs-toggle" class="btn small agent-jobs-toggle" type="button" aria-pressed="false" title="View all running &amp; recent agent jobs"><span id="agent-jobs-toggle-dot" class="agent-jobs-toggle-dot" aria-hidden="true"></span><span id="agent-jobs-toggle-label">Jobs</span></button>
       <button id="agent-new" class="btn small" type="button" title="Start a new task tab (running jobs keep running)">+ New</button>
       <button id="agent-close" class="btn small ghost" type="button" aria-label="Hide agent panel" title="Hide panel (running jobs keep running)">×</button>
@@ -153,7 +154,11 @@
         <select id="agent-model" class="btn small" aria-label="Agent model"></select>
         <select id="agent-effort" class="btn small" aria-label="Agent effort"></select>
       </div>
-      <div id="agent-sel" class="agent-sel">Sees: nothing selected</div>
+      <div class="agent-sel-row">
+        <div id="agent-sel" class="agent-sel">Sees: nothing selected</div>
+        <button id="phone-multi-btn" class="btn small phone-sel-btn phone-only" type="button" aria-pressed="false" title="Tap multiple elements on this slide to include them together">Multi</button>
+        <button id="phone-clear-sel" class="btn small phone-sel-btn phone-only" type="button" hidden title="Clear element selection">Clear</button>
+      </div>
       <div id="agent-cfg-note" class="agent-cfg" hidden></div>
       <div id="agent-messages" class="agent-messages"></div>
       <div class="agent-compose">
@@ -163,11 +168,13 @@
           <button id="agent-detach" class="btn small" type="button" title="Collapse this running job to a tab and start a new task">New task</button>
           <button id="agent-stop" class="btn small danger" type="button" title="Stop only this running task">Stop</button>
         </div>
-        <textarea id="agent-input" rows="2" placeholder="Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)"></textarea>
-        <div class="agent-actions">
-          <span class="muted">Edits appear live · ⌘Z undoes</span>
-          <span class="grow"></span>
-          <button id="agent-send" class="btn small primary" type="button">Send</button>
+        <div class="agent-compose-row">
+          <textarea id="agent-input" rows="2" placeholder="Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)"></textarea>
+          <div class="agent-actions">
+            <span class="muted">Edits appear live · ⌘Z undoes</span>
+            <span class="grow"></span>
+            <button id="agent-send" class="btn small primary" type="button">Send</button>
+          </div>
         </div>
       </div>
     </div>

@@ -484,9 +484,21 @@ function renderLiteSlides() {
   const slides = S.deck.slides || [];
   let pills = bar.querySelector(".lite-pills");
   if (!pills) {
-    bar.innerHTML = `<div class="lite-pills"></div><div class="lite-steps" hidden></div>`;
+    bar.innerHTML =
+      `<button type="button" class="lite-nav-btn phone-only" data-lite-nav="-1" aria-label="Previous slide" title="Previous slide">‹</button>` +
+      `<div class="lite-pills"></div>` +
+      `<button type="button" class="lite-nav-btn phone-only" data-lite-nav="1" aria-label="Next slide" title="Next slide">›</button>` +
+      `<div class="lite-steps" hidden></div>`;
     pills = bar.querySelector(".lite-pills");
+    bar.querySelectorAll("[data-lite-nav]").forEach((navBtn) => {
+      navBtn.onclick = () => gotoSlide(Number(navBtn.dataset.liteNav));
+    });
   }
+  const activeIdx = slides.findIndex((s) => s.id === S.slideId);
+  const prevBtn = bar.querySelector('[data-lite-nav="-1"]');
+  const nextBtn = bar.querySelector('[data-lite-nav="1"]');
+  if (prevBtn) prevBtn.disabled = activeIdx <= 0;
+  if (nextBtn) nextBtn.disabled = activeIdx < 0 || activeIdx >= slides.length - 1;
   const html = slides.map((slide, k) => {
     const active = slide.id === S.slideId;
     const num = slide.number ?? (k + 1);
@@ -527,8 +539,18 @@ function fitStage() {
   const cs = getComputedStyle(wrap);
   const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
   const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-  const availW = Math.max(120, wrap.clientWidth - padX - 4), availH = Math.max(80, wrap.clientHeight - padY - 4);
-  const k = S.zoom || Math.max(0.1, Math.min(availW / 1280, availH / 720));
+  const availW = Math.max(120, wrap.clientWidth - padX - 4);
+  let k;
+  if (document.body.classList.contains("phone") && document.body.classList.contains("lite")) {
+    const vh = (window.visualViewport ? window.visualViewport.height : window.innerHeight) || 700;
+    const maxH = document.body.classList.contains("kb-open")
+      ? Math.max(104, vh * 0.28)
+      : Math.max(140, Math.min(320, vh * 0.38));
+    k = Math.max(0.08, Math.min(availW / 1280, maxH / 720));
+  } else {
+    const availH = Math.max(80, wrap.clientHeight - padY - 4);
+    k = S.zoom || Math.max(0.1, Math.min(availW / 1280, availH / 720));
+  }
   S.scale = k;
   box.style.width = `${1280 * k}px`; box.style.height = `${720 * k}px`;
   $("stage").style.transform = `scale(${k})`;
@@ -662,21 +684,32 @@ function noteAction() { LINK.acted = Date.now(); scheduleState(); renderChip(); 
 addEventListener("pointerdown", noteAction, true);
 addEventListener("keydown", noteAction, true);
 let stateTimer = null;
+async function flushState() {
+  clearTimeout(stateTimer);
+  stateTimer = null;
+  const body = intent();
+  LINK.sent = LINK.acted; LINK.picked = false;
+  if (!body) { renderChip(); return; }
+  LINK.posting = body;
+  const r = await post("/api/state", body).catch(() => null);
+  LINK.posting = null;
+  if (r && r.ok) seeState(r.state, r.open);
+  renderChip();
+}
 function scheduleState() {
   clearTimeout(stateTimer);
-  stateTimer = setTimeout(async () => {
-    const body = intent();
-    LINK.sent = LINK.acted; LINK.picked = false;
-    if (!body) return renderChip();
-    LINK.posting = body;
-    const r = await post("/api/state", body).catch(() => null);
-    LINK.posting = null;
-    if (r && r.ok) seeState(r.state, r.open);
-    renderChip();
-  }, 400);
+  stateTimer = setTimeout(() => { flushState(); }, 400);
 }
+let phoneMulti = false;
 // Keep the Agent chat selection chip in sync with the recorded selection (`/api/state` / `liv sel`).
 function renderChip() {
+  const clearBtn = $("phone-clear-sel");
+  if (clearBtn) clearBtn.hidden = !(S.sel || multi().length > 0);
+  const multiBtn = $("phone-multi-btn");
+  if (multiBtn) {
+    multiBtn.classList.toggle("is-active", phoneMulti);
+    multiBtn.setAttribute("aria-pressed", String(phoneMulti));
+  }
   if (!agentChat) return;
   const due = intent() || LINK.posting, st = due || LINK.seen || {};
   const slide = S.deck.slides.find(s => s.id === st.slide);
@@ -706,7 +739,7 @@ function renderOverlay(slide) {
     const ph = document.createElement("div"); ph.className = "placeholder";
     ph.textContent = weekly() ? (eid === "title" ? "Section: double-click" : "Point: a few words, double-click") : slide.template === "title" ? "Title" : "Claim: what should they remember? Double-click";
     Object.assign(ph.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, fontSize: `${Math.max(11, 22 * S.scale)}px` });
-    ph.ondblclick = () => startEdit(eid);
+    ph.ondblclick = () => { if (!isPhoneMode()) startEdit(eid); };
     ph.onclick = () => select(eid);
     ov.appendChild(ph);
   }
@@ -1861,7 +1894,7 @@ document.addEventListener("pointerdown", (e) => {
   exitInteract();
 }, true);
 $("stage").addEventListener("pointerdown", (e) => {
-  if (S.editing || e.button !== 0) return;
+  if (isPhoneMode() || S.editing || e.button !== 0) return;
   const node = e.target.closest(".el"); const slide = current(); if (!slide) return;
   if (S.interacting && node && node.classList.contains("el-html") && S.interacting === `${slide.id}/${node.dataset.el}`) return;
   if (!node) { if (!e.shiftKey) select(null); return startMarquee(e, slide); }
@@ -1883,13 +1916,84 @@ $("stage").addEventListener("pointerdown", (e) => {
   else if (edit) addEventListener("pointerup", (ev) => edit(ev), { once: true });
 });
 $("stage-wrap").addEventListener("pointerdown", (e) => {     // the grey around the slide: a click selects none, a drag selects
-  if (S.editing || e.target.closest("#stage-box")) return;
+  if (isPhoneMode() || S.editing || e.target.closest("#stage-box")) return;
   const slide = current(); if (!slide) return;
   if (!e.shiftKey) select(null);
   startMarquee(e, slide);
 });
+// Phone view: horizontal swipe flips slides; tap selects/toggles elements without accidental drag or inline text edit.
+function resolvePhoneTapId(target, slide) {
+  const node = target?.closest?.(".el");
+  if (!node || !slide) return null;
+  let eid = node.dataset.el;
+  const group = node.closest(".el-group");
+  if (group && node !== group && !node.matches(".el-text")) eid = group.dataset.el;
+  return elementMap(slide)[eid] ? eid : null;
+}
+function handlePhoneTap(target) {
+  const slide = current();
+  if (!slide) return;
+  const eid = resolvePhoneTapId(target, slide);
+  if (!eid) {
+    select(null);
+    return;
+  }
+  if (phoneMulti) {
+    const curIds = picks().map(x => x.id);
+    const has = curIds.includes(eid);
+    const nextIds = has ? curIds.filter(id => id !== eid) : curIds.concat([eid]);
+    if (nextIds.length > 1) selectMany(nextIds);
+    else select(nextIds[0] || null);
+    return;
+  }
+  if (S.sel === eid && !multi().length) select(null);
+  else select(eid);
+}
+$("stage-wrap").addEventListener("pointerdown", (e) => {
+  if (!isPhoneMode() || S.editing) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  const pointerId = e.pointerId;
+  const startX = e.clientX, startY = e.clientY;
+  const target = e.target;
+  let dx = 0, dy = 0, swiping = false;
+  const move = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    dx = ev.clientX - startX;
+    dy = ev.clientY - startY;
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) swiping = true;
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    removeEventListener("pointermove", move);
+    removeEventListener("pointerup", end);
+    removeEventListener("pointercancel", end);
+    if (ev.type === "pointercancel") return;
+    dx = ev.clientX - startX;
+    dy = ev.clientY - startY;
+    if ((swiping || Math.abs(dx) >= 44) && Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      gotoSlide(dx < 0 ? 1 : -1);
+    } else if (Math.hypot(dx, dy) < 14) {
+      handlePhoneTap(target);
+    }
+  };
+  addEventListener("pointermove", move);
+  addEventListener("pointerup", end);
+  addEventListener("pointercancel", end);
+});
+if ($("phone-multi-btn")) {
+  $("phone-multi-btn").onclick = () => {
+    phoneMulti = !phoneMulti;
+    renderChip();
+  };
+}
+if ($("phone-clear-sel")) {
+  $("phone-clear-sel").onclick = () => {
+    phoneMulti = false;
+    select(null);
+  };
+}
 $("stage").addEventListener("dblclick", (e) => {
-  if (S.editing) return;
+  if (isPhoneMode() || S.editing) return;
   const htmlNode = e.target.closest(".el-html");
   if (htmlNode && !S.interacting) {
     const slide = current();
@@ -2055,16 +2159,24 @@ function startItemDrag(e, el, slide, onClick = null) {
   e.preventDefault();
   addEventListener("pointermove", move); addEventListener("pointerup", up);
 }
+function onSlideSwitched(prevId, nextId) {
+  if (!prevId || !nextId || prevId === nextId) return;
+  phoneMulti = false;
+  renderChip();
+  if (isPhoneMode() && agentChat) agentChat.handleSlideSwitch(nextId);
+}
 function gotoSlide(dir, lastStep = false, range = false) {
   const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
   const n = Math.max(0, Math.min(slides.length - 1, k + dir));
   if (n === k) return;
+  const prevId = S.slideId;
   const keepSlideSel = nav.hasSelection();
   exitInteract();
   S.slideId = slides[n].id; S.step = lastStep ? (slides[n].steps || 1) : 1; S.sel = null; S.multi = null;
   if (keepSlideSel) nav.selectSlide(S.slideId, range);
   renderAll();
   const th = $("thumbs").children[n]; if (th) th.scrollIntoView({ block: "nearest" });
+  onSlideSwitched(prevId, S.slideId);
 }
 async function pickFigure(slide) {
   const r = await fetch("/api/files").then(r => r.json()).catch(() => null);
@@ -2491,6 +2603,52 @@ function toggleView() {
   $("view").textContent = document.body.classList.contains("talk") ? "Work view" : "Talk view";
   setTimeout(() => renderSlideView(), 50);
 }
+function isPhoneMode() {
+  return document.body.classList.contains("phone");
+}
+const URL_PARAMS = new URLSearchParams(location.search);
+const PHONE_PARAM = URL_PARAMS.get("phone");
+const LITE_PARAM = URL_PARAMS.get("lite");
+const phoneMql = window.matchMedia ? window.matchMedia("(max-width: 768px)") : null;
+function shouldBePhone() {
+  if (PHONE_PARAM === "1") return true;
+  if (PHONE_PARAM === "0") return false;
+  return phoneMql ? phoneMql.matches : window.innerWidth <= 768;
+}
+function syncViewportMetrics() {
+  if (!isPhoneMode()) {
+    document.documentElement.style.removeProperty("--vvh");
+    document.body.classList.remove("kb-open");
+    return;
+  }
+  const vv = window.visualViewport;
+  const vh = vv ? Math.round(vv.height) : window.innerHeight;
+  document.documentElement.style.setProperty("--vvh", `${vh}px`);
+  const kbOpen = !!(vv && (window.innerHeight - vv.height > 120 || vv.height < window.innerHeight * 0.78));
+  document.body.classList.toggle("kb-open", kbOpen);
+  if (vv && vv.offsetTop > 0) window.scrollTo(0, 0);
+  fitStage();
+  renderOverlay(current() || { elements: [] });
+}
+function updateLiteBtnLabel() {
+  const btn = $("lite-btn");
+  if (!btn) return;
+  const on = document.body.classList.contains("lite");
+  btn.textContent = on ? (isPhoneMode() ? "Full" : "Full editor") : "Lite";
+}
+function syncPhoneMode({ autoLite = false } = {}) {
+  const on = shouldBePhone();
+  const was = isPhoneMode();
+  document.body.classList.toggle("phone", on);
+  if (on && autoLite && LITE_PARAM !== "0" && !document.body.classList.contains("lite")) {
+    toggleLite(true);
+  }
+  updateLiteBtnLabel();
+  if (agentChat && agentChat.syncControls) agentChat.syncControls();
+  renderLiteSlides();
+  syncViewportMetrics();
+  if (on !== was) setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
+}
 let liteSaved = null;
 function toggleLite(force) {
   const cur = document.body.classList.contains("lite");
@@ -2513,9 +2671,9 @@ function toggleLite(force) {
     if ($("file-menu") && !$("file-menu").hidden) closeFileMenu();
     toggleProperties(false);
     document.body.classList.add("lite");
-    if (agentChat) agentChat.toggle(true, { jobs: false });
+    if (agentChat) agentChat.toggle(true, { jobs: false, focus: !isPhoneMode() });
     if (btn) {
-      btn.textContent = "Full editor";
+      updateLiteBtnLabel();
       btn.classList.add("is-active");
       btn.setAttribute("aria-pressed", "true");
       btn.title = "Return to full editor (⇧⌘L)";
@@ -2525,7 +2683,7 @@ function toggleLite(force) {
     document.body.classList.remove("lite");
     renderLiteSlides();
     if (btn) {
-      btn.textContent = "Lite";
+      updateLiteBtnLabel();
       btn.classList.remove("is-active");
       btn.setAttribute("aria-pressed", "false");
       btn.title = "Lite mode: focused agent editing (⇧⌘L)";
@@ -2541,7 +2699,7 @@ function toggleLite(force) {
       }
     }
   }
-  setTimeout(() => { renderFilm(); fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
+  setTimeout(() => { renderFilm(); syncViewportMetrics(); fitStage(); renderOverlay(current() || { elements: [] }); }, 20);
 }
 if ($("lite-btn")) $("lite-btn").onclick = () => toggleLite();
 function renderBackRow() { const slide = current(); const st = $("back-stage"); st.innerHTML = ""; if (slide) { const sec = renderSlide(slide, theme(), S.step, { thumb: true }); st.appendChild(sec); settle(sec, slide); } }
@@ -2657,7 +2815,9 @@ document.addEventListener("paste", (e) => {
   e.preventDefault();
   pasteFromEnvelope(env);
 });
-addEventListener("resize", () => { fitStage(); renderOverlay(current() || { elements: [] }); document.querySelectorAll(".thumb").forEach(fitThumb); });
+addEventListener("resize", () => { syncPhoneMode(); fitStage(); renderOverlay(current() || { elements: [] }); document.querySelectorAll(".thumb").forEach(fitThumb); });
+if (phoneMql && phoneMql.addEventListener) phoneMql.addEventListener("change", () => syncPhoneMode({ autoLite: true }));
+if (window.visualViewport) window.visualViewport.addEventListener("resize", () => syncViewportMetrics());
 
 // agenda items: click sets focus on agenda slides
 $("stage").addEventListener("click", async (e) => {
@@ -2697,6 +2857,7 @@ $("stage-wrap").addEventListener("pointerdown", (e) => {
 const agentChat = initAgentChat({
   post,
   toast,
+  flushState,
   onToggle: () => { setTimeout(() => { fitStage(); renderOverlay(current() || { elements: [] }); }, 20); },
 });
 function setStep(s) {
@@ -2711,7 +2872,13 @@ function openAnimation() {
   toggleProperties(true);
   anim.open();
 }
-function jump(id, step = 1) { exitInteract(); S.slideId = id; S.step = step; S.sel = null; S.multi = null; renderAll(); }
+function jump(id, step = 1) {
+  const prevId = S.slideId;
+  exitInteract();
+  S.slideId = id; S.step = step; S.sel = null; S.multi = null;
+  renderAll();
+  onSlideSwitched(prevId, S.slideId);
+}
 const anim = initAnimationPane({ current, step: () => S.step, setStep, picks, select, selectMany, groupable, op });
 const nav = navigation({state:S,current,select,selectMany,picks,action,op,commands,renderFilm,jump,setStep,openAnimation,
   copySlides:() => copyToClipboard({ isCut: false, forceSlides: true }),
@@ -2726,6 +2893,7 @@ if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
   else if (slide && st.slide === slide.id && (st.selections || []).length > 1 && st.selections.every(id => elementMap(slide)[id])) S.multi = { slide: slide.id, ids: st.selections.slice() };
 }
 renderAll();
-if (new URLSearchParams(location.search).get("lite") === "1") toggleLite(true);
+syncPhoneMode({ autoLite: true });
+if (LITE_PARAM === "1") toggleLite(true);
 document.fonts.ready.then(() => renderSlideView());
 connect();

@@ -22,7 +22,7 @@ function fmtElapsed(startedAt) {
   return `${mins}m ${String(rem).padStart(2, "0")}s`;
 }
 
-export function initAgentChat({ post, onToggle, toast }) {
+export function initAgentChat({ post, onToggle, toast, flushState }) {
   const $ = (id) => document.getElementById(id);
   const panel = $("agent-panel");
   const btn = $("agent-btn");
@@ -37,6 +37,7 @@ export function initAgentChat({ post, onToggle, toast }) {
   const jobsView = $("agent-jobs-view");
   const taskView = $("agent-task-view");
   const select = $("agent-select");
+  const phoneOptsBtn = $("phone-opts-btn");
   const optsRow = $("agent-opts");
   const modelSel = $("agent-model");
   const effortSel = $("agent-effort");
@@ -53,7 +54,7 @@ export function initAgentChat({ post, onToggle, toast }) {
   const closeBtn = $("agent-close");
 
   if (!panel || !btn) {
-    return { update() {}, toggle() {}, setSelection() {}, isOpen: () => false };
+    return { update() {}, toggle() {}, setSelection() {}, handleSlideSwitch() {}, newTask() {}, isOpen: () => false };
   }
 
   let state = {
@@ -121,10 +122,25 @@ export function initAgentChat({ post, onToggle, toast }) {
     if (input && activeTaskId) drafts.set(activeTaskId, input.value);
   }
 
+  function autoSizeInput() {
+    if (!input) return;
+    if (!document.body.classList.contains("phone")) {
+      input.style.height = "";
+      input.rows = 2;
+      return;
+    }
+    input.rows = 1;
+    input.style.height = "42px";
+    if (input.value) {
+      input.style.height = `${Math.min(108, Math.max(42, input.scrollHeight))}px`;
+    }
+  }
+
   function restoreDraft(taskId) {
     if (!input) return;
     const saved = drafts.get(taskId);
     input.value = typeof saved === "string" ? saved : "";
+    autoSizeInput();
   }
 
   function entryFor(name) {
@@ -170,9 +186,16 @@ export function initAgentChat({ post, onToggle, toast }) {
     const entry = entryFor(chosenAgent);
     if (!entry || !entry.supports_selection) {
       optsRow.hidden = true;
+      if (phoneOptsBtn) {
+        phoneOptsBtn.hidden = true;
+        phoneOptsBtn.classList.remove("is-active");
+        phoneOptsBtn.setAttribute("aria-pressed", "false");
+      }
+      panel.classList.remove("show-opts");
       return;
     }
     optsRow.hidden = false;
+    if (phoneOptsBtn) phoneOptsBtn.hidden = false;
     const task = currentTask();
     const taskRunning = !!(task && task.running);
     const ch = currentChoice(entry);
@@ -440,7 +463,8 @@ export function initAgentChat({ post, onToggle, toast }) {
     const task = currentTask();
     const taskId = task ? task.id : "";
     const msgs = (task && task.messages) || [];
-    const key = JSON.stringify([taskId, state.config_path, msgs]);
+    const isPhone = document.body.classList.contains("phone");
+    const key = JSON.stringify([taskId, state.config_path, isPhone, msgs]);
     if (key === lastMsgsKey) return;
     const switchedTask = taskId !== lastMsgsTaskId;
     lastMsgsKey = key;
@@ -449,9 +473,12 @@ export function initAgentChat({ post, onToggle, toast }) {
     const wasNearBottom = switchedTask || (list.scrollHeight - list.scrollTop - list.clientHeight) < 48;
 
     if (!msgs.length) {
+      const emptyCopy = isPhone
+        ? "Swipe slides above, tap elements to select, and type or dictate a request below. Moving slides starts a fresh request automatically."
+        : "Ask the agent to edit slides, styles, notes, or code-backed figures directly in this live editor. Changes are undoable with ⌘Z.";
       list.innerHTML =
         `<div class="agent-empty">` +
-          `<p>Ask the agent to edit slides, styles, notes, or code-backed figures directly in this live editor. Changes are undoable with ⌘Z.</p>` +
+          `<p>${emptyCopy}</p>` +
           `<p class="agent-hint">Long tasks keep running in a tab when you click <b>+ New</b> or edit other slides.</p>` +
           `<div class="agent-examples">` +
             `<button type="button" class="agent-ex" data-ex="Switch all captions on this slide to sans-serif">“Switch all captions on this slide to sans-serif”</button>` +
@@ -577,9 +604,12 @@ export function initAgentChat({ post, onToggle, toast }) {
     if (stopBtn) stopBtn.hidden = !taskRunning;
     if (input) {
       input.disabled = taskRunning;
+      const isPhone = document.body.classList.contains("phone");
       input.placeholder = taskRunning
-        ? "This task is running — click New task (or +) to run another command while it finishes"
-        : "Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)";
+        ? (isPhone ? "Running… tap + New to queue another request" : "This task is running — click New task (or +) to run another command while it finishes")
+        : (isPhone ? "Ask the agent to edit this slide…" : "Ask the agent to edit this slide or deck… (Enter to send, ⇧Enter newline)");
+      if (isPhone) input.setAttribute("enterkeyhint", "send");
+      else input.removeAttribute("enterkeyhint");
     }
     if (select) select.disabled = taskRunning;
     renderChoice();
@@ -657,13 +687,15 @@ export function initAgentChat({ post, onToggle, toast }) {
       if (!loaded) fetchState().then(() => askModels(chosenAgent));
       else askModels(chosenAgent);
       post("/api/agent/warm", { agent: chosenAgent || state.active_agent || state.default_agent }).catch(() => {});
-      if (!jobsViewOpen && input && !input.disabled) setTimeout(() => input.focus(), 20);
+      const shouldFocus = opts.focus !== undefined ? !!opts.focus : !document.body.classList.contains("phone");
+      if (shouldFocus && !jobsViewOpen && input && !input.disabled) setTimeout(() => input.focus(), 20);
     }
     if (onToggle) onToggle(open);
   }
 
-  async function openTask(taskId) {
+  async function openTask(taskId, opts = {}) {
     if (!taskId) return;
+    const shouldFocus = opts.focus !== undefined ? !!opts.focus : true;
     saveDraft();
     activeTaskId = taskId;
     jobsViewOpen = false;
@@ -676,18 +708,19 @@ export function initAgentChat({ post, onToggle, toast }) {
     renderJobsView();
     renderMessages();
     renderControls();
-    if (panel.hidden) toggle(true, { jobs: false });
-    else if (input && !input.disabled) setTimeout(() => input.focus(), 20);
+    if (panel.hidden) toggle(true, { jobs: false, focus: shouldFocus });
+    else if (shouldFocus && input && !input.disabled) setTimeout(() => input.focus(), 20);
     const r = await post("/api/agent/task/select", { task_id: taskId });
     if (!r.ok && toast) toast(r.error || "Could not switch task", "error");
   }
 
-  async function newTask() {
+  async function newTask(opts = {}) {
+    const shouldFocus = opts.focus !== undefined ? !!opts.focus : true;
     saveDraft();
     const tasks = getTasks();
-    const emptyIdle = tasks.find(t => !t.running && !t.message_count);
+    const emptyIdle = tasks.find(t => !t.running && !t.message_count && !(drafts.get(t.id) || "").trim());
     if (emptyIdle) {
-      await openTask(emptyIdle.id);
+      await openTask(emptyIdle.id, { focus: shouldFocus });
       return;
     }
     const r = await post("/api/agent/task/new", {});
@@ -701,8 +734,17 @@ export function initAgentChat({ post, onToggle, toast }) {
     }
     jobsViewOpen = false;
     await fetchState();
-    if (panel.hidden) toggle(true, { jobs: false });
-    if (input && !input.disabled) setTimeout(() => input.focus(), 20);
+    if (panel.hidden) toggle(true, { jobs: false, focus: shouldFocus });
+    if (shouldFocus && input && !input.disabled) setTimeout(() => input.focus(), 20);
+  }
+
+  async function handleSlideSwitch() {
+    if (panel.hidden) return;
+    const task = currentTask();
+    const hasDraft = !!(input && input.value.trim());
+    const needsFresh = jobsViewOpen || !task || task.running || task.message_count > 0 || hasDraft;
+    if (!needsFresh) return;
+    await newTask({ focus: false });
   }
 
   async function closeTask(taskId) {
@@ -729,8 +771,10 @@ export function initAgentChat({ post, onToggle, toast }) {
     const agent = (select && select.value) || chosenAgent || state.active_agent || state.default_agent || "agy";
     chosenAgent = agent;
     input.value = "";
+    autoSizeInput();
     if (task) drafts.delete(task.id);
     await choosing;                   // a model / effort just picked is stored first; the send uses the stored choice
+    if (flushState) await flushState();
     const body = { prompt, agent };
     if (task && task.id) body.task_id = task.id;
     const r = await post("/api/agent/send", body);
@@ -758,6 +802,13 @@ export function initAgentChat({ post, onToggle, toast }) {
     };
   }
   if (jobsToggle) jobsToggle.onclick = () => setJobsView(!jobsViewOpen);
+  if (phoneOptsBtn) {
+    phoneOptsBtn.onclick = () => {
+      const open = panel.classList.toggle("show-opts");
+      phoneOptsBtn.classList.toggle("is-active", open);
+      phoneOptsBtn.setAttribute("aria-pressed", String(open));
+    };
+  }
   if (closeBtn) closeBtn.onclick = () => toggle(false);
   if (sendBtn) sendBtn.onclick = () => send();
   if (stopBtn) stopBtn.onclick = () => stopTask();
@@ -819,7 +870,7 @@ export function initAgentChat({ post, onToggle, toast }) {
   };
   if (effortSel) effortSel.onchange = () => choose(modelSel ? modelSel.value : "", effortSel.value);
   if (input) {
-    input.addEventListener("input", () => saveDraft());
+    input.addEventListener("input", () => { saveDraft(); autoSizeInput(); });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -835,6 +886,9 @@ export function initAgentChat({ post, onToggle, toast }) {
     toggle,
     openJobs: () => toggle(true, { jobs: true }),
     setSelection,
+    handleSlideSwitch,
+    newTask,
+    syncControls: () => { renderMessages(); renderControls(); autoSizeInput(); },
     isOpen: () => !panel.hidden,
   };
 }
