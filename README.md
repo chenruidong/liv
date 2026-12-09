@@ -1,6 +1,6 @@
 # Liv — Linked Interactive Visuals
 
-A fast local-first browser editor and offline presentation format for figures and interactive HTML widgets. A deck can
+A fast local-first browser editor and offline presentation format for figures and interactive HTML widgets. Slides can
 be either a self-contained single-file `<html data-liv="2">` presentation (double-click to present offline in any
 browser with zero server, right-click **Open With → Liv** or run `liv open` to edit) or a plain-text `deck.yaml`
 folder for code-linked figures.
@@ -52,17 +52,17 @@ Without installing, `PYTHONPATH=src .venv/bin/python -m liv ...` runs the same c
 ## Quick start
 
 ```bash
-# Single-file HTML-first deck (double-click presents offline; `open` launches editor)
+# Single-file HTML-first slides (double-click presents offline; `open` launches editor)
 liv new talk.html --from path/to/figures                  # self-contained <html data-liv="2">
 liv open talk.html                                        # opens editor (reusing running server if any)
 liv export talk.html --html --public -o talk-public.html  # zero-leak public HTML
 liv export talk.html                                      # PDF beside talk.html
 
-# Folder deck (code-linked figures, git history)
-liv new mydeck --from path/to/figures                     # one figure slide per image, plus a title slide
-liv serve mydeck                                          # editor at http://127.0.0.1:8781/ (opens your browser)
-liv export mydeck                                         # PDF to mydeck/build/mydeck.pdf
-liv export mydeck --html -o talk.html                     # export folder deck to self-contained .html
+# Folder slides (code-linked figures, git history)
+liv new myslides --from path/to/figures                   # one figure slide per image, plus a title slide
+liv serve myslides                                        # editor at http://127.0.0.1:8781/ (opens your browser)
+liv export myslides                                       # PDF to myslides/build/myslides.pdf
+liv export myslides --html -o talk.html                   # export folder slides to self-contained .html
 
 # macOS Finder integration: double-click .html -> browser; right-click Open With -> Liv -> editor
 liv install-app                                           # installs ~/Applications/Liv.app (LSHandlerRank = Alternate)
@@ -71,7 +71,7 @@ liv install-app                                           # installs ~/Applicati
 ### Built-in Agent Chat (`⌘J`)
 
 Click **Agent** in the editor toolbar (or press `⌘J`) to open the built-in chat panel without leaving the editor. Every
-message automatically includes the live deck path, current slide, and selected element(s) (including linked figure code),
+message automatically includes the live slides path, current slide, and selected element(s) (including linked figure code),
 and routes edits straight into the running editor so changes appear live and stay undoable with `⌘Z`.
 
 By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast
@@ -96,12 +96,12 @@ level, so *Claude Opus 5.5* at *high* runs `--model claude-opus-5-5-high`), and 
 reasoning levels it supports, passed as `-c model_reasoning_effort=…`). **Default** adds nothing to the profile above,
 and a level the model does not take is refused before anything runs. The choice is kept per agent (in liv's cache
 folder, not in `agent.json`), and each reply shows the model it ran on. A profile's `"models": ["id", …]` replaces the list.
-Codex runs in any deck folder (`--skip-git-repo-check`), but its sandbox keeps the network off, so its `liv` commands
+Codex runs in any slides folder (`--skip-git-repo-check`), but its sandbox keeps the network off, so its `liv` commands
 cannot reach the editor; add `"-c", "sandbox_workspace_write.network_access=true"` to its `args` to allow that.
 
 ### Importing from other formats
 
-Importing decks exported from PowerPoint (`.pptx`), Google Slides, Keynote, Claude Slides, and standalone HTML is supported via `liv import FILE -o OUT` (or directly via `liv open` / **Open With → Liv**).
+Importing slides exported from PowerPoint (`.pptx`), Google Slides, Keynote, Claude Slides, and standalone HTML is supported via `liv import FILE -o OUT` (or directly via `liv open` / **Open With → Liv**).
 
 ### Interactive `type: html` widgets & Phone Remote
 
@@ -109,7 +109,7 @@ Slides can include first-class `type: html` widget boxes (`@scope`-isolated CSS,
 and declarative controls). Double-click a widget in the editor (or click **Interact** in the inspector) to operate live
 controls, and approve downloaded HTML widget scripts via the editor trust banner or `liv allow FILE.html`.
 
-Both `/present` and standalone `.html` decks wire [`ptr`](https://github.com/chenruidong/ptr)
+Both `/present` and standalone `.html` slides wire [`ptr`](https://github.com/chenruidong/ptr)
 (**P**hone **T**o **R**emote, pronounced *pointer*) natively (`R` or **Remote** button for
 phone control, speaker notes, timer, laser pointer, and widget controls). To deploy your own Cloudflare Worker relay
 or run a local Tailscale Funnel relay, install the optional companion CLI:
@@ -125,7 +125,7 @@ Liv automatically reads `~/.config/liv/remote.json`, `~/.config/ptr/config.json`
 (`PRIMARY_RELAY`, `BACKUP_RELAY`, `PRESENTER_KEY`), or a legacy `.env`. Use `liv export ... --html --public`
 (or **File → Export Public HTML…**) to strip remote secrets with an automated zero-leak check.
 
-## The deck format
+## The slide format
 
 ```yaml
 liv: 1
@@ -152,7 +152,7 @@ slides:
     body: [One rewarded object updates the rule, {text: The animal tests hypotheses, step: 2}]
 ```
 
-Six templates (`title`, `figure`, `agenda`, `text`, `appendix`, `free`), a deck-level `agenda` highlighted via `focus`,
+Six templates (`title`, `figure`, `agenda`, `text`, `appendix`, `free`), a top-level `agenda` highlighted via `focus`,
 build steps (`step: n`), `extends`, and an optional `theme.yaml`. Full design and protocol specs live in
 [docs/DESIGN.md](docs/DESIGN.md) and [docs/CONTRACT.md](docs/CONTRACT.md).
 
@@ -186,8 +186,8 @@ src/liv/
   httpbase.py    small stdlib HTTP server and revision counter; watch.py polls the files for changes
   yamlio.py      round-trip YAML with atomic writes
   export.py      PDF, standalone HTML (`--public`, `--compact`, `--no-remote`), screenshots and measured layout
-  importer.py    `liv import`: a .pptx, an HTML deck, or a v0 slides.py into a folder or standalone .html
-  htmlrender.py  sandboxed HTML deck importer (headless Chrome over a pipe); html_read.py, html_build.py
+  importer.py    `liv import`: a .pptx, HTML slides, or a v0 slides.py into a folder or standalone .html
+  htmlrender.py  sandboxed HTML slide importer (headless Chrome over a pipe); html_read.py, html_build.py
   pptx.py        reads .pptx with the standard library and maps slides onto templates
   figs.py        figures for agents: lookup, `protect`, provider, redraw, pixel diff, undo
   cache.py       the figure cache: `liv add`, `cache check`, `py`, built-in provider, data pull
@@ -213,6 +213,6 @@ tests/           pytest suite, including Playwright UI tests
 - **Core editor & lint (done):** model, theme, one renderer, `/print` export and `/present`, file watcher, lint, ops
   with `expect`, inline text editing, build steps, undo/redo, notes pane, lint badges and dots, a lint pane (click
   the top-bar error / warning count: every finding by slide, click one to see it ringed on its slide), drag/resize/snap,
-  filmstrip reorder, git save, weekly decks, PowerPoint import, and HTML import.
+  filmstrip reorder, git save, weekly slides, PowerPoint import, and HTML import.
 - **Planned:** outline view in the editor, designed handout, interactive figure crop tool, PPTX export, multi-select
   align/distribute, commit visual diff, and GUI for figure recipes.
