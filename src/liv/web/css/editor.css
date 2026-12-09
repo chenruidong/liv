@@ -350,7 +350,9 @@ dialog::backdrop { background: #17203055; }
 #agent-model { flex: 1 1 auto; min-width: 0; text-overflow: ellipsis; }
 #agent-effort { flex: 0 0 112px; min-width: 0; text-overflow: ellipsis; }
 .msg-model { min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; padding: 0 6px; border-radius: 999px; background: #f1f3f5; color: var(--ui-muted); }
-.agent-sel { padding: 5px 12px; font-size: 11.5px; color: var(--ui-accent); background: var(--ui-accent-soft); border-bottom: 1px solid #cce7ec; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-sel-row { display: flex; align-items: center; background: var(--ui-accent-soft); border-bottom: 1px solid #cce7ec; }
+.agent-sel { flex: 1; min-width: 0; padding: 5px 12px; font-size: 11.5px; color: var(--ui-accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone-only { display: none !important; }
 .agent-cfg { padding: 5px 12px; font-size: 11.5px; border-bottom: 1px solid var(--ui-line); }
 .agent-cfg.is-err { background: #fdecea; color: var(--ui-danger); }
 .agent-messages { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
@@ -376,6 +378,7 @@ dialog::backdrop { background: #17203055; }
 .msg-err { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #fdecea; color: var(--ui-danger); font-size: 11.5px; white-space: pre-wrap; }
 
 .agent-compose { padding: 8px 10px 10px; background: #fff; border-top: 1px solid var(--ui-line); display: flex; flex-direction: column; gap: 6px; }
+.agent-compose-row { display: flex; flex-direction: column; gap: 6px; }
 .agent-running-bar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: #fff7e6; border: 1px solid #f0c975; font-size: 11.5px; color: #7c4300; }
 .agent-running-status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-running-bar .spin-dot { background: #d97706; }
@@ -561,6 +564,7 @@ body.lite .agent-tab .tab-dot.is-unread { background: #087f81; }
 body.lite .agent-tab-add { border-color: #d2d6d1; color: #58605c; width: 28px; height: 28px; border-radius: 8px; }
 body.lite .agent-tab-add:hover { border-color: #7546cd; color: #7546cd; background: #f8f5fd; }
 
+body.lite .agent-sel-row { background: transparent; border-bottom: 0; }
 body.lite .agent-sel {
   background: transparent; border-bottom: 0; padding: 8px 16px 4px;
   font-size: 13.5px; font-weight: 600; color: #7546cd;
@@ -597,3 +601,139 @@ body.lite #agent-send {
   border-radius: 8px; padding: 6px 16px; font-size: 13.5px; font-weight: 600;
 }
 body.lite #agent-send:hover { background: #343937; border-color: #343937; }
+
+/* ------------------------------------------------------------------------------- Phone view (stacked Lite mode) --- */
+body.phone { height: var(--vvh, 100dvh); overscroll-behavior: none; }
+body.phone .phone-only:not([hidden]) { display: inline-flex !important; }
+body.phone #overlay .handle,
+body.phone #overlay .group-handle,
+body.phone #overlay .rot-handle { display: none !important; }
+
+body.phone.lite {
+  --bar-h: calc(44px + env(safe-area-inset-top, 0px));
+}
+body.phone.lite #bar {
+  padding: env(safe-area-inset-top, 0px) 12px 0; gap: 8px;
+}
+body.phone.lite .brand {
+  font-size: 16.5px; padding-right: 10px;
+}
+body.phone.lite #deck-title {
+  font-size: 13px; max-width: 34vw;
+}
+body.phone.lite #agent-jobs-btn {
+  font-size: 11.5px; padding: 3px 9px;
+}
+body.phone.lite #lite-btn {
+  font-size: 12px; padding: 3px 9px;
+}
+body.phone.lite #layout {
+  flex-direction: column;
+  height: calc(var(--vvh, 100dvh) - var(--bar-h));
+}
+body.phone.lite #main {
+  flex: 0 0 auto; width: 100%;
+}
+body.phone.lite #lite-slides {
+  height: 40px; padding: 0 8px; gap: 6px;
+}
+.lite-nav-btn {
+  width: 30px; height: 28px; padding: 0; border-radius: 8px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid #d2d6d1; background: #ffffff; color: #202322;
+  font-size: 16px; font-weight: 700; line-height: 1; touch-action: manipulation;
+}
+.lite-nav-btn:disabled { opacity: .35; }
+body.phone.lite .lite-pills { gap: 6px; }
+body.phone.lite .lite-slide-pill {
+  padding: 4px 10px; font-size: 12.5px; border-radius: 8px; touch-action: manipulation;
+}
+body.phone.lite .lite-steps { padding-left: 6px; gap: 4px; font-size: 11.5px; }
+body.phone.lite #stage-wrap {
+  flex: 0 0 auto; padding: 8px 10px;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+body.phone.lite #stage-box { border-radius: 8px; }
+body.phone.lite #toasts {
+  left: 10px; right: 10px; max-width: none;
+  bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+}
+
+body.phone.lite #agent-panel {
+  flex: 1 1 auto; min-height: 0; width: 100%;
+  border-left: 0; border-top: 1px solid #d2d6d1;
+}
+body.phone.lite .agent-head {
+  height: 44px; padding: 0 10px; gap: 6px;
+}
+body.phone.lite .agent-head h3 { display: none !important; }
+body.phone.lite #agent-select {
+  display: block !important; flex: 1 1 auto; min-width: 0;
+  font-size: 16px; height: 32px; padding: 2px 8px; border-radius: 8px;
+  border-color: #d2d6d1; background: #ffffff; color: #202322;
+}
+body.phone.lite #phone-opts-btn {
+  flex: none; height: 32px; padding: 0 9px; border-radius: 8px; border-color: #d2d6d1;
+  background: #ffffff; color: #58605c; font-size: 12px; font-weight: 600;
+  align-items: center; touch-action: manipulation;
+}
+body.phone.lite #phone-opts-btn.is-active {
+  background: #f1ebfa; border-color: #7546cd; color: #7546cd;
+}
+body.phone.lite #agent-panel.show-opts #agent-opts:not([hidden]) {
+  display: flex !important; padding: 6px 10px; gap: 6px;
+  border-bottom: 1px solid #e6e9e6; background: #fafbfa;
+}
+body.phone.lite #agent-model,
+body.phone.lite #agent-effort {
+  font-size: 16px; height: 32px; border-radius: 8px; border-color: #d2d6d1;
+}
+body.phone.lite .agent-jobs-toggle { height: 32px; padding: 0 9px; font-size: 12px; }
+body.phone.lite #agent-new { height: 32px; padding: 0 10px; font-size: 12.5px; display: inline-flex; align-items: center; }
+
+body.phone.lite .agent-tabs { padding: 6px 10px 2px; gap: 6px; }
+body.phone.lite .agent-tab { padding: 4px 9px; font-size: 12px; max-width: 150px; }
+body.phone.lite .agent-tab-add { width: 26px; height: 26px; }
+
+body.phone.lite .agent-sel-row {
+  padding: 4px 10px 2px; gap: 6px; background: #ffffff;
+}
+body.phone.lite .agent-sel {
+  padding: 2px 0; font-size: 12.5px;
+}
+body.phone.lite .phone-sel-btn {
+  flex: none; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  border-color: #d2d6d1; background: #f7f8f7; color: #58605c; touch-action: manipulation;
+}
+body.phone.lite #phone-multi-btn.is-active {
+  background: #f1ebfa; border-color: #7546cd; color: #7546cd;
+}
+
+body.phone.lite .agent-messages {
+  padding: 6px 10px 8px; gap: 8px; -webkit-overflow-scrolling: touch;
+}
+body.phone.lite .agent-empty { padding: 4px 2px; font-size: 13px; }
+body.phone.lite .msg { padding: 9px 11px; font-size: 13.5px; line-height: 1.42; }
+
+body.phone.lite .agent-compose {
+  padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px)); gap: 6px;
+  border-top: 1px solid #e6e9e6;
+}
+body.phone.lite .agent-compose-row {
+  flex-direction: row; align-items: flex-end; gap: 8px;
+}
+body.phone.lite #agent-input {
+  flex: 1 1 auto; min-width: 0; min-height: 42px; max-height: 108px;
+  resize: none; font-size: 16px; line-height: 1.35; padding: 9px 11px;
+  border-radius: 12px; overflow-y: auto;
+}
+body.phone.lite .agent-actions { flex: none; padding-bottom: 0; }
+body.phone.lite #agent-send {
+  height: 42px; padding: 0 16px; border-radius: 11px; font-size: 14.5px;
+  touch-action: manipulation;
+}
+
+body.phone.lite.kb-open #lite-slides { height: 34px; }
+body.phone.lite.kb-open #stage-wrap { padding: 4px 10px; }
+body.phone.lite.kb-open .agent-tabs { padding: 4px 10px 0; }
+body.phone.lite.kb-open .agent-compose { padding: 5px 10px 6px; }

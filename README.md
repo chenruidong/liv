@@ -78,6 +78,13 @@ Click **Lite** (or press `⇧⌘L`, or open with `?lite=1`) to switch into a clu
 agent-driven edits: a clean dark top bar with running-job status, horizontal slide pills, the slide canvas, and the
 tabbed Agent Chat panel—nothing else. Click **Full editor** (or press `⇧⌘L` again) to restore your full editor layout.
 
+**Phone view** activates automatically on narrow viewports (≤ 768 px, e.g. opening `liv serve` on your iPhone via
+`tailscale serve --bg --https=8781 http://127.0.0.1:8781`, or preview with `?phone=1`): it defaults to Lite mode in a
+stacked layout with swipeable slides on top (tap to select elements, **Multi** to select several, without accidental
+drags) and the agent picker, model/effort toggle, and composer at the bottom. Switching to another slide automatically
+opens a fresh agent request while keeping prior slides' running jobs alive in tabs, and **+ New** queues additional
+requests on the same slide.
+
 By default it invokes `agy` (Antigravity CLI using a pre-warmed persistent stream with `claude-sonnet-5-5-low` and fast
 direct ops, ~2–3 s per edit, escalating to full CLI tools automatically for code-backed figures), with built-in adapters
 for `claude` and `codex`. Customize the default provider, flags, model, or add any custom CLI in `~/.config/liv/agent.json`
