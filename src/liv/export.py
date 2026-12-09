@@ -69,7 +69,13 @@ def export_pdf(base: str | Path, out: Path, steps: str = "all", appendix: bool =
     try:
         result["pages"] = len(chrome.page_sizes(out))
     except Exception:                                   # noqa: BLE001 - pypdf is optional
-        pass
+        try:
+            import re
+            pages = len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", out.read_bytes()))
+            if pages > 0:
+                result["pages"] = pages
+        except OSError:
+            pass
     return result
 
 

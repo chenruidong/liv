@@ -36,6 +36,8 @@ import filecmp
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -68,6 +70,8 @@ class ImportFailed(DeckError):
 # ------------------------------------------------------------------------------------------- which file is it ---
 PPTX_SUFFIXES = (".pptx", ".pptm", ".ppsx")
 """PowerPoint packages (the same parts; a macro is never run): read by pptx.py."""
+KEYNOTE_SUFFIXES = (".key",)
+"""Keynote presentations (single-file archives or macOS package bundles): exported via Keynote.app on macOS."""
 HTML_SUFFIXES = (".html", ".htm")
 """A deck that is a web page: run in a sandbox and read as an audience sees it (html_read.py, html_build.py)."""
 MIN_AUTO_IMPORT_SLIDES = 2
@@ -75,7 +79,6 @@ MIN_AUTO_IMPORT_SLIDES = 2
 REFUSED = {
     ".pdf": "a PDF holds pictures of the slides, not their text and figures: import the .pptx it was made from "
             "(PowerPoint, Google Slides: File > Download > .pptx; Keynote: File > Export To > PowerPoint)",
-    ".key": "a Keynote file: export it first (File > Export To > PowerPoint), then import the .pptx",
     ".ppt": "an old binary PowerPoint file: open it in PowerPoint and save it as .pptx, then import that",
     ".pps": "an old binary PowerPoint file: open it in PowerPoint and save it as .pptx, then import that",
     ".odp": "an OpenDocument presentation: save it as .pptx (LibreOffice: File > Save As > PowerPoint), then import that",
@@ -85,8 +88,9 @@ REFUSED = {
 def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapping: bool = False, stage: str | None = None,
                 key: str = "ArrowRight") -> dict:
     """Import a presentation into ``out_dir`` (a folder or a native ``.html`` file) by the input file's type: a .pptx
-    (also .pptm, .ppsx) through pptx.py, a v0 ``slides.py`` through :func:`import_slides_py`, an HTML deck (.html, .htm)
-    through :func:`import_html`; anything else is refused with what to do instead.  Nothing in a .pptx or a slides.py
+    (also .pptm, .ppsx) through pptx.py, a Keynote ``.key`` deck (single file or package bundle) through Keynote.app on
+    macOS, a v0 ``slides.py`` through :func:`import_slides_py`, an HTML deck (.html, .htm) through :func:`import_html`;
+    anything else is refused with what to do instead.  Nothing in a .pptx or a slides.py
     is executed except the slides.py itself; an HTML deck is a program and is run, but only in a sandbox that reaches
     nothing (htmlrender.py).  A .pptx keeps every slide as it is (pptx_faithful.py) unless ``mapping`` is set, which
     maps slides onto liv's templates.  Every kind makes a new deck: an ``out_dir`` that holds a deck.yaml already,
@@ -96,12 +100,13 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
     out_path = Path(out_dir).expanduser()
     if not path.exists():
         raise ImportFailed(f"no such file: {path}")
-    if path.is_dir():
-        raise ImportFailed(f"{path} is a folder; liv import reads a .pptx, an HTML deck (.html) or a v0 slides.py file")
     suffix = path.suffix.lower()
-    if suffix not in PPTX_SUFFIXES and suffix not in HTML_SUFFIXES and suffix != ".py":
+    if path.is_dir() and suffix not in KEYNOTE_SUFFIXES:
+        raise ImportFailed(f"{path} is a folder; liv import reads a .pptx, a Keynote deck (.key), an HTML deck (.html) or a v0 slides.py file")
+    if suffix not in PPTX_SUFFIXES and suffix not in KEYNOTE_SUFFIXES and suffix not in HTML_SUFFIXES and suffix != ".py":
         why = REFUSED.get(suffix, f"liv import reads a .pptx (PowerPoint, Google Slides, Keynote and Claude Slides "
-                                  f"export one), an HTML deck (.html) or a v0 slides.py, not {suffix or 'a file without a suffix'}")
+                                  f"export one), a Keynote deck (.key on macOS), an HTML deck (.html) or a v0 slides.py, "
+                                  f"not {suffix or 'a file without a suffix'}")
         raise ImportFailed(f"{path.name}: {why}")
 
     if out_path.suffix.lower() in HTML_SUFFIXES:
@@ -111,6 +116,8 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
             stage_dir = Path(tmp) / "deck"
             if suffix in PPTX_SUFFIXES:
                 report = import_pptx(path, stage_dir, mapping=mapping)
+            elif suffix in KEYNOTE_SUFFIXES:
+                report = import_keynote(path, stage_dir, mapping=mapping)
             elif suffix in HTML_SUFFIXES:
                 report = import_html(path, stage_dir, stage=stage, key=key)
             else:
@@ -124,6 +131,8 @@ def import_file(path: Path, out_dir: Path, figures_dir: Path | None = None, mapp
 
     if suffix in PPTX_SUFFIXES:
         return import_pptx(path, out_path, mapping=mapping)
+    if suffix in KEYNOTE_SUFFIXES:
+        return import_keynote(path, out_path, mapping=mapping)
     if suffix in HTML_SUFFIXES:
         return import_html(path, out_path, stage=stage, key=key)
     return {"path": import_slides_py(path, out_path, figures_dir), "kind": "slides.py"}
@@ -137,7 +146,103 @@ def _refuse_existing_deck(out_dir: Path) -> None:
         raise ImportFailed(f"{out_dir} holds a deck already; import into a new folder")
 
 
-def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
+def _stage_keynote_copy(src: Path, dst: Path) -> None:
+    """Copy a .key file or package bundle into a scratch location without touching the original."""
+    if src.is_dir():
+        shutil.copytree(src, dst)
+        return
+    if sys.platform == "darwin":
+        res = subprocess.run(["cp", "-c", str(src), str(dst)], capture_output=True)
+        if res.returncode == 0 and dst.exists():
+            return
+    shutil.copy2(src, dst)
+
+
+def export_keynote_to_pptx(path: Path, out_pptx: Path, timeout: float | None = None) -> Path:
+    """Export a Keynote ``.key`` file (or package bundle) to ``out_pptx`` via macOS Keynote.app.
+
+    Always works on a temporary copy so the original file is never touched or upgraded in place, and closes only the
+    opened document without quitting Keynote.  Raises :class:`ImportFailed` with actionable guidance when Keynote is
+    unavailable, macOS Automation permission is missing, or Keynote blocks on a dialog.
+    """
+    path = Path(path).resolve()
+    out_pptx = Path(out_pptx).resolve()
+    manual = f"export it in Keynote (File > Export To > PowerPoint), then import the .pptx"
+    if sys.platform != "darwin":
+        raise ImportFailed(f"{path.name}: automatic Keynote import requires macOS with Keynote installed; {manual}")
+    keynote_app = Path(os.environ.get("LIV_KEYNOTE_APP") or "/Applications/Keynote.app")
+    if not keynote_app.exists():
+        raise ImportFailed(f"{path.name}: Keynote.app was not found at {keynote_app}; {manual}")
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get("LIV_KEYNOTE_TIMEOUT") or 90)
+        except ValueError:
+            timeout = 90.0
+    timeout = max(5.0, timeout)
+    with tempfile.TemporaryDirectory(prefix="liv-keynote-") as tmp:
+        staged = Path(tmp) / path.name
+        _stage_keynote_copy(path, staged)
+        script = (
+            "on run argv\n"
+            "  set inPath to POSIX file (item 1 of argv)\n"
+            "  set pptxPath to POSIX file (item 2 of argv)\n"
+            f"  with timeout of {int(timeout)} seconds\n"
+            '    tell application "Keynote"\n'
+            "      set doc to open inPath\n"
+            "      export doc to pptxPath as Microsoft PowerPoint\n"
+            "      close doc saving no\n"
+            "    end tell\n"
+            "  end timeout\n"
+            "end run\n"
+        )
+        try:
+            res = subprocess.run(
+                ["osascript", "-", str(staged), str(out_pptx)],
+                input=script,
+                capture_output=True,
+                text=True,
+                timeout=timeout + 10.0,
+            )
+        except subprocess.TimeoutExpired:
+            raise ImportFailed(
+                f"{path.name}: Keynote export timed out after {int(timeout)}s (Keynote may be waiting on a macOS "
+                f"Automation permission prompt or an open dialog like Welcome/Missing Fonts). Dismiss any Keynote "
+                f"dialog or approve Automation under System Settings > Privacy & Security > Automation, or {manual}"
+            ) from None
+        except OSError as error:
+            raise ImportFailed(f"{path.name}: could not run osascript ({error}); {manual}") from None
+        if res.returncode != 0 or not out_pptx.is_file() or out_pptx.stat().st_size == 0:
+            err = (res.stderr or res.stdout or "").strip()
+            if "-1743" in err:
+                raise ImportFailed(
+                    f"{path.name}: macOS denied Automation access to Keynote (-1743). Allow access under "
+                    f"System Settings > Privacy & Security > Automation > Keynote, or {manual}"
+                )
+            if "-1712" in err:
+                raise ImportFailed(
+                    f"{path.name}: Keynote did not respond in time (-1712; check for a macOS Automation prompt or "
+                    f"a modal Keynote dialog such as Welcome/Missing Fonts), or {manual}"
+                )
+            detail = f" ({err.splitlines()[-1]})" if err else ""
+            raise ImportFailed(f"{path.name}: Keynote could not export to PowerPoint{detail}; {manual}")
+    return out_pptx
+
+
+def import_keynote(path: Path, out_dir: Path, mapping: bool = False) -> dict:
+    """Export a Keynote ``.key`` file to a temporary ``.pptx`` via Keynote.app and import it into ``out_dir``."""
+    path = Path(path).resolve()
+    out_dir = Path(out_dir)
+    _refuse_existing_deck(out_dir)
+    with tempfile.TemporaryDirectory(prefix="liv-key-pptx-") as tmp:
+        tmp_pptx = Path(tmp) / f"{path.stem}.pptx"
+        export_keynote_to_pptx(path, tmp_pptx)
+        report = import_pptx(tmp_pptx, out_dir, mapping=mapping, source_path=path)
+        if not report.get("generator"):
+            report["generator"] = "Keynote"
+        return report
+
+
+def import_pptx(path: Path, out_dir: Path, mapping: bool = False, source_path: Path | None = None) -> dict:
     """Convert a .pptx into ``<out_dir>/deck.yaml`` and its figures (pptx.py); refuses a folder that holds a deck
     already (importing again into an edited deck is not supported).  The written file is round-trip checked and
     loaded with ``Deck.load``; an error finding raises ImportFailed."""
@@ -159,7 +264,7 @@ def import_pptx(path: Path, out_dir: Path, mapping: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     deck_path = out_dir / "deck.yaml"
     try:
-        doc, report = pptx.build(pres, out_dir, faithful=not mapping)
+        doc, report = pptx.build(pres, out_dir, faithful=not mapping, source_path=source_path)
         text = yamlio.dumps(doc)
         if yamlio.plain(yamlio.loads(text)) != yamlio.plain(doc):
             raise ImportFailed("the generated deck.yaml would not reload to the same deck")

@@ -20,6 +20,7 @@ screenshotted.  :func:`slides` is called by ``pptx.build``; the reading is pptx.
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -27,21 +28,55 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from . import pptx as P
 from .pptx import Para, Shape, Slide, _Build, _Ids
 
-VENDORED = ("Liberation Serif", "Liberation Sans", "Carlito", "Inter", "Space Grotesk")
+VENDORED = ("Liberation Serif", "Liberation Sans", "Liberation Mono", "Carlito", "Inter", "Space Grotesk")
 """Families liv draws without the file's help (web/fonts/, OFL): a deck needs no ``font_faces`` for them."""
 SUBSTITUTES = {"Calibri": "Carlito", "Calibri Light": "Carlito", "Arial": "Liberation Sans", "Helvetica": "Liberation Sans",
                "Helvetica Neue": "Liberation Sans", "Arial Narrow": "Liberation Sans", "Segoe UI": "Liberation Sans",
                "Verdana": "Liberation Sans", "Tahoma": "Liberation Sans", "Trebuchet MS": "Liberation Sans",
                "Times New Roman": "Liberation Serif", "Times": "Liberation Serif", "Georgia": "Liberation Serif",
                "Cambria": "Liberation Serif", "Garamond": "Liberation Serif", "Palatino": "Liberation Serif",
-               "Palatino Linotype": "Liberation Serif", "Book Antiqua": "Liberation Serif", "Baskerville": "Liberation Serif"}
+               "Palatino Linotype": "Liberation Serif", "Book Antiqua": "Liberation Serif", "Baskerville": "Liberation Serif",
+               "Menlo": "Liberation Mono", "Monaco": "Liberation Mono", "Consolas": "Liberation Mono",
+               "Courier": "Liberation Mono", "Courier New": "Liberation Mono", "SF Mono": "Liberation Mono",
+               "JetBrains Mono": "Liberation Mono", "Fira Code": "Liberation Mono", "DejaVu Sans Mono": "Liberation Mono",
+               "Source Code Pro": "Liberation Mono", "Inconsolata": "Liberation Mono"}
 """Typefaces that are metric-compatible with, or close to, a vendored family: used when the file does not embed them."""
 SERIF_HINTS = ("serif", "roman", "times", "georgia", "garamond", "palatino", "book", "cambria", "didot", "bodoni", "century",
-               "minion", "caslon", "baskerville", "sabon")
+               "minion", "caslon", "baskerville", "sabon", "songti", "ming")
+MONO_HINTS = ("mono", "menlo", "monaco", "consolas", "courier", "code", "inconsolata", "hack")
+_PS_SUFFIX_RE = re.compile(
+    r"(?:PS)?"
+    r"(?:-(?:SC|TC|HK|JP|KR))?"
+    r"(?:-(?:BoldItalic|BoldOblique|LightItalic|MediumItalic|SemiBoldItalic|ExtraBoldItalic|"
+    r"SemiBold|ExtraBold|DemiBold|UltraLight|ExtraLight|Bold|Italic|Oblique|Medium|Light|Regular|Thin|Black|Heavy|Book|Roman))?"
+    r"(?:PS(?:MT)?|MT)?$",
+    re.I,
+)
+_PS_ALIASES = {
+    "helveticaneue": "Helvetica Neue",
+    "timesnewroman": "Times New Roman",
+    "calibrilight": "Calibri Light",
+    "arialnarrow": "Arial Narrow",
+    "couriernew": "Courier New",
+    "palatinolinotype": "Palatino Linotype",
+    "bookantiqua": "Book Antiqua",
+    "segoeui": "Segoe UI",
+    "trebuchetms": "Trebuchet MS",
+    "sfmono": "SF Mono",
+    "jetbrainsmono": "JetBrains Mono",
+    "firacode": "Fira Code",
+    "dejavusansmono": "DejaVu Sans Mono",
+    "sourcecodepro": "Source Code Pro",
+    "liberationsans": "Liberation Sans",
+    "liberationserif": "Liberation Serif",
+    "liberationmono": "Liberation Mono",
+    "spacegrotesk": "Space Grotesk",
+}
 CLOSE = ("lines", "text")
 DEFAULT_FLOOR = 18
 """liv's smallest audience text unless a theme says otherwise (theme.py); an import lowers it, never raises it."""
-NATURAL = {"Carlito": 1.2207, "Liberation Sans": 1.1499, "Liberation Serif": 1.1499, "Inter": 1.21, "Space Grotesk": 1.276}
+NATURAL = {"Carlito": 1.2207, "Liberation Sans": 1.1499, "Liberation Serif": 1.1499, "Liberation Mono": 1.1328,
+           "Inter": 1.21, "Space Grotesk": 1.276}
 """A vendored face's single line height (hhea ascent + descent + line gap, in em): the line spacing of a paragraph whose
 file sets none."""
 PALETTE_TOKENS = {"tx1": "ink", "dk2": "dk2", "lt2": "lt2", "accent1": "accent1", "accent2": "accent2", "accent3": "accent3",
@@ -95,9 +130,19 @@ class Faithful:
             return None
         if face in self.embedded or face in VENDORED:
             return face
-        sub = SUBSTITUTES.get(face)
+        base = _PS_SUFFIX_RE.sub("", face).rstrip("- ") or face
+        base = _PS_ALIASES.get(base.lower(), base)
+        if base in self.embedded or base in VENDORED:
+            return base
+        sub = SUBSTITUTES.get(face) or SUBSTITUTES.get(base)
         if sub is None:
-            sub = "Liberation Serif" if any(h in face.lower() for h in SERIF_HINTS) else "Liberation Sans"
+            low = base.lower()
+            if any(h in low for h in MONO_HINTS):
+                sub = "Liberation Mono"
+            elif any(h in low for h in SERIF_HINTS):
+                sub = "Liberation Serif"
+            else:
+                sub = "Liberation Sans"
         self.substituted[face] = sub
         return sub
 
@@ -159,7 +204,7 @@ class Faithful:
         b = self.b
         out = []
         any_meta = False
-        for para in shape.paras:
+        for para_idx, para in enumerate(shape.paras):
             parts = para.text.split("\n")
             for n, _ in enumerate(parts):
                 meta = CommentedMap()
@@ -180,7 +225,7 @@ class Faithful:
                     meta.pop("bullet", None)
                     if para.bullet and marl:
                         meta["margin"] = P._r(marl)
-                if first and para.before:
+                if first and para_idx > 0 and para.before:
                     meta["before"] = P._r(para.before * b.k)
                 if n == len(parts) - 1 and para.after:
                     meta["after"] = P._r(para.after * b.k)
@@ -219,7 +264,7 @@ class Faithful:
             look["fill"] = self.color(shape.fill)
         if shape.line:
             look["stroke"] = self.color(shape.line[0])
-            look["width"] = P._r(lw * b.k)
+            look["width"] = max(0.5, P._r(lw * b.k))
             if shape.line[2]:
                 look["dash"] = shape.line[2]
         radius = preset_radius(shape)
@@ -480,8 +525,9 @@ def _slide(f: Faithful, slide: Slide, index: int, sid: str, ids: _Ids, section: 
                 fig = CommentedMap()
                 fig["id"] = fid
                 fig["src"] = record["src"]
-                if shape.crop:
-                    fig["crop"] = P._flow(shape.crop)
+                crop = P._flip_crop(shape.crop, shape.flip)
+                if crop:
+                    fig["crop"] = P._flow(crop)
                 figures.append(fig)
                 boxes[fid] = b.box(shape.box)
                 items.append((None, shape, pos, fid))
@@ -619,7 +665,7 @@ def _shape_extra(f: Faithful, shape: Shape, fresh, sid: str) -> CommentedMap | N
         e["from"] = P._flow([P._r(b.ox + p1[0] * b.k), P._r(b.oy + p1[1] * b.k)])
         e["to"] = P._flow([P._r(b.ox + p2[0] * b.k), P._r(b.oy + p2[1] * b.k)])
         e["stroke"] = f.color(shape.line[0])
-        e["width"] = P._r(shape.line[1] * b.k)
+        e["width"] = max(0.5, P._r(shape.line[1] * b.k))
         if shape.line[2]:
             e["dash"] = shape.line[2]
         if shape.shadow:

@@ -1355,7 +1355,7 @@ def cmd_py(a):
 
 
 def cmd_import(a):
-    """A .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), an HTML deck, or a v0 slides.py into a folder or ``.html``."""
+    """A .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), a Keynote .key deck (macOS), an HTML deck, or a v0 slides.py into a folder or ``.html``."""
     from . import importer
     out = Path(a.out).resolve()
     source = Path(a.file).expanduser()
@@ -1768,9 +1768,9 @@ def main(argv=None) -> None:
     s.add_argument("-c", "--code"); s.add_argument("--script"); s.add_argument("--save", help="keep the code as analysis/NAME.py with its output")
     s.add_argument("--arg", action="append", default=[], help="an argument for the script (repeatable)")
     s.add_argument("--figure", dest="which", help="which figure, when the slide has several")
-    s = add("import", cmd_import, "make a deck from a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), an HTML deck or a v0 slides.py",
+    s = add("import", cmd_import, "make a deck from a .pptx (PowerPoint, Google Slides, Keynote, Claude Slides), a Keynote .key (macOS), an HTML deck or a v0 slides.py",
             dir_positional=False)
-    s.add_argument("file", help="the .pptx (also .pptm, .ppsx), the HTML deck (.html) or the v0 slides.py")
+    s.add_argument("file", help="the .pptx (also .pptm, .ppsx), Keynote (.key on macOS), HTML deck (.html) or v0 slides.py")
     s.add_argument("-o", "--out", required=True, help="the new deck folder")
     s.add_argument("--figures", help="slides.py only: the folder its figures are in (default: figures/ beside it)")
     s.add_argument("--map", action="store_true",

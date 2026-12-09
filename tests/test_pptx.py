@@ -362,7 +362,8 @@ def test_cli_import_prints_what_was_kept_and_dropped(tmp_path: Path, capsys):
     ("slides.py", b"open(MARKER, 'w').write('ran')\n", "does not assign SLIDES"),
     ("broken.pptx", b"open(MARKER, 'w').write('ran')\n", "not a .pptx package"),
 ])
-def test_foreign_files_are_refused_and_never_run(tmp_path: Path, name: str, content: bytes, why: str):
+def test_foreign_files_are_refused_and_never_run(tmp_path: Path, monkeypatch, name: str, content: bytes, why: str):
+    monkeypatch.setenv("LIV_KEYNOTE_APP", str(tmp_path / "NoKeynote.app"))
     marker = tmp_path / "ran.txt"
     path = tmp_path / name
     path.write_bytes(content.replace(b"MARKER", repr(str(marker)).encode()))
@@ -576,3 +577,219 @@ def test_show_says_a_picture_cannot_be_redrawn_until_it_is_linked(deck, capsys):
     first, second = capsys.readouterr().out.split("\n  figure image2  ")           # image1 is still the skeleton
     assert "redraw    not possible yet: " in first and "liv fig" not in first
     assert "not possible yet" not in second and "draws     main " in second and "redraw    liv fig" in second
+
+
+# ================================================================================= regression tests (audit) ===
+def _theme_xml(dk2: str, major: str = "Arial", minor: str = "Arial") -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T">'
+        '<a:themeElements><a:clrScheme name="C">'
+        '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+        f'<a:dk2><a:srgbClr val="{dk2}"/></a:dk2><a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>'
+        '<a:accent1><a:srgbClr val="0070BA"/></a:accent1><a:accent2><a:srgbClr val="50B432"/></a:accent2>'
+        '<a:accent3><a:srgbClr val="ED561B"/></a:accent3><a:accent4><a:srgbClr val="EDEF00"/></a:accent4>'
+        '<a:accent5><a:srgbClr val="24CBE5"/></a:accent5><a:accent6><a:srgbClr val="64E572"/></a:accent6>'
+        '<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink>'
+        f'</a:clrScheme><a:fontScheme name="F"><a:majorFont><a:latin typeface="{major}"/></a:majorFont>'
+        f'<a:minorFont><a:latin typeface="{minor}"/></a:minorFont></a:fontScheme>'
+        '<a:fmtScheme name="S"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme>'
+        '</a:themeElements></a:theme>'
+    )
+
+
+def test_per_master_theme_and_lines_color_tokens_and_spacing(tmp_path: Path):
+    """Slide master referencing theme2.xml overrides unused theme1.xml; theme tokens in `lines[].color` resolve to CSS
+    hex in Deck.resolved(); `spcBef` is suppressed on paragraph 0; interior empty `<a:p>` becomes `before` spacing."""
+    slide1 = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+        f'<p:spPr>{xfrm((40, 40, 600, 300))}</p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/><a:lstStyle/>'
+        '<a:p><a:pPr><a:spcBef><a:spcPts val="3000"/></a:spcBef></a:pPr>'
+        '<a:r><a:rPr lang="en" sz="2400" b="1"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>Abstract</a:t></a:r></a:p>'
+        '<a:p><a:pPr/><a:endParaRPr lang="en" sz="1800"/></a:p>'
+        '<a:p><a:pPr><a:spcBef><a:spcPts val="600"/></a:spcBef></a:pPr>'
+        '<a:r><a:rPr lang="en" sz="1400"><a:solidFill><a:schemeClr val="dk2"/></a:solidFill></a:rPr><a:t>Body line</a:t></a:r></a:p>'
+        '<a:p><a:pPr/><a:endParaRPr lang="en" sz="1800"/></a:p>'
+        '</p:txBody></p:sp>'
+    )
+    path = tmp_path / "themes.pptx"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("ppt/presentation.xml",
+                   f'<?xml version="1.0" encoding="UTF-8"?><p:presentation {NS}>'
+                   f'<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                   f'<p:sldSz cx="{emu(720)}" cy="{emu(405)}"/></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", rels([("rId1", "slide", "slides/slide1.xml")]))
+        z.writestr("ppt/theme/theme1.xml", _theme_xml("158158"))
+        z.writestr("ppt/theme/theme2.xml", _theme_xml("595959"))
+        z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                   rels([("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"),
+                         ("rId2", "theme", "../theme/theme2.xml")]))
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                   rels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]))
+        z.writestr("ppt/slides/slide1.xml", slide_xml(slide1))
+        z.writestr("ppt/slides/_rels/slide1.xml.rels", rels([("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")]))
+    report = importer.import_file(path, tmp_path / "deck")
+    assert "mixed_sizes" not in report["counts"]
+    deck = Deck.load(tmp_path / "deck")
+    assert deck.theme["colors"]["dk2"] == "#595959"
+    raw_el = deck.plain()["slides"][0]["extras"][0]
+    assert "before" not in raw_el["lines"][0]
+    assert raw_el["lines"][1]["before"] > 30
+    assert raw_el["lines"][1]["color"] == "dk2"
+    resolved_el = deck.resolved()["slides"][0]["elements"][0]
+    assert resolved_el["lines"][1]["color"] == "#595959"
+
+
+def test_hairline_table_border_postscript_fonts_and_nofill_connector(tmp_path: Path):
+    """Hairline `w="0"` table borders stay visible (not width 0); PostScript font names preserve Carlito/Liberation Mono/
+    italic; invisible `noFill` connectors are skipped rather than reported dropped."""
+    tbl = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        f'<p:xfrm><a:off x="{emu(40)}" y="{emu(40)}"/><a:ext cx="{emu(300)}" cy="{emu(60)}"/></p:xfrm>'
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>'
+        f'<a:tblGrid><a:gridCol w="{emu(150)}"/><a:gridCol w="{emu(150)}"/></a:tblGrid>'
+        f'<a:tr h="{emu(60)}">'
+        '<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en" sz="1400"><a:latin typeface="Menlo-Regular"/></a:rPr><a:t>code()</a:t></a:r></a:p></a:txBody>'
+        '<a:tcPr><a:lnB w="0"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB></a:tcPr></a:tc>'
+        '<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en" sz="1400"><a:latin typeface="Calibri-Italic"/></a:rPr><a:t>note</a:t></a:r></a:p></a:txBody>'
+        '<a:tcPr><a:lnB w="720"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB></a:tcPr></a:tc>'
+        '</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
+    )
+    nofill_cxn = (
+        '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="21" name="Ghost"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>'
+        f'<p:spPr>{xfrm((10, 10, 100, 0))}<a:prstGeom prst="line"/><a:ln><a:noFill/></a:ln></p:spPr></p:cxnSp>'
+    )
+    path = build_custom(tmp_path / "t.pptx", {1: tbl + nofill_cxn}, {})
+    report = importer.import_file(path, tmp_path / "deck")
+    assert not report["dropped"]
+    extras = Deck.load(tmp_path / "deck").plain()["slides"][0]["extras"]
+    assert all(e["width"] > 0 for e in extras)
+    assert extras[0]["style"]["family"] == "Liberation Mono"
+    assert extras[1]["style"]["family"] == "Carlito" and extras[1]["style"]["italic"] is True
+
+
+def test_svgblip_flipped_picture_cropped_panels_and_smartart(tmp_path: Path):
+    """<asvg:svgBlip> beats PNG fallback; flipH flips raster pixels and reflects crop; distinct crops of one image stay
+    in the figure cache; SmartArt diagrams/drawing1.xml imports as editable shapes and text."""
+    # 2-color image: left half red, right half blue
+    im = Image.new("RGB", (200, 100), "red")
+    for x in range(100, 200):
+        for y in range(100):
+            im.putpixel((x, y), (0, 0, 255))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    half_png = buf.getvalue()
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="green"/></svg>'
+
+    pic_svg = (
+        '<p:pic><p:nvPicPr><p:cNvPr id="3" name="Vec"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rId2"><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">'
+        '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId3"/>'
+        '</a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+        f'<p:spPr>{xfrm((20, 20, 150, 120))}<a:prstGeom prst="rect"/></p:spPr></p:pic>'
+    )
+    pic_flip = (
+        '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Flip"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+        '<p:blipFill><a:blip r:embed="rId2"/><a:srcRect l="10000" r="20000"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+        f'<p:spPr><a:xfrm flipH="1"><a:off x="{emu(200)}" y="{emu(20)}"/><a:ext cx="{emu(150)}" cy="{emu(120)}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"/></p:spPr></p:pic>'
+    )
+    pic_crop_a = pic("PanelA", "rId2", (20, 180, 150, 120), '<a:srcRect r="50000"/>')
+    pic_crop_b = pic("PanelB", "rId2", (200, 180, 150, 120), '<a:srcRect l="50000"/>')
+    smartart = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        f'<p:xfrm><a:off x="{emu(400)}" y="{emu(40)}"/><a:ext cx="{emu(280)}" cy="{emu(200)}"/></p:xfrm>'
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">'
+        '<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId4"/>'
+        '</a:graphicData></a:graphic></p:graphicFrame>'
+    )
+    drawing1 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree>'
+        '<dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>'
+        '<dsp:sp><dsp:nvSpPr><dsp:cNvPr id="1" name="Step1"/><dsp:cNvSpPr/></dsp:nvSpPr>'
+        f'<dsp:spPr>{xfrm((10, 20, 120, 80))}<a:prstGeom prst="roundRect"/><a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill></dsp:spPr>'
+        f'<dsp:txBody><a:bodyPr/>{para("Step One", sz=16)}</dsp:txBody></dsp:sp>'
+        '</dsp:spTree></dsp:drawing>'
+    )
+    data1 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<dgm:extLst><a:ext uri="http://schemas.microsoft.com/office/drawing/2008/diagram">'
+        '<dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="rId5"/>'
+        '</a:ext></dgm:extLst></dgm:dataModel>'
+    )
+    path = tmp_path / "p2.pptx"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("ppt/presentation.xml",
+                   f'<?xml version="1.0" encoding="UTF-8"?><p:presentation {NS}>'
+                   f'<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                   f'<p:sldSz cx="{emu(720)}" cy="{emu(405)}"/></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels", rels([("rId1", "slide", "slides/slide1.xml")]))
+        z.writestr("ppt/slideMasters/slideMaster1.xml", MASTER)
+        z.writestr("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")]))
+        z.writestr("ppt/slideLayouts/slideLayout1.xml", LAYOUT)
+        z.writestr("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([("rId1", "slideMaster", "../slideMasters/slideMaster1.xml")]))
+        z.writestr("ppt/slides/slide1.xml", slide_xml(pic_svg + pic_flip + pic_crop_a + pic_crop_b + smartart))
+        z.writestr("ppt/slides/_rels/slide1.xml.rels", rels([
+            ("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"),
+            ("rId2", "image", "../media/half.png"),
+            ("rId3", "image", "../media/vec.svg"),
+            ("rId4", "diagramData", "../diagrams/data1.xml"),
+            ("rId5", "diagramDrawing", "../diagrams/drawing1.xml"),
+        ]))
+        z.writestr("ppt/media/half.png", half_png)
+        z.writestr("ppt/media/vec.svg", svg_bytes)
+        z.writestr("ppt/diagrams/data1.xml", data1)
+        z.writestr("ppt/diagrams/drawing1.xml", drawing1)
+
+    report = importer.import_file(path, tmp_path / "deck")
+    assert not report["dropped"]
+    slide = Deck.load(tmp_path / "deck").plain()["slides"][0]
+    srcs = [f["src"] for f in slide["figures"]]
+    assert any(s.endswith(".svg") for s in srcs)                       # svgBlip preferred
+    assert len(slide["figures"]) == 4                                  # svg + flipped + 2 distinct cropped panels stay figures
+    flipped_fig = slide["figures"][1]
+    assert flipped_fig["crop"] == [0.2, 0.0, 0.9, 1.0]                 # crop reflected horizontally
+    with Image.open(tmp_path / "deck" / flipped_fig["src"]) as fim:
+        assert fim.getpixel((5, 50))[:3] == (0, 0, 255)                # blue is now on the left!
+    texts = [e for e in slide["extras"] if e["type"] == "text"]
+    assert any(t["text"] == "Step One" and t["box"][0] >= 500 for t in texts)
+
+
+def test_keynote_import_file_and_package_bundle_and_errors(tmp_path: Path, monkeypatch):
+    """`.key` single files and package-directory bundles import via Keynote export, record the original `.key` path in
+    meta and figure cards, work for `-o out.html`, and report clear errors on permission/timeout/missing app."""
+    sample_pptx = build_pptx(tmp_path / "sample.pptx")
+
+    def fake_export(src: Path, out_pptx: Path, timeout=None) -> Path:
+        out_pptx.write_bytes(sample_pptx.read_bytes())
+        return out_pptx
+
+    monkeypatch.setattr(importer, "export_keynote_to_pptx", fake_export)
+    # 1. Single-file .key -> folder
+    key_file = tmp_path / "talk.key"
+    key_file.write_bytes(b"keynote-archive")
+    report = importer.import_file(key_file, tmp_path / "deck_file")
+    assert report["kind"] == "pptx"
+    doc = Deck.load(tmp_path / "deck_file").plain()
+    assert doc["meta"]["imported_from"].endswith("talk.key")
+    card = cache.read_card(tmp_path / "deck_file" / "figures" / "image1")
+    assert card["source"]["presentation"].endswith("talk.key")
+    # 2. Package-directory .key -> standalone .html
+    key_pkg = tmp_path / "bundle.key"
+    key_pkg.mkdir()
+    (key_pkg / "Index").mkdir()
+    out_html = tmp_path / "bundle.html"
+    report_html = importer.import_file(key_pkg, out_html)
+    assert out_html.is_file() and report_html["path"] == out_html.resolve()
+    assert Deck.load(out_html).plain()["meta"]["imported_from"].endswith("bundle.key")
+    # 3. Missing Keynote app gives manual instructions
+    monkeypatch.undo()
+    monkeypatch.setenv("LIV_KEYNOTE_APP", str(tmp_path / "MissingKeynote.app"))
+    with pytest.raises(importer.ImportFailed, match="Export To > PowerPoint"):
+        importer.export_keynote_to_pptx(key_file, tmp_path / "nope.pptx")
