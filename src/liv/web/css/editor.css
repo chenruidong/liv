@@ -410,3 +410,190 @@ dialog::backdrop { background: #17203055; }
 .jobs-note { font-size: 11px; color: var(--ui-muted); line-height: 1.4; margin: 0; }
 .jobs-empty { color: var(--ui-muted); font-size: 12.5px; line-height: 1.45; padding: 12px 2px; display: flex; flex-direction: column; gap: 10px; }
 .jobs-empty p { margin: 0; }
+
+/* ------------------------------------------------------------------------------- Lite mode (focused agent edits) --- */
+#lite-btn.is-active { border-color: #7546cd; background: #f1ebfa; color: #202322; }
+
+body.lite { --bar-h: 52px; background: #f1f3f0; color: #202322; }
+body.lite #bar {
+  background: #202322; color: #ffffff; border-bottom: 1px solid #202322;
+  padding: 0 18px; gap: 14px;
+}
+body.lite .brand {
+  font-size: 19px; font-weight: 800; color: #ffffff; letter-spacing: -.01em;
+  padding-right: 12px; border-right: 1px solid #626663;
+}
+body.lite #deck-title { color: #e8ebe8; font-size: 14.5px; font-weight: 500; max-width: 48vw; }
+body.lite #file-menu-wrap,
+body.lite #dirty-badge,
+body.lite #status,
+body.lite #lint-sum,
+body.lite #undo,
+body.lite #redo,
+body.lite #present,
+body.lite #remote-btn,
+body.lite #props-btn,
+body.lite #agent-btn,
+body.lite #export,
+body.lite #pdf,
+body.lite #save,
+body.lite #view,
+body.lite #help,
+body.lite #bar .sep { display: none !important; }
+
+body.lite #agent-jobs-btn {
+  background: #e9dfff; border-color: #d6c5fb; color: #202322;
+  font-size: 12.5px; font-weight: 600; padding: 4px 12px;
+}
+body.lite #agent-jobs-btn:hover { background: #dfd1fe; border-color: #c2aaf8; }
+body.lite #agent-jobs-btn.is-done { background: #d9ebc5; border-color: #bfdca0; color: #202322; }
+body.lite #agent-jobs-btn.is-done:hover { background: #cce4b2; }
+body.lite #agent-jobs-btn .agent-jobs-icon { background: #087f81; }
+body.lite #agent-jobs-btn .agent-jobs-icon.is-running {
+  background: transparent; border-color: rgba(117, 70, 205, .28); border-top-color: #7546cd;
+}
+body.lite #lite-btn {
+  background: rgba(255, 255, 255, .10); border-color: rgba(255, 255, 255, .24);
+  color: #ffffff; font-weight: 600; font-size: 13px; padding: 4px 12px; border-radius: 8px;
+}
+body.lite #lite-btn:hover { background: rgba(255, 255, 255, .18); border-color: rgba(255, 255, 255, .36); }
+
+body.lite #film,
+body.lite #side,
+body.lite #lint-pane,
+body.lite #slide-head,
+body.lite #steps,
+body.lite #lint-pop,
+body.lite #back-row { display: none !important; }
+
+body.lite #main { background: #f1f3f0; }
+
+#lite-slides {
+  display: flex; align-items: center; gap: 8px; height: 52px; flex: none;
+  padding: 0 18px; background: #ffffff; border-bottom: 1px solid #d2d6d1;
+}
+.lite-pills {
+  display: flex; align-items: center; gap: 8px; overflow-x: auto;
+  scrollbar-width: none; min-width: 0; flex: 1; padding: 2px 0;
+}
+.lite-pills::-webkit-scrollbar { display: none; }
+.lite-slide-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px;
+  border-radius: 9px; border: 1px solid #d2d6d1; background: #ffffff; color: #58605c;
+  font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; flex: none;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.lite-slide-pill:hover { background: #f1f3f0; color: #202322; border-color: #bfc5bf; }
+.lite-slide-pill.is-active { background: #202322; border-color: #202322; color: #ffffff; }
+.lite-slide-pill.is-hidden { opacity: .45; }
+.lite-steps {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  padding-left: 8px; border-left: 1px solid #d2d6d1; font-size: 12px; color: #58605c; font-weight: 600;
+}
+.lite-steps .btn.small { padding: 2px 7px; border-color: #d2d6d1; color: #202322; }
+
+body.lite #stage-wrap { padding: 18px 22px; background: #f1f3f0; }
+body.lite #stage-box {
+  border-radius: 10px; overflow: hidden;
+  outline: 1px solid #d2d6d1;
+  box-shadow: 0 1px 2px rgba(32, 35, 34, .06), 0 8px 24px rgba(32, 35, 34, .08);
+}
+body.lite #overlay .sel,
+body.lite #overlay .sel.image { border-color: #7546cd; border-width: 2px; }
+body.lite #overlay .handle,
+body.lite #overlay .group-handle { border-color: #7546cd; border-width: 2px; }
+body.lite #overlay .rot-handle { border-color: #7546cd; background: #7546cd; }
+body.lite #overlay .sel-group { outline-color: #7546cd; }
+body.lite #overlay .marquee { border-color: #7546cd; background: rgba(117, 70, 205, .08); }
+body.lite #toasts { left: 22px; }
+
+body.lite #agent-panel {
+  width: clamp(360px, 34vw, 460px); background: #ffffff;
+  border-left: 1px solid #d2d6d1;
+}
+body.lite .agent-head {
+  height: 52px; padding: 0 16px; background: #ffffff;
+  border-bottom: 1px solid #d2d6d1; gap: 8px;
+}
+body.lite .agent-head h3 {
+  font-size: 16px; text-transform: none; letter-spacing: -.01em;
+  color: #202322; font-weight: 700; margin-right: auto;
+}
+body.lite #agent-select,
+body.lite #agent-opts,
+body.lite #agent-close,
+body.lite .agent-examples,
+body.lite .agent-hint,
+body.lite .msg-model,
+body.lite .agent-actions .muted { display: none !important; }
+
+body.lite #agent-new {
+  padding: 5px 12px; border-radius: 8px; border-color: #d2d6d1;
+  background: #ffffff; color: #202322; font-size: 13px; font-weight: 600;
+}
+body.lite #agent-new:hover { background: #f1f3f0; border-color: #bfc5bf; }
+body.lite .agent-jobs-toggle {
+  border-radius: 8px; border-color: #d2d6d1; font-weight: 600; font-size: 12.5px;
+}
+body.lite .agent-jobs-toggle.has-running { background: #f1ebfa; border-color: #d6c5fb; color: #202322; }
+body.lite .agent-jobs-toggle-dot.is-running {
+  border-color: rgba(117, 70, 205, .28); border-top-color: #7546cd;
+}
+
+body.lite .agent-tabs {
+  background: #ffffff; border-bottom: 0; padding: 12px 16px 2px; gap: 8px;
+}
+body.lite .agent-tab {
+  border-radius: 8px; padding: 6px 11px; font-size: 13px; font-weight: 600;
+  border: 1px solid #d2d6d1; background: #ffffff; color: #58605c; max-width: 185px;
+}
+body.lite .agent-tab:hover { background: #f8f7fc; color: #202322; border-color: #c5b6e8; }
+body.lite .agent-tab.is-active {
+  background: #f1ebfa; border-color: #f1ebfa; color: #202322; box-shadow: none;
+}
+body.lite .agent-tab.is-running { background: #ffffff; border-color: #d6c5fb; color: #202322; }
+body.lite .agent-tab.is-running.is-active { background: #f1ebfa; border-color: #d6c5fb; color: #202322; }
+body.lite .agent-tab .tab-dot.is-running {
+  border-color: rgba(117, 70, 205, .25); border-top-color: #7546cd;
+}
+body.lite .agent-tab .tab-dot.is-done,
+body.lite .agent-tab .tab-dot.is-unread { background: #087f81; }
+body.lite .agent-tab-add { border-color: #d2d6d1; color: #58605c; width: 28px; height: 28px; border-radius: 8px; }
+body.lite .agent-tab-add:hover { border-color: #7546cd; color: #7546cd; background: #f8f5fd; }
+
+body.lite .agent-sel {
+  background: transparent; border-bottom: 0; padding: 8px 16px 4px;
+  font-size: 13.5px; font-weight: 600; color: #7546cd;
+}
+body.lite .agent-messages { padding: 8px 16px 14px; gap: 12px; }
+body.lite .agent-empty { padding: 6px 2px; font-size: 14px; color: #58605c; }
+body.lite .msg { border-radius: 12px; padding: 11px 14px; font-size: 14px; line-height: 1.48; }
+body.lite .msg-user { background: #f1f3f0; border: 0; color: #202322; }
+body.lite .msg-asst { background: transparent; border: 0; padding: 4px 2px; color: #202322; }
+body.lite .msg-meta { font-size: 12px; margin-bottom: 5px; }
+body.lite .msg-meta b { color: #202322; font-size: 13px; }
+body.lite .msg-sel { background: #f1ebfa; color: #7546cd; font-weight: 600; padding: 2px 8px; }
+body.lite .msg-tag.is-run { background: #f1ebfa; color: #7546cd; }
+body.lite .msg-activity { color: #58605c; font-size: 13.5px; }
+body.lite .msg-activity .spin-dot { background: #7546cd; }
+
+body.lite .agent-compose {
+  border-top: 0; padding: 8px 16px 16px; background: #ffffff; gap: 8px;
+}
+body.lite .agent-running-bar {
+  background: #f1ebfa; border-color: #d6c5fb; color: #202322; border-radius: 10px;
+  padding: 7px 10px; font-size: 12.5px;
+}
+body.lite .agent-running-bar .spin-dot { background: #7546cd; }
+body.lite #agent-input {
+  min-height: 68px; border-radius: 12px; border: 1.5px solid #d2d6d1;
+  padding: 10px 13px; font-size: 14px; line-height: 1.45; color: #202322;
+}
+body.lite #agent-input:focus {
+  border-color: #7546cd; box-shadow: 0 0 0 3px rgba(117, 70, 205, .12);
+}
+body.lite #agent-send {
+  background: #202322; border-color: #202322; color: #ffffff;
+  border-radius: 8px; padding: 6px 16px; font-size: 13.5px; font-weight: 600;
+}
+body.lite #agent-send:hover { background: #343937; border-color: #343937; }
