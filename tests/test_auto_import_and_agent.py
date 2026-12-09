@@ -844,3 +844,258 @@ def test_agent_model_effort_selectors_in_browser(chromium, tmp_path: Path, monke
             assert page_errors == [], f"JS page errors: {page_errors}"
         finally:
             page.close()
+
+
+# ----------------------------------------------------------------- Feature 4: Concurrent background jobs & tabs ---
+def _write_gated_fake_agy(script_path: Path, gates_dir: Path) -> Path:
+    """Fake `agy` supporting deterministic file gates (`WAIT:<name>`), live `liv-ops`, and warm stream-json."""
+    code = f"""#!{sys.executable}
+import json, os, re, sys, time
+from pathlib import Path
+
+GATES = Path({str(gates_dir)!r})
+argv = sys.argv[1:]
+def opt(flag):
+    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
+
+resume = opt("-r")
+cid = resume or f"conv-{{os.getpid()}}"
+
+def handle(prompt):
+    m = re.search(r"WAIT:([A-Za-z0-9_-]+)", prompt)
+    if m:
+        gate = GATES / m.group(1)
+        print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_type": "run_command", "tool_summary": f"waiting on {{m.group(1)}}"}}}}), flush=True)
+        deadline = time.monotonic() + 30.0
+        while not gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.04)
+    if "EDIT_SLIDE_1:" in prompt:
+        new_title = prompt.split("EDIT_SLIDE_1:", 1)[1].strip().splitlines()[0]
+        reply = '```liv-ops\\n' + json.dumps({{"ops": [{{"op": "set_text", "at": "title/title", "text": new_title}}], "reply": f"Set title to {{new_title}}."}}) + '\\n```'
+    elif "EDIT_SLIDE_2:" in prompt:
+        new_title = prompt.split("EDIT_SLIDE_2:", 1)[1].strip().splitlines()[0]
+        reply = '```liv-ops\\n' + json.dumps({{"ops": [{{"op": "set_text", "at": "first/title", "text": new_title}}], "reply": f"Set slide 2 title to {{new_title}}."}}) + '\\n```'
+    else:
+        reply = f"Completed ({{cid}}): {{prompt.splitlines()[-1][:60]}}"
+    print(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_type": "agent_response", "text_delta": reply}}}}), flush=True)
+    print(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "status": "SUCCESS", "response": reply}}}}), flush=True)
+
+print(json.dumps({{"event": "init", "conversation_id": cid}}), flush=True)
+if "--input-format" in argv:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        obj = json.loads(line)
+        content = ((obj.get("message") or {{}}).get("content") or "")
+        handle(content)
+    sys.exit(0)
+
+handle(opt("-p") or "")
+"""
+    script_path.write_text(code, encoding="utf-8")
+    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return script_path
+
+
+def test_agent_concurrent_background_jobs_tabs_and_targeted_cancel(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+
+    gates = tmp_path / "gates"
+    gates.mkdir()
+    fake = _write_gated_fake_agy(tmp_path / "gated_agy.py", gates)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(
+        json.dumps({"default": "agy", "agents": {
+            "agy": {"kind": "agy", "label": "Gated Agy", "command": str(fake), "args": [], "warm_stream": False},
+        }}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+
+    deck_html = tmp_path / "concurrent.html"
+    create_starter_html(deck_html, title="Slide One Original")
+
+    with Background(deck_html, port=8980) as bg:
+        _, s0 = _http(bg.base, "/api/agent/state")
+        assert s0["running_count"] == 0 and s0["any_running"] is False and len(s0["tasks"]) == 1
+        t1 = s0["active_task_id"]
+
+        # 1. Start slow Job A in Task 1
+        st, r1 = _http(bg.base, "/api/agent/send", {"prompt": "WAIT:job_a EDIT_SLIDE_1:Updated By Job A", "task_id": t1})
+        assert st == 200 and r1["task_id"] == t1
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 1, timeout=5.0)
+
+        # Sending to the SAME running task is refused (409), and closing a running tab is ALSO refused (409)
+        st_dup, _ = _http(bg.base, "/api/agent/send", {"prompt": "collide", "task_id": t1})
+        assert st_dup == 409
+        st_cls, err_cls = _http(bg.base, "/api/agent/task/close", {"task_id": t1})
+        assert st_cls == 409 and "still running" in err_cls["error"]
+
+        # 2. Create Task 2 without stopping Task 1, edit slide 2 manually, and start concurrent Job B in Task 2
+        st_new, r_new = _http(bg.base, "/api/agent/task/new", {})
+        assert st_new == 200
+        t2 = r_new["task_id"]
+        assert t2 != t1
+
+        # Manual slide edit while Job A is running works immediately
+        st_op, _ = _http(bg.base, "/api/op", {"op": "set_notes", "slide": "first", "text": "Edited manually while agent works"})
+        assert st_op == 200
+
+        # Launch Job B concurrently on Task 2
+        st2, r2 = _http(bg.base, "/api/agent/send", {"prompt": "WAIT:job_b EDIT_SLIDE_2:Updated By Job B", "task_id": t2})
+        assert st2 == 200 and r2["task_id"] == t2
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 2, timeout=5.0)
+        _, both = _http(bg.base, "/api/agent/state")
+        assert both["any_running"] is True and len(both["tasks"]) == 2
+        assert all(t["running"] for t in both["tasks"])
+
+        # 3. Release Job B first while Job A keeps running
+        (gates / "job_b").write_text("go", encoding="utf-8")
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 1, timeout=10.0)
+        _, mid = _http(bg.base, "/api/agent/state")
+        by_id = {t["id"]: t for t in mid["tasks"]}
+        assert by_id[t2]["status"] == "done" and by_id[t1]["running"] is True
+        assert bg.session.deck.plain()["slides"][1]["title"] == "Updated By Job B"
+
+        # 4. Because active_task_id is t2, releasing Job A marks t1 as unread until selected
+        (gates / "job_a").write_text("go", encoding="utf-8")
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 0, timeout=10.0)
+        _, done_state = _http(bg.base, "/api/agent/state")
+        by_id = {t["id"]: t for t in done_state["tasks"]}
+        assert by_id[t1]["status"] == "done" and by_id[t1]["unread"] is True
+        assert done_state["unread_count"] == 1
+        assert bg.session.deck.plain()["slides"][0]["title"] == "Updated By Job A"
+
+        st_sel, _ = _http(bg.base, "/api/agent/task/select", {"task_id": t1})
+        assert st_sel == 200
+        _, read_state = _http(bg.base, "/api/agent/state")
+        assert read_state["unread_count"] == 0
+        assert next(t for t in read_state["tasks"] if t["id"] == t1)["unread"] is False
+
+        # 5. Targeted cancel stops ONLY the selected task, leaving sibling running tasks untouched
+        t3 = _http(bg.base, "/api/agent/task/new", {})[1]["task_id"]
+        t4 = _http(bg.base, "/api/agent/task/new", {})[1]["task_id"]
+        assert _http(bg.base, "/api/agent/send", {"prompt": "WAIT:job_c slow one", "task_id": t3})[0] == 200
+        assert _http(bg.base, "/api/agent/send", {"prompt": "WAIT:job_d slow two", "task_id": t4})[0] == 200
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 2, timeout=5.0)
+
+        st_c3, res_c3 = _http(bg.base, "/api/agent/cancel", {"task_id": t3})
+        assert st_c3 == 200 and res_c3["cancelled"] is True and res_c3["task_id"] == t3
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 1, timeout=5.0)
+        by_id = {t["id"]: t for t in _http(bg.base, "/api/agent/state")[1]["tasks"]}
+        assert by_id[t3]["status"] == "cancelled" and by_id[t4]["running"] is True
+
+        # Clean up t4 and dismiss finished tabs
+        assert _http(bg.base, "/api/agent/cancel", {"task_id": t4})[0] == 200
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 0, timeout=5.0)
+        st_close, _ = _http(bg.base, "/api/agent/task/close", {"task_id": t3})
+        assert st_close == 200
+        assert all(t["id"] != t3 for t in _http(bg.base, "/api/agent/state")[1]["tasks"])
+
+
+def test_agent_warm_workers_run_concurrently_with_isolated_sessions(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+
+    gates = tmp_path / "warm_gates"
+    gates.mkdir()
+    fake = _write_gated_fake_agy(tmp_path / "gated_warm_agy.py", gates)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(
+        json.dumps({"default": "agy", "agents": {
+            "agy": {"kind": "agy", "label": "Warm Gated Agy", "command": str(fake), "args": [], "warm_stream": True},
+        }}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+
+    deck_html = tmp_path / "warm_concurrent.html"
+    create_starter_html(deck_html, title="Warm Parallel")
+
+    with Background(deck_html, port=8981) as bg:
+        t1 = _http(bg.base, "/api/agent/state")[1]["active_task_id"]
+        t2 = _http(bg.base, "/api/agent/task/new", {})[1]["task_id"]
+
+        assert _http(bg.base, "/api/agent/send", {"prompt": "WAIT:w1 first warm job", "task_id": t1})[0] == 200
+        assert _http(bg.base, "/api/agent/send", {"prompt": "WAIT:w2 second warm job", "task_id": t2})[0] == 200
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 2, timeout=8.0)
+
+        (gates / "w1").write_text("go", encoding="utf-8")
+        (gates / "w2").write_text("go", encoding="utf-8")
+        assert _wait_for(lambda: _http(bg.base, "/api/agent/state")[1]["running_count"] == 0, timeout=10.0)
+
+        by_id = {t["id"]: t for t in _http(bg.base, "/api/agent/state")[1]["tasks"]}
+        assert by_id[t1]["status"] == "done" and by_id[t2]["status"] == "done"
+        assert by_id[t1]["sessions"]["agy"] != by_id[t2]["sessions"]["agy"]
+
+
+def test_agent_background_jobs_tabs_and_jobs_view_in_browser(chromium, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+
+    gates = tmp_path / "ui_gates"
+    gates.mkdir()
+    fake = _write_gated_fake_agy(tmp_path / "gated_ui_agy.py", gates)
+    cfg_file = tmp_path / "agent.json"
+    cfg_file.write_text(
+        json.dumps({"default": "agy", "agents": {
+            "agy": {"kind": "agy", "label": "Gated UI Agy", "command": str(fake), "args": [], "warm_stream": False},
+        }}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LIV_AGENT_CONFIG", str(cfg_file))
+
+    deck_html = tmp_path / "ui_jobs.html"
+    create_starter_html(deck_html, title="Jobs UI Deck")
+
+    with Background(deck_html, port=8982) as bg:
+        page = chromium.new_page(viewport={"width": 1440, "height": 900})
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        try:
+            page.goto(bg.base + "/", wait_until="networkidle")
+            assert page.locator("#agent-jobs-btn").is_hidden()
+
+            # Start slow Job 1
+            page.locator("#agent-btn").click()
+            page.locator("#agent-input").fill("WAIT:ui_a EDIT_SLIDE_1:Job One Title")
+            page.locator("#agent-send").click()
+
+            # Top-bar status symbol lights up with "1 running", running tab has NO close button
+            page.locator("#agent-jobs-btn", has_text="1 running").wait_for(state="visible", timeout=5000)
+            page.locator("#agent-tabs .agent-tab.is-running").wait_for(state="visible", timeout=5000)
+            assert page.locator("#agent-tabs .agent-tab.is-running .tab-close").count() == 0
+
+            # Leave Job 1 running and open a new task tab; switch to slide 2 and launch Job 2 concurrently
+            page.locator("#agent-detach").click()
+            page.locator("#thumbs .thumb").nth(1).click()
+            page.locator("#agent-input").fill("WAIT:ui_b EDIT_SLIDE_2:Job Two Title")
+            page.locator("#agent-send").click()
+            page.locator("#agent-jobs-btn", has_text="2 running").wait_for(state="visible", timeout=5000)
+
+            # Close agent panel: status symbol stays visible and both jobs stay running
+            page.locator("#agent-close").click()
+            assert page.locator("#agent-panel").is_hidden()
+            assert page.locator("#agent-jobs-btn").is_visible()
+
+            # Click top-bar status symbol -> opens Jobs view showing both running cards
+            page.locator("#agent-jobs-btn").click()
+            page.locator("#agent-jobs-view").wait_for(state="visible", timeout=5000)
+            assert page.locator("#agent-jobs-view .job-card.is-running").count() == 2
+
+            # Stop only the first job from Jobs view -> second job stays running ("1 running")
+            page.locator("#agent-jobs-view .job-card.is-running [data-job-stop]").first.click()
+            page.locator("#agent-jobs-btn", has_text="1 running").wait_for(state="visible", timeout=5000)
+
+            # Open the remaining running job's tab to wait it out, then release its gate
+            page.locator("#agent-jobs-view .job-card.is-running [data-job-open]").first.click()
+            page.locator("#agent-task-view").wait_for(state="visible", timeout=5000)
+            (gates / "ui_b").write_text("go", encoding="utf-8")
+            page.locator(".msg-asst .msg-body", has_text="Set slide 2 title to Job Two Title.").wait_for(timeout=10000)
+            page.locator('#stage .el[data-el="title"] .txt', has_text="Job Two Title").wait_for(timeout=10000)
+
+            assert page_errors == [], f"JS page errors: {page_errors}"
+        finally:
+            page.close()
