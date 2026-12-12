@@ -15,6 +15,3 @@ dist/
 .DS_Store
 # thread store link (also in .git/info/exclude)
 .threads
-
-# a local agent guide for Codex (a copy of CLAUDE.md kept beside the checkout), not part of the repository
-/AGENTS.md

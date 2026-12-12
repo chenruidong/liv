@@ -63,7 +63,7 @@ def test_the_agents_and_where_the_guides_import_them():
         assert link.is_symlink() and link.resolve() == shipped.resolve()
     for deck_guide in ("CLAUDE_DECK.md", "CLAUDE_WEEKLY.md"):
         assert "\n@.claude/orchestrator.md\n" in (guide.WEB / deck_guide).read_text()
-    assert "\n@src/liv/web/CLAUDE_ORCHESTRATOR.md\n" in (ROOT / "CLAUDE.md").read_text()
+    assert (ROOT / "CLAUDE.md").read_text() == "@AGENTS.md\n" and (ROOT / "AGENTS.md").is_file()
 
 
 # ------------------------------------------------------------------------------------------ the selection hook ---
