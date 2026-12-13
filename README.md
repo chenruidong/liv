@@ -58,11 +58,11 @@ liv open talk.html                                        # opens editor (reusin
 liv export talk.html --html --public -o talk-public.html  # zero-leak public HTML
 liv export talk.html                                      # PDF beside talk.html
 
-# Folder slides (code-linked figures, git history)
-liv new myslides --from path/to/figures                   # one figure slide per image, plus a title slide
-liv serve myslides                                        # editor at http://127.0.0.1:8781/ (opens your browser)
+# Folder slides (code-linked figures, git history; auto-syncs <folder>/<folder>.html presenter copy)
+liv new myslides --from path/to/figures                   # one figure slide per image, plus myslides/myslides.html
+liv serve myslides                                        # editor at http://127.0.0.1:8781/ (keeps myslides.html refreshed)
 liv export myslides                                       # PDF to myslides/build/myslides.pdf
-liv export myslides --html -o talk.html                   # export folder slides to self-contained .html
+liv export myslides --html --public -o talk-public.html   # leak-checked public standalone .html
 
 # macOS Finder integration: double-click .html -> browser; right-click Open With -> Liv -> editor
 liv install-app                                           # installs ~/Applications/Liv.app (LSHandlerRank = Alternate)

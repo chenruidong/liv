@@ -65,7 +65,7 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/api/save-as", "api.save"), ("/api/recover", "api.recover"), ("/api/new", "api.new"),
           ("/api/open", "api.open"), ("/api/dialog/*", "api.dialog"), ("/api/export-html", "api.export"),
           ("/api/trust", "api.trust"), ("/api/remote-info", "api.remote"),
-          ("/api/exported-pdf", "api.export"), ("/api/export", "api.export"), ("/api/reload", "api.reload"),
+          ("/api/exported-pdf", "api.export"), ("/api/exported-html", "api.export"), ("/api/export", "api.export"), ("/api/reload", "api.reload"),
           ("/api/files", "api.files"), ("/api/upload", "api.upload"), ("/api/clipboard/*", "api.clipboard"),
           ("/api/fig-refresh", "api.figure.redraw"),
           ("/api/figure/set", "api.figure.redraw"),
@@ -268,7 +268,7 @@ class Session:
         save_on_close: bool = False,
         close_grace: float | None = None,
     ):
-        raw_target = Path(deck_dir)
+        raw_target = htmldoc.resolve_source_target(Path(deck_dir))
         self.lock = threading.RLock()
         self.fig_lock = threading.Lock()                 # one figure redraw at a time
         self.rev = Revision()
@@ -299,6 +299,11 @@ class Session:
         self.register_server = bool(register)
         self._registry_path: Path | None = None
         self.exported_pdf: Path | None = None
+        self.exported_html: Path | None = None
+        self.synced_html_path: Path | None = None
+        self._html_sync_lock = threading.Lock()
+        self._html_sync_timer: threading.Timer | None = None
+        self._html_sync_dirty: bool = False
         self.clean_doc_sha: str | None = None
         self.clean_assets_sha: str | None = None
         self.dirty: bool = False
@@ -478,6 +483,56 @@ class Session:
     def file_text(self) -> str:
         return self.path.read_text(encoding="utf-8")
 
+    def _cancel_html_sync_timer(self) -> None:
+        with self._html_sync_lock:
+            timer = self._html_sync_timer
+            self._html_sync_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _sync_folder_html_now(self) -> Path | None:
+        with self.lock:
+            if self.storage != "yaml" or self.deck is None or self.error:
+                self.synced_html_path = None
+                return None
+            deck_dir = self.dir
+        with self._html_sync_lock:
+            self._html_sync_dirty = False
+            synced = export_mod.sync_folder_html_safe(deck_dir, reload=True)
+        with self.lock:
+            if self.storage == "yaml" and self.dir == deck_dir:
+                self.synced_html_path = synced
+        return synced
+
+    def _schedule_html_sync(self, delay: float = 0.25) -> None:
+        with self.lock:
+            if self.storage != "yaml" or self._closed:
+                return
+        with self._html_sync_lock:
+            self._html_sync_dirty = True
+            prev = self._html_sync_timer
+            if prev is not None:
+                prev.cancel()
+            timer = threading.Timer(delay, self._run_scheduled_html_sync)
+            timer.daemon = True
+            self._html_sync_timer = timer
+            timer.start()
+
+    def _run_scheduled_html_sync(self) -> None:
+        with self._html_sync_lock:
+            self._html_sync_timer = None
+        with self.lock:
+            if self._closed:
+                return
+        self._sync_folder_html_now()
+
+    def _flush_html_sync(self) -> None:
+        self._cancel_html_sync_timer()
+        with self._html_sync_lock:
+            dirty = self._html_sync_dirty
+        if dirty:
+            self._sync_folder_html_now()
+
     def reload(self, reason: str) -> None:
         with self.lock:
             if self.storage == "html":
@@ -525,6 +580,8 @@ class Session:
                 self.error, self.bad_text = str(error), text
             except OSError as error:
                 self.error = f"cannot read deck.yaml: {error}"
+            if reason == "start" and self.error is None:
+                self._sync_folder_html_now()
             self.rev.bump(None if reason == "start" else reason)
 
     def on_files_changed(self, changed: list[str]) -> None:
@@ -576,9 +633,11 @@ class Session:
                         return
                 else:
                     self.reload("deck.yaml changed on disk")
+                    self._schedule_html_sync()
                     return
             if any(n == "theme.yaml" for n in names) or any(p for p in changed if p != str(self.path)):
                 self.reload(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
+                self._schedule_html_sync()
 
     # ---------------------------------------------------------------------------------------------- payload ---
     def git_info(self) -> dict | None:
@@ -609,6 +668,8 @@ class Session:
                 "external_conflict": self.external_conflict, "recovery": self._recovery_summary(),
                 "untrusted": self.untrusted, "remote_configured": _is_remote_configured(self.deck),
                 "sidecar": str(self.sidecar) if self.sidecar else None,
+                "synced_html": str(sync_p) if (sync_p := (export_mod.sync_html_path(self.deck) if self.storage == "yaml" and self.deck is not None else None)) else None,
+                "synced_html_name": sync_p.name if sync_p else None,
                 "importing": dict(self.importing) if self.importing else None,
                 "journal": self._journal_tail(8),
             }
@@ -712,6 +773,7 @@ class Session:
             self.watcher.resync()
             self.error = None
             summary = "; ".join(summaries)
+            self._schedule_html_sync()
             self.rev.bump(summary)
             return {"rev": self.rev.rev, "summary": summary}
 
@@ -764,6 +826,7 @@ class Session:
             self.watcher.resync()
             summary = f"{direction}: {entry['summary']}"
             self._journal([{"op": direction}], [summary])
+            self._schedule_html_sync()
             self.rev.bump(summary)
             return {"rev": self.rev.rev, "summary": summary}
 
@@ -919,11 +982,13 @@ class Session:
 
     def close(self) -> None:
         """Stop timers, background agent, and file watcher (idempotent)."""
+        self._flush_html_sync()
         with self.lock:
             if self._closed:
                 return
             self._closed = True
             self._cancel_shutdown_locked()
+        self._cancel_html_sync_timer()
         self._wake_streams()
         self.agent.close()
         self.watcher.stop()
@@ -951,6 +1016,8 @@ class Session:
             if remaining_editors == 0:
                 if self.save_on_close:
                     saved = self._autosave_to_disk()
+                if self.storage == "yaml":
+                    self._flush_html_sync()
                 if self._present_streams == 0 and self._had_client:
                     scheduled = self._schedule_shutdown_locked()
         if tab:
@@ -1280,6 +1347,7 @@ class Session:
             return {"file": str(self.path), "bytes": len(html_text.encode("utf-8")), "dirty": False}
 
     def export_html(self, body: dict) -> dict:
+        self._flush_html_sync()
         with self.lock:
             if self.deck is None or self.error:
                 raise HttpError(409, f"cannot export: {self.error}")
@@ -1299,24 +1367,57 @@ class Session:
                 out_path = base_dir / f"{stem}{suffix}"
             out_path = out_path.resolve()
             self._guard(out_path)
+            sync_target = export_mod.sync_html_path(self.deck) if self.storage == "yaml" else None
+            is_sync_target = (
+                sync_target is not None
+                and out_path == sync_target.resolve()
+                and not public
+                and not no_remote
+                and not strip_notes
+                and not compact
+                and not system_fonts
+            )
             try:
-                result = export_mod.export_html(
-                    self.deck,
-                    out_path,
-                    public=public,
-                    no_remote=no_remote,
-                    strip_notes=strip_notes,
-                    compact=compact,
-                    system_fonts=system_fonts,
-                )
+                if is_sync_target:
+                    synced = export_mod.sync_folder_html(self.deck, reload=False)
+                    if synced is None:
+                        result = export_mod.export_html(
+                            self.deck,
+                            out_path,
+                            public=public,
+                            no_remote=no_remote,
+                            strip_notes=strip_notes,
+                            compact=compact,
+                            system_fonts=system_fonts,
+                        )
+                    else:
+                        result = {
+                            "ok": True,
+                            "file": str(synced),
+                            "bytes": synced.stat().st_size,
+                            "leaks_checked": False,
+                        }
+                else:
+                    result = export_mod.export_html(
+                        self.deck,
+                        out_path,
+                        public=public,
+                        no_remote=no_remote,
+                        strip_notes=strip_notes,
+                        compact=compact,
+                        system_fonts=system_fonts,
+                    )
             except DeckError as error:
                 raise HttpError(409, str(error)) from None
+            self.exported_html = Path(result["file"]).resolve()
             self.rev.bump(f"exported {out_path.name}")
             return {
                 "file": result["file"],
                 "html": result["file"],
                 "bytes": result["bytes"],
                 "leaks_checked": result["leaks_checked"],
+                "url": "/api/exported-html",
+                "download_url": "/api/exported-html?download=1",
             }
 
     def recover(self, body: dict) -> dict:
@@ -1408,7 +1509,8 @@ class Session:
 
     def _switch_to(self, target: Path, *, bump_reason: str | None = None, bump_kind: str = "info") -> None:
         """Atomically switch this live session to ``target`` (a ``.html`` file or deck folder) under ``self.lock``."""
-        target = Path(target).resolve()
+        self._cancel_html_sync_timer()
+        target = htmldoc.resolve_source_target(Path(target)).resolve()
         if target.is_file() and target.name == "deck.yaml":
             load_target = target.parent
         else:
@@ -1436,6 +1538,8 @@ class Session:
         self.error = None
         self.bad_text = None
         self.exported_pdf = None
+        self.exported_html = None
+        self.synced_html_path = None
         self.external_conflict = False
         self.dirty = False
         self._draft_ops = 0
@@ -1453,6 +1557,7 @@ class Session:
             self.clean_assets_sha = None
             self.written_sha = hashlib.sha1(self.deck.text.encode("utf-8")).hexdigest()
             self.untrusted = False
+            self._sync_folder_html_now()
         self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
         self.watcher.resync()
         _update_registry(self)
@@ -1468,7 +1573,7 @@ class Session:
             target = Path(raw).expanduser()
             if not target.is_absolute():
                 target = self.path.parent / target
-            target = target.resolve()
+            target = htmldoc.resolve_source_target(target).resolve()
             title = str(body.get("title") or target.stem or "Untitled Deck")
             if target.suffix.lower() in (".html", ".htm"):
                 self._clear_recovery_draft(clear_assets=True, recovery_dir=_recovery_dir_for(target))
@@ -1502,7 +1607,7 @@ class Session:
             target = Path(raw).expanduser()
             if not target.is_absolute():
                 target = self.path.parent / target
-            target = target.resolve()
+            target = htmldoc.resolve_source_target(target).resolve()
             if target == self.path.resolve() and not self.dirty:
                 self._switch_to(target, bump_reason=f"reloaded {target.name}")
                 return {"file": str(self.path), "dir": str(self.dir), "storage": self.storage}
@@ -1592,9 +1697,11 @@ class Session:
             name = self._default_pdf_name(handout)
             target = self.dir / "build" / name
         self._guard(target)
+        self._flush_html_sync()
         result = export_mod.export_pdf(f"http://127.0.0.1:{self.port}", target, steps="final" if final else "all", handout=handout)
         self.exported_pdf = target.resolve()
         result["url"] = "/api/exported-pdf"
+        result["download_url"] = "/api/exported-pdf?download=1"
         self.rev.bump(f"exported {target.name} ({result.get('pages', '?')} pages, {result['seconds']} s)")
         return result
 
@@ -1662,6 +1769,8 @@ class Session:
             self._recompute_dirty()
             self._sync_recovery_draft(ops_delta=1)
         self.watcher.resync()
+        if self.storage == "yaml":
+            self._schedule_html_sync()
         return {"path": rel_path}
 
     # ------------------------------------------------------------------------------------------- clipboard ---
@@ -2019,6 +2128,7 @@ class Session:
         with self.lock:
             self.reload(message)
             self.watcher.resync()
+            self._schedule_html_sync()
 
     def fig_refresh(self, body: dict | None = None) -> dict:
         """Refresh embedded asset bytes from ``self.sidecar`` (or ``self.dir``) in memory, update dirty & recovery, bump SSE."""
@@ -2160,13 +2270,32 @@ def build_app(session: Session) -> App:
         with session.lock:
             pdf = session.exported_pdf
         if pdf and pdf.is_file():
+            disp = "attachment" if (query.get("download") or [""])[0] == "1" else "inline"
             return 200, pdf.read_bytes(), "application/pdf", {
                 "Cache-Control": "no-store",
-                "Content-Disposition": f'inline; filename="{pdf.name}"',
+                "Content-Disposition": f'{disp}; filename="{pdf.name}"',
             }
         return 404, b"no exported pdf", "text/plain", {}
 
     app.raw["/api/exported-pdf"] = exported_pdf
+
+    def exported_html(rest: str, query: dict):
+        want_synced = (query.get("synced") or [""])[0] == "1"
+        if want_synced:
+            session._flush_html_sync()
+        with session.lock:
+            html_file = session.synced_html_path if want_synced else session.exported_html
+            if html_file is None and want_synced and session.storage == "yaml" and session.deck is not None:
+                html_file = export_mod.sync_html_path(session.deck)
+        if html_file and html_file.is_file():
+            disp = "attachment" if (query.get("download") or [""])[0] == "1" else "inline"
+            return 200, html_file.read_bytes(), "text/html; charset=utf-8", {
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'{disp}; filename="{html_file.name}"',
+            }
+        return 404, b"no exported html", "text/plain", {}
+
+    app.raw["/api/exported-html"] = exported_html
 
     def favicon(rest: str, query: dict):
         """A browser (headless Chrome too) asks for the page's icon once: there is none, and no 404 line for it."""
@@ -2538,7 +2667,7 @@ def _stop_stale_server(port: int, info: dict, reg_file: Path | None = None, time
 
 def retire_stale_servers(deck_dir: Path) -> list[str]:
     """Stop any registered clean server for ``deck_dir`` whose web assets vanished after an upgrade."""
-    target_path = Path(deck_dir)
+    target_path = htmldoc.resolve_source_target(Path(deck_dir))
     target_real = str(target_path.resolve())
     target_yaml = str((target_path / "deck.yaml").resolve()) if target_path.is_dir() else None
     notes: list[str] = []
@@ -2619,7 +2748,7 @@ def _matches_target(info: dict, target_path: Path, target_real: str, target_yaml
 def find_running(deck_dir: Path, ports=None) -> str | None:
     """The base URL of an editor already serving ``deck_dir`` (folder or ``.html``), if any.
     When ``ports`` is None, scans ``<cache_dir>/servers/*.json`` first, then falls back to ``editor_ports`` for folders."""
-    target_path = Path(deck_dir)
+    target_path = htmldoc.resolve_source_target(Path(deck_dir))
     target_real = str(target_path.resolve())
     target_yaml = str((target_path / "deck.yaml").resolve()) if target_path.is_dir() else None
 

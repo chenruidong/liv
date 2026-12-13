@@ -95,9 +95,14 @@ def _base_for(deck_dir: Path):
     return bg.base, bg
 
 
+def _source_target(arg: str | Path) -> Path:
+    from . import htmldoc
+    return htmldoc.resolve_source_target(Path(arg)).resolve()
+
+
 def cmd_serve(a):
     from . import server
-    server.run(Path(a.dir), port=a.port, open_browser=not a.no_open, present=a.present, keep_alive=a.keep_alive)
+    server.run(_source_target(a.dir), port=a.port, open_browser=not a.no_open, present=a.present, keep_alive=a.keep_alive)
 
 
 def cmd_open(a):
@@ -117,7 +122,7 @@ def cmd_open(a):
                 raise SystemExit("liv open: give a .html file or deck folder") from None
         else:
             raise SystemExit("liv open: give a .html file or deck folder")
-    target = Path(raw_target).resolve()
+    target = _source_target(raw_target)
     running = server.find_running(target)
     if running:
         url = running + ("/present" if a.present else "/")
@@ -820,7 +825,8 @@ def cmd_check(a):
 
 
 def cmd_fmt(a):
-    deck = _deck(a.dir)
+    from . import export as export_mod
+    deck = _deck(str(_source_target(a.dir)))
     if deck.storage == "html":
         if a.check:
             print(f"{deck.path.name} is formatted")
@@ -843,6 +849,7 @@ def cmd_fmt(a):
             deck.save()
         except DeckError as error:
             raise SystemExit(f"liv: {error}") from None
+        export_mod.sync_folder_html_safe(deck.dir, reload=True)
         print("deck.yaml reformatted")
     else:
         print("deck.yaml unchanged")
@@ -868,7 +875,7 @@ def cmd_op(a):
         parsed = json.loads(a.json_or_dash)
         items = parsed if isinstance(parsed, list) else [parsed]
 
-    target = Path(a.dir).resolve()
+    target = _source_target(a.dir)
     if not a.dry_run:
         running = server.find_running(target)
         if running:
@@ -878,7 +885,7 @@ def cmd_op(a):
             print(resp.get("summary") or "")
             return
 
-    deck = _deck(a.dir)
+    deck = _deck(str(target))
     before = deck.dumps() if deck.storage == "html" else deck.text
     try:
         summaries = ops.apply_all(deck, items)
@@ -909,9 +916,9 @@ def _journal(deck: Deck, items: list[dict], summaries: list[str]) -> None:
 def cmd_fig(a):
     """Redraw one figure through the deck's figure provider (figs.redraw), or copy its code to edit, or undo a redraw."""
     from . import figs, ops, server
-    target = Path(a.dir).resolve()
-    is_html = _is_html_target(a.dir)
-    deck = _deck(a.dir)
+    target = _source_target(a.dir)
+    is_html = _is_html_target(target)
+    deck = _deck(str(target))
     running = server.find_running(target) if is_html else None
     if is_html and not _has_sidecar(deck):
         raise SystemExit("liv: standalone .html decks without a sidecar folder have no figure cache or figure_provider")
@@ -1002,7 +1009,7 @@ def cmd_callout(a):
     """A highlight over part of a figure, and a short annotation beside it (the template: call out the part of a
     figure you want to draw attention to), as extras of the slide."""
     from . import figs, ops, server
-    target = Path(a.dir).resolve()
+    target = _source_target(a.dir)
     running = server.find_running(target)
     if running:
         payload = _api_get(running, "/api/deck")
@@ -1014,7 +1021,7 @@ def cmd_callout(a):
         slide, el = ref.slide, ref.el
         deck = None
     else:
-        deck = _deck(a.dir)
+        deck = _deck(str(target))
         slide, el = _figure(deck, a.target, a.figure)
     if bool(a.frac) == bool(a.px):
         raise SystemExit("liv callout: give the region as --frac X0 Y0 X1 Y1 (fractions of the image) or --px X0 Y0 X1 Y1")
@@ -1184,15 +1191,16 @@ def cmd_new(a):
     doc = {"liv": 1, "meta": {"title": a.title or out.name}, "slides": slides}
     text = yamlio.dumps(doc)
     (out / "deck.yaml").write_text(text, encoding="utf-8")
-    from . import guide, weekly
+    from . import export as export_mod, guide, weekly
     guide.install(out, weekly=False)
     weekly.write_wrapper(out, made_by="liv new")        # ./ld: this liv from inside the deck, as a weekly deck has
     weekly.write_launch(out, a.port, name=f"deck-{out.name}")
+    export_mod.sync_folder_html_safe(out, reload=True)
     print(f"created {out / 'deck.yaml'} with {len(slides)} slides; edit it, or run: liv serve {out}")
 
 
 def _new_weekly(a):
-    from . import weekly
+    from . import export as export_mod, weekly
     if a.from_dir:
         raise SystemExit("liv new --weekly starts from the template; add figures with `liv add` afterwards")
     previous = False if a.previous == "none" else a.previous
@@ -1200,6 +1208,7 @@ def _new_weekly(a):
         r = weekly.new_deck(Path(a.dir), date=a.date, previous=previous, title=a.title, port=a.port)
     except (weekly.WeeklyError, DeckError) as error:
         raise SystemExit(f"liv: {error}") from None
+    export_mod.sync_folder_html_safe(Path(r["dir"]), reload=True)
     carried = f"; Last week carries {r['carried']} line(s) from {r['previous']}" if r["previous"] else "; no earlier weekly deck beside it"
     print(f"created {r['dir']}/deck.yaml (weekly template, {r['date']}){carried}")
     print(f"  serve it:  liv serve {r['dir']}" + (f"   (browser pane: {r['launch']})" if r["launch"] else ""))

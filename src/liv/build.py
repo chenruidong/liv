@@ -923,6 +923,9 @@ def build(deck_dir: Path, *, pull: bool = False, discard_edits: bool = False, ke
     finally:
         if bg is not None:
             bg.close()
+    if not report["failed"]:
+        from . import export as export_mod
+        export_mod.sync_folder_html_safe(deck_dir, reload=True)
     return finish()
 
 

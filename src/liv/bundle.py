@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import datetime as dt
 import hashlib
 import html as html_mod
 import io
@@ -101,8 +102,18 @@ _STANDALONE_REMOTE_DOT_CSS = (
 )
 
 
+def _json_normalize(obj):
+    if isinstance(obj, (dt.date, dt.datetime)):
+        return obj.isoformat()
+    if isinstance(obj, dict):
+        return {k: _json_normalize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_normalize(v) for v in obj]
+    return obj
+
+
 def _escape_json_for_script(obj) -> str:
-    s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    s = json.dumps(_json_normalize(obj), ensure_ascii=False, separators=(",", ":"))
     return (
         s.replace("</", "<\\/")
         .replace("<!--", "\\u003c!--")
@@ -797,12 +808,17 @@ def build_bundle(
     compact: bool = False,
     system_fonts: bool = False,
     standalone_title: str | None = None,
+    synced_from: str | None = None,
 ) -> tuple[str, dict, dict[str, str]]:
     """Build standalone HTML and return ``(html_text, expected_doc_dict, expected_assets_dict)``."""
     from . import yamlio
 
-    doc_payload = copy.deepcopy(deck.plain())
+    doc_payload = _json_normalize(copy.deepcopy(deck.plain()))
     doc_payload["liv"] = 2
+    if synced_from:
+        doc_payload["synced_from"] = str(synced_from)
+    else:
+        doc_payload.pop("synced_from", None)
 
     deck_dir: Path | None = getattr(deck, "sidecar", None) or getattr(deck, "dir", None)
     if deck_dir is not None:
@@ -821,7 +837,7 @@ def build_bundle(
     if strip_notes:
         _strip_notes_from_doc(doc_payload)
 
-    resolved_payload = copy.deepcopy(deck.resolved())
+    resolved_payload = _json_normalize(copy.deepcopy(deck.resolved()))
     resolved_payload["liv"] = 2
     resolved_payload.pop("dir", None)
     if strip_notes:
