@@ -19,6 +19,7 @@ import atexit
 import base64
 import datetime as dt
 import hashlib
+import html as html_mod
 import json
 import mimetypes
 import os
@@ -2087,8 +2088,19 @@ class Session:
 
 
 # ---------------------------------------------------------------------------------------------------------- app ---
+def _editor_tab_title(data: dict) -> str:
+    slides = (data.get("deck") or {}).get("slides") or []
+    first = slides[0] if slides and isinstance(slides[0], dict) else None
+    raw = first.get("title") if first is not None else None
+    title = "" if raw is None else " ".join(str(raw).split())
+    return f"{title} - Liv" if title else "Liv"
+
+
 def _inline_page(name: str, data: dict, extra: dict | None = None, *, remote_defaults: dict | None = None) -> bytes:
     html = (WEB / name).read_text(encoding="utf-8")
+    if name == "index.html":
+        tab_title = html_mod.escape(_editor_tab_title(data), quote=False)
+        html = html.replace("<title>Liv</title>", f"<title>{tab_title}</title>", 1)
     payload = json.dumps({**data, **(extra or {})}, ensure_ascii=False).replace("</", "<\\/")
     faces = "\n".join(
         '@font-face{font-family:"%s";src:url("/files/%s");font-weight:%s;font-style:%s;font-display:block}'
