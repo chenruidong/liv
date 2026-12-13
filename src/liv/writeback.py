@@ -724,6 +724,8 @@ def keep(deck_dir: Path, keep_to: Path, python: str | None = None, generated: di
             return dict(result, status="refused", edits=[], already=[],
                         why="deck.yaml changed while its edits were being kept (an edit landed meanwhile), so nothing was kept: "
                             "build again to see the edits it holds now")
+        from . import export as export_mod
+        export_mod.sync_folder_html_safe(deck_dir, reload=True)
     except BaseException as error:
         # whatever stopped it, the folder is left in one of two states: as it was (the edited deck.yaml, the source
         # untouched), or the built deck with the changed source and the copies of what was replaced

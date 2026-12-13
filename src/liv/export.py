@@ -10,6 +10,7 @@ screenshots one slide.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -129,6 +130,130 @@ def export_html(
         "bytes": len(html_text.encode("utf-8")),
         "leaks_checked": bool(public),
     }
+
+
+def sync_html_config(deck) -> dict | None:
+    """Return auto-sync HTML settings for a folder deck, or ``None`` when not a folder deck or explicitly disabled.
+
+    Defaults to presenter copy (``public=False``) at the deck root: ``<deck.dir>/<deck.dir.name>.html``.
+    Opt out in ``deck.yaml`` with ``sync_html: false`` (or ``{enabled: false}``), or customize the filename/options
+    with ``sync_html: custom.html`` or ``sync_html: {path: custom.html, public: false, compact: false}``.
+    """
+    if getattr(deck, "storage", "yaml") != "yaml":
+        return None
+    deck_dir = Path(deck.dir).resolve()
+    raw_doc = getattr(deck, "doc", None)
+    opt = raw_doc.get("sync_html") if isinstance(raw_doc, dict) else None
+    if opt is False or opt == "":
+        return None
+    public = False
+    no_remote = False
+    strip_notes = False
+    compact = False
+    system_fonts = False
+    raw_path: str | None = None
+    if isinstance(opt, dict):
+        if opt.get("enabled") is False:
+            return None
+        if opt.get("path") or opt.get("file"):
+            raw_path = str(opt.get("path") or opt.get("file")).strip()
+        public = bool(opt.get("public", False))
+        no_remote = bool(opt.get("no_remote", False))
+        strip_notes = bool(opt.get("strip_notes", False))
+        compact = bool(opt.get("compact", False))
+        system_fonts = bool(opt.get("system_fonts", False))
+    elif isinstance(opt, str):
+        raw_path = opt.strip()
+
+    if raw_path:
+        p = Path(raw_path).expanduser()
+        out_path = p if p.is_absolute() else (deck_dir / p)
+        if out_path.suffix.lower() not in (".html", ".htm"):
+            out_path = out_path.with_suffix(".html")
+    else:
+        stem = deck_dir.name or "deck"
+        out_path = deck_dir / f"{stem}.html"
+    return {
+        "path": out_path.resolve(),
+        "public": public,
+        "no_remote": no_remote,
+        "strip_notes": strip_notes,
+        "compact": compact,
+        "system_fonts": system_fonts,
+    }
+
+
+def sync_html_path(deck) -> Path | None:
+    """Return the auto-synced root ``.html`` path for a folder deck, or ``None``."""
+    cfg = sync_html_config(deck)
+    return cfg["path"] if cfg else None
+
+
+def sync_folder_html(target: Path | object, *, reload: bool = False) -> Path | None:
+    """Refresh the auto-synced standalone ``.html`` mirror at the folder root (presenter copy by default).
+
+    Runs under ``model.deck_lock(deck_dir)`` so concurrent writers never overwrite newer edits with stale state,
+    skips writing when the file is already byte-identical, and never overwrites an unrelated non-liv ``.html`` file.
+    """
+    from . import figs, htmldoc, model, remote_cfg
+
+    if hasattr(target, "plain") and hasattr(target, "dir"):
+        if getattr(target, "storage", "yaml") != "yaml":
+            return None
+        deck_dir = Path(target.dir).resolve()
+        given_deck = None if reload else target
+    else:
+        p = Path(target).resolve()
+        deck_dir = p.parent if p.is_file() and p.name == "deck.yaml" else p
+        given_deck = None
+
+    if not (deck_dir / "deck.yaml").is_file():
+        return None
+
+    with model.deck_lock(deck_dir):
+        deck = given_deck if given_deck is not None else model.Deck.load(deck_dir)
+        cfg = sync_html_config(deck)
+        if cfg is None:
+            return None
+        out_path: Path = cfg["path"]
+        figs.guard(deck.dir, figs.protected_roots(deck), out_path, follow=True)
+        if out_path.is_file() and not htmldoc.has_liv_marker(out_path):
+            return None
+
+        public = cfg["public"]
+        no_remote = cfg["no_remote"]
+        if public or no_remote:
+            eff_remote = None
+        else:
+            doc = getattr(deck, "doc", None)
+            remote_opt = doc.get("remote") if isinstance(doc, dict) else None
+            explicit_disabled = remote_opt is False or (isinstance(remote_opt, dict) and remote_opt.get("enabled") is False)
+            eff_remote = {} if explicit_disabled else (remote_cfg.defaults_for_deck(deck) or getattr(deck, "remote_defaults", None))
+
+        rel_src = os.path.relpath(deck.path.resolve(), out_path.parent)
+        htmldoc.save_html(
+            deck,
+            out_path,
+            remote_profile=eff_remote,
+            public=public,
+            no_remote=no_remote,
+            strip_notes=cfg["strip_notes"],
+            compact=cfg["compact"],
+            system_fonts=cfg["system_fonts"],
+            synced_from=rel_src,
+            skip_if_unchanged=True,
+        )
+        return out_path
+
+
+def sync_folder_html_safe(target: Path | object, *, reload: bool = False) -> Path | None:
+    """Best-effort wrapper around :func:`sync_folder_html` that never aborts normal deck edits on non-fatal errors."""
+    from . import figs, model
+
+    try:
+        return sync_folder_html(target, reload=reload)
+    except (model.DeckError, figs.FigError, OSError):
+        return None
 
 
 def dump_dom(url: str, timeout: float = 120.0) -> str:

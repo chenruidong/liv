@@ -556,6 +556,9 @@ def commit(deck: Deck, ops: list[dict], summaries: list[str] | None = None, trie
             summaries = apply_all(deck, ops)
         try:
             deck.save()
+            if deck.storage == "yaml":
+                from . import export as export_mod
+                export_mod.sync_folder_html_safe(deck.dir, reload=True)
             return deck, summaries
         except DeckChanged:
             deck, summaries = Deck.load(deck.path), None

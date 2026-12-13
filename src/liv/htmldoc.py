@@ -208,6 +208,28 @@ def has_liv_marker(path_or_text: Path | str) -> bool:
     return parser.data_liv is not None or parser.doc_text is not None
 
 
+def resolve_source_target(path: Path) -> Path:
+    """When ``path`` is a folder-synced native ``.html`` whose ``synced_from`` ``deck.yaml`` still exists on disk,
+    return that deck folder so the folder remains the single source of truth.  When the folder/``deck.yaml`` is
+    absent (e.g. the ``.html`` was copied or shared elsewhere), return ``path`` so the ``.html`` itself is edited."""
+    p = Path(path)
+    if p.suffix.lower() not in HTML_SUFFIXES or not p.is_file():
+        return p
+    if not is_liv_html(p):
+        return p
+    try:
+        doc, _, _ = load_html(p)
+    except Exception:                                   # noqa: BLE001
+        return p
+    raw = doc.get("synced_from")
+    if not isinstance(raw, str) or not raw.strip():
+        return p
+    cand = (p.resolve().parent / raw).resolve()
+    if cand.is_file() and cand.name == "deck.yaml":
+        return cand.parent
+    return p
+
+
 def load_html(path: Path) -> tuple[dict, dict[str, str], str]:
     """Load a native liv HTML file, returning ``(doc_dict, assets_dict, raw_html_text)``."""
     path = Path(path)
@@ -301,6 +323,8 @@ def save_html(
     strip_notes: bool = False,
     compact: bool = False,
     system_fonts: bool = False,
+    synced_from: str | None = None,
+    skip_if_unchanged: bool = False,
 ) -> str:
     """Bundle ``deck`` into native HTML, verify round-trip fidelity, lock, check ``disk_sha256``, and write atomically."""
     from . import bundle, model, yamlio
@@ -316,10 +340,12 @@ def save_html(
         strip_notes=strip_notes,
         compact=compact,
         system_fonts=system_fonts,
+        synced_from=synced_from,
     )
     verify_roundtrip(html_text, expected_doc, set(expected_assets.keys()))
 
     is_inplace = out_path is None or target.resolve() == Path(deck.path).resolve()
+    html_bytes = html_text.encode("utf-8")
     with _lock_for(target):
         expected_sha = getattr(deck, "disk_sha256", None)
         if is_inplace and expected_sha is not None:
@@ -331,11 +357,17 @@ def save_html(
                 raise model.DeckChanged(
                     f"{target.name} changed since it was read (another writer): read it again and redo the change"
                 )
+        if skip_if_unchanged and target.is_file():
+            try:
+                if target.read_bytes() == html_bytes:
+                    return html_text
+            except OSError:
+                pass
         target.parent.mkdir(parents=True, exist_ok=True)
         yamlio.write_atomic(target, html_text)
 
     if is_inplace:
         if hasattr(deck, "disk_sha256"):
-            deck.disk_sha256 = hashlib.sha256(html_text.encode("utf-8")).hexdigest()
+            deck.disk_sha256 = hashlib.sha256(html_bytes).hexdigest()
         deck.text = html_text
     return html_text

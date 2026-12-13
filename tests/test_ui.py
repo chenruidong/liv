@@ -386,14 +386,17 @@ def test_a_key_that_does_nothing_and_an_export_say_nothing(page, fx):
         pytest.skip(str(error))
     expect(page.locator("#pdf")).to_be_hidden()
     page.locator("#export").click()
+    expect(page.locator("#export-dialog")).to_be_visible()
+    page.locator("#export-dialog-ok").click()
     expect(page.locator("#pdf")).to_be_visible(timeout=30000)
-    expect(page.locator("#export")).to_have_text("Export PDF")
+    expect(page.locator("#export")).to_have_text("Export")
     expect(page.locator("#export")).to_be_enabled()
     href = page.locator("#pdf").get_attribute("href")
     assert re.match(r"^/files/build/[^/?]+\.pdf\?v=\d+$", href), href
     with urllib.request.urlopen(fx.base + href, timeout=5) as response:
         assert response.read(5) == b"%PDF-"
     assert toasts(page, after_ms=100) == [], "an export is not a toast"
+    page.locator("#export-dialog-cancel").click()
 
 
 def test_present_page(page, fx):

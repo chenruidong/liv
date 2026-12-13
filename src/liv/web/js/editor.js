@@ -2379,8 +2379,8 @@ if ($("file-menu-btn")) {
   $("menu-open").onclick = () => { closeFileMenu(); openDeck(); };
   $("menu-save").onclick = () => { closeFileMenu(); save(); };
   $("menu-save-as").onclick = () => { closeFileMenu(); saveAs(); };
-  $("menu-export-html").onclick = () => { closeFileMenu(); exportPublicHtml(); };
-  $("menu-export-pdf").onclick = () => { closeFileMenu(); exportPdf(); };
+  $("menu-export-html").onclick = () => { closeFileMenu(); openExportDialog("html-public"); };
+  $("menu-export-pdf").onclick = () => { closeFileMenu(); openExportDialog("pdf"); };
 }
 function suggestSiblingPath(name) {
   const f = S.payload?.file || "";
@@ -2480,7 +2480,7 @@ async function openRemote() {
 $("undo").onclick = undo; $("redo").onclick = redo;
 $("present").onclick = () => window.open("/present", "liv-present", "width=1280,height=720");
 if ($("remote-btn")) $("remote-btn").onclick = openRemote;
-$("export").onclick = exportPdf;
+$("export").onclick = () => openExportDialog();
 $("save").onclick = () => save(false);
 $("view").onclick = toggleView;
 $("help").onclick = () => { $("help-box").hidden = !$("help-box").hidden; };
@@ -2503,14 +2503,202 @@ if ($("btn-conflict-reload")) $("btn-conflict-reload").onclick = async () => {
 if ($("btn-conflict-saveas")) $("btn-conflict-saveas").onclick = () => saveAs();
 if ($("btn-conflict-force")) $("btn-conflict-force").onclick = () => save(true);
 
-// no toast: the button says "Exporting…" while headless Chrome prints, then "Open PDF" beside it opens the file
+let lastExportFormat = "pdf";
+function defaultExportPath(fmt, { handout = false } = {}) {
+  const isHtml = S.payload?.storage === "html";
+  const dir = S.payload?.dir || "";
+  const folderName = dir ? dir.replace(/\/+$/, "").split("/").pop() : "deck";
+  const stem = isHtml
+    ? ((S.payload?.filename || "deck.html").replace(/\.html?$/i, "") || "deck")
+    : (folderName || "deck");
+  if (fmt === "pdf") {
+    const name = `${stem}${handout ? "-handout" : ""}.pdf`;
+    return isHtml ? suggestSiblingPath(name) : (dir ? `${dir}/build/${name}` : `build/${name}`);
+  }
+  if (fmt === "html-private") {
+    if (!isHtml && S.payload?.synced_html) return S.payload.synced_html;
+    const name = isHtml ? `${stem}-export.html` : `${stem}.html`;
+    return isHtml ? suggestSiblingPath(name) : (dir ? `${dir}/${name}` : name);
+  }
+  const name = `${stem}-public.html`;
+  return isHtml ? suggestSiblingPath(name) : (dir ? `${dir}/${name}` : name);
+}
+function selectedExportFormat() {
+  const checked = $("export-dialog")?.querySelector('input[name="export-format"]:checked');
+  return checked ? checked.value : "pdf";
+}
+function updateExportDialogState({ resetPath = false } = {}) {
+  const dlg = $("export-dialog");
+  if (!dlg) return;
+  const fmt = selectedExportFormat();
+  const isPdf = fmt === "pdf";
+  const isPublic = fmt === "html-public";
+  const pdfOpts = $("export-opts-pdf"), htmlOpts = $("export-opts-html");
+  const stripWrap = $("export-opt-strip-notes-wrap");
+  if (pdfOpts) pdfOpts.hidden = !isPdf;
+  if (htmlOpts) htmlOpts.hidden = isPdf;
+  if (stripWrap) stripWrap.hidden = !isPublic;
+  const pathInput = $("export-path-input");
+  if (pathInput && (resetPath || pathInput.dataset.edited !== "1")) {
+    pathInput.value = defaultExportPath(fmt, { handout: !!$("export-opt-handout")?.checked });
+    pathInput.dataset.edited = "0";
+  }
+  const okBtn = $("export-dialog-ok");
+  if (okBtn && !okBtn.disabled) {
+    okBtn.textContent = isPdf ? "Export PDF" : (isPublic ? "Export Public HTML" : "Export Private HTML");
+  }
+}
+async function openExportDialog(initialFormat) {
+  await flushPendingEdits();
+  const dlg = $("export-dialog");
+  if (!dlg) return exportPdf();
+  const fmt = initialFormat || lastExportFormat || "pdf";
+  const radio = dlg.querySelector(`input[name="export-format"][value="${fmt}"]`);
+  if (radio) radio.checked = true;
+  const syncBanner = $("export-sync-banner"), syncText = $("export-sync-text");
+  if (syncBanner && syncText) {
+    if (S.payload?.storage !== "html" && S.payload?.synced_html) {
+      syncText.textContent = `Auto-synced HTML (private): ${S.payload.synced_html_name || S.payload.synced_html}`;
+      syncBanner.hidden = false;
+    } else {
+      syncBanner.hidden = true;
+    }
+  }
+  const resBox = $("export-result");
+  if (resBox) { resBox.hidden = true; resBox.classList.remove("is-error"); }
+  const stripChk = $("export-opt-strip-notes"), compactChk = $("export-opt-compact");
+  const finalChk = $("export-opt-final"), handoutChk = $("export-opt-handout");
+  if (stripChk) stripChk.checked = false;
+  if (compactChk) compactChk.checked = false;
+  if (finalChk) finalChk.checked = false;
+  if (handoutChk) handoutChk.checked = false;
+  updateExportDialogState({ resetPath: true });
+  if (!dlg.open) dlg.showModal();
+  (radio || $("export-dialog-ok"))?.focus();
+}
+function initExportDialog() {
+  const dlg = $("export-dialog"), form = $("export-dialog-form");
+  if (!dlg || !form) return;
+  const pathInput = $("export-path-input");
+  const okBtn = $("export-dialog-ok");
+  const cancelBtn = $("export-dialog-cancel");
+  const browseBtn = $("export-browse-btn");
+  const resBox = $("export-result"), resText = $("export-result-text");
+  const resOpen = $("export-result-open"), resDownload = $("export-result-download");
+  const handoutChk = $("export-opt-handout");
+  for (const r of dlg.querySelectorAll('input[name="export-format"]')) {
+    r.onchange = () => {
+      if (resBox) { resBox.hidden = true; resBox.classList.remove("is-error"); }
+      updateExportDialogState({ resetPath: true });
+    };
+  }
+  if (handoutChk) handoutChk.onchange = () => updateExportDialogState({ resetPath: false });
+  if (pathInput) pathInput.oninput = () => { pathInput.dataset.edited = "1"; };
+  if (cancelBtn) cancelBtn.onclick = () => dlg.close();
+  if (browseBtn) browseBtn.onclick = async () => {
+    const fmt = selectedExportFormat();
+    const cur = (pathInput?.value || "").trim();
+    const defName = cur ? cur.split("/").pop() : defaultExportPath(fmt).split("/").pop();
+    const d = await post("/api/dialog/save", { prompt: "Export destination", defaultName: defName });
+    if (d && d.path && pathInput) {
+      pathInput.value = d.path;
+      pathInput.dataset.edited = "1";
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (okBtn.disabled) return;
+    await flushPendingEdits();
+    const fmt = selectedExportFormat();
+    lastExportFormat = fmt;
+    const outPath = (pathInput?.value || "").trim();
+    const toolbarBtn = $("export");
+    okBtn.disabled = true; okBtn.textContent = "Exporting…";
+    if (toolbarBtn) { toolbarBtn.disabled = true; toolbarBtn.textContent = "Exporting…"; }
+    if (resBox) { resBox.hidden = true; resBox.classList.remove("is-error"); }
+    let r;
+    try {
+      if (fmt === "pdf") {
+        r = await post("/api/export", {
+          final: !!$("export-opt-final")?.checked,
+          handout: !!$("export-opt-handout")?.checked,
+          ...(outPath ? { out: outPath } : {}),
+        });
+      } else {
+        const isPublic = fmt === "html-public";
+        r = await post("/api/export-html", {
+          ...(outPath ? { out: outPath } : {}),
+          public: isPublic,
+          strip_notes: isPublic && !!$("export-opt-strip-notes")?.checked,
+          compact: !!$("export-opt-compact")?.checked,
+        });
+      }
+    } catch (error) {
+      r = { ok: false, error: `the export did not finish (${error.message})` };
+    }
+    okBtn.disabled = false;
+    if (toolbarBtn) { toolbarBtn.disabled = false; toolbarBtn.textContent = "Export"; }
+    updateExportDialogState({ resetPath: false });
+    if (!r || !r.ok) {
+      if (resBox && resText) {
+        resBox.hidden = false;
+        resBox.classList.add("is-error");
+        resText.textContent = r?.error || "Export failed";
+        if (resOpen) resOpen.hidden = true;
+        if (resDownload) resDownload.hidden = true;
+      } else {
+        toast(r?.error || "Export failed", "error");
+      }
+      return;
+    }
+    const stamp = Date.now();
+    if (fmt === "pdf") {
+      const link = $("pdf");
+      const rel = r.pdf && S.payload.dir && r.pdf.startsWith(S.payload.dir + "/") ? r.pdf.slice(S.payload.dir.length + 1) : null;
+      const openHref = (S.payload?.storage !== "html" && rel) ? `${fileUrl(rel)}?v=${stamp}` : (r.url ? `${r.url}?v=${stamp}` : "");
+      if (link && openHref) {
+        link.hidden = false;
+        link.href = openHref;
+        link.title = `${rel || r.pdf || "deck.pdf"} · ${r.pages ?? "?"} pages · exported in ${r.seconds} s`;
+      }
+      if (resBox && resText) {
+        const fname = (r.pdf || "deck.pdf").split("/").pop();
+        const mb = typeof r.bytes === "number" ? ` · ${(r.bytes / 1e6).toFixed(1)} MB` : "";
+        resText.textContent = `Exported ${fname} (${r.pages ?? "?"} pages${mb}, ${r.seconds} s)`;
+        if (resOpen) { resOpen.hidden = !openHref; if (openHref) resOpen.href = openHref; }
+        if (resDownload) {
+          const dl = r.download_url ? `${r.download_url}&v=${stamp}` : openHref;
+          resDownload.hidden = !dl;
+          if (dl) resDownload.href = dl;
+        }
+        resBox.hidden = false;
+      }
+    } else {
+      const filePath = r.html || r.file || outPath || "deck.html";
+      const fname = filePath.split("/").pop();
+      const mb = typeof r.bytes === "number" ? ` (${(r.bytes / 1e6).toFixed(2)} MB` : " (";
+      const tag = r.leaks_checked ? ", leaks checked)" : ")";
+      if (resBox && resText) {
+        resText.textContent = `Exported ${fname}${mb}${tag}`;
+        const openUrl = r.url ? `${r.url}?v=${stamp}` : "";
+        const dlUrl = r.download_url ? `${r.download_url}&v=${stamp}` : "";
+        if (resOpen) { resOpen.hidden = !openUrl; if (openUrl) resOpen.href = openUrl; }
+        if (resDownload) { resDownload.hidden = !dlUrl; if (dlUrl) resDownload.href = dlUrl; }
+        resBox.hidden = false;
+      }
+    }
+  };
+}
+initExportDialog();
+
+// no toast: direct PDF export helper kept for programmatic callers
 async function exportPdf() {
   const btn = $("export"), link = $("pdf"); if (btn.disabled) return;
   await flushPendingEdits();
   btn.disabled = true; btn.textContent = "Exporting…";
   let r;
   try { r = await post("/api/export", {}); } catch (error) { r = { ok: false, error: `the export did not finish (${error.message})` }; }
-  btn.disabled = false; btn.textContent = "Export PDF";
+  btn.disabled = false; btn.textContent = "Export";
   if (!r.ok) return toast(r.error, "error");
   const rel = r.pdf && S.payload.dir && r.pdf.startsWith(S.payload.dir + "/") ? r.pdf.slice(S.payload.dir.length + 1) : null;
   if (S.payload?.storage !== "html" && rel) {
@@ -2733,7 +2921,7 @@ document.addEventListener("keydown", async (e) => {
   }
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); return e.shiftKey ? saveAs() : save(); }
   if (mod && !e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); return openDeck(); }
-  if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); return exportPdf(); }
+  if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); return openExportDialog(); }
   if (S.interacting) {
     if (e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();

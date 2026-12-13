@@ -828,8 +828,8 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
     """Redraw one figure through the deck's provider with settings changed, swap it in and keep the settings: in the
     figure's ``recipe.set`` (deck.yaml), or, with ``figure_provider.settings: code``, in the drawing code itself (the
     provider's ``set``).  Returns the report (docs/CONTRACT.md §8)."""
-    from . import htmldoc, ops, trust
-    target_path = Path(deck_dir)
+    from . import export as export_mod, htmldoc, ops, trust
+    target_path = htmldoc.resolve_source_target(Path(deck_dir))
     if target_path.suffix.lower() in (".html", ".htm"):
         html_deck = Deck.load(target_path)
         if html_deck.sidecar is None or not html_deck.sidecar.is_dir():
@@ -981,6 +981,7 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
                     [f"p{slide['number'] or '-'} {el['id']}: {', '.join(f'{k}={json.dumps(v)}' for k, v in delta.items())} "
                      f"written into {Path(str(code.get('file'))).name}"], via)
         report.update(replaced={"link": record["link"], "kept": record["n"]}, recipe=recipe or None)
+        export_mod.sync_folder_html_safe(deck.dir, reload=True)
         return report
     except BaseException:
         if writer is not None and not swapped:          # the draw (or what follows it) failed: the code goes back
@@ -995,8 +996,8 @@ def redraw(deck_dir: Path, key: str, figure: str | None = None, *, settings_give
 
 def undo_redraw(deck_dir: Path, key: str, figure: str | None = None, force: bool = False, via: str = "cli") -> dict:
     """Put back what the last redraw replaced: the file (or link), the recipe, and the settings it wrote into the code."""
-    from . import htmldoc, ops, trust
-    target_path = Path(deck_dir)
+    from . import export as export_mod, htmldoc, ops, trust
+    target_path = htmldoc.resolve_source_target(Path(deck_dir))
     if target_path.suffix.lower() in (".html", ".htm"):
         html_deck = Deck.load(target_path)
         if html_deck.sidecar is None or not html_deck.sidecar.is_dir():
@@ -1041,4 +1042,5 @@ def undo_redraw(deck_dir: Path, key: str, figure: str | None = None, force: bool
                            f"({json.dumps(record['code'].get('before'))}): {error}") from None
         journal(deck.dir, [{"op": "fig_undo", "at": f"{slide['id']}/{el['id']}", "set": record["code"].get("before")}],
                 [f"p{slide['number'] or '-'} {el['id']}: undo, settings back in {Path(str(record['code'].get('file'))).name}"], via)
+    export_mod.sync_folder_html_safe(deck.dir, reload=True)
     return out

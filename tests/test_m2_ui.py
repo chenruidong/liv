@@ -212,15 +212,18 @@ def test_file_menu_new_save_as_export_public_and_open(hpage, hfx, m2_env: Path):
     assert copied_path.exists()
     assert Deck.load(copied_path).plain()["slides"][0]["title"] == "Fresh Deck Custom Title"
 
-    # Export Public HTML…
+    # Export Public HTML… via unified Export dialog
     public_path = m2_env / "public.html"
     hpage.locator("#file-menu-btn").click()
     hpage.locator("#menu-export-html").click()
-    expect(hpage.locator("#path-dialog")).to_be_visible()
-    hpage.locator("#path-dialog-input").fill(str(public_path))
-    hpage.locator("#path-dialog-ok").click()
+    expect(hpage.locator("#export-dialog")).to_be_visible()
+    expect(hpage.locator('#export-dialog input[name="export-format"][value="html-public"]')).to_be_checked()
+    hpage.locator("#export-path-input").fill(str(public_path))
+    hpage.locator("#export-dialog-ok").click()
 
     poll(lambda: public_path.exists() and public_path.stat().st_size > 0, what="public HTML exported")
+    expect(hpage.locator("#export-result")).to_be_visible()
+    hpage.locator("#export-dialog-cancel").click()
     pub_text = public_path.read_text(encoding="utf-8")
     assert 'data-liv="2"' in pub_text
     assert '"publicMode": true' in pub_text or '"publicMode":true' in pub_text

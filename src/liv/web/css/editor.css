@@ -290,6 +290,32 @@ dialog::backdrop { background: #17203055; }
 #path-dialog .dialog-options { display: grid; gap: 6px; margin-top: 10px; font-size: 12.5px; }
 #path-dialog .chk { display: flex; align-items: center; gap: 7px; cursor: pointer; }
 
+#export-dialog { width: min(540px, 92vw); padding: 26px 22px 18px; }
+#export-dialog h3 { margin: 0 0 10px; font-size: 15px; }
+.export-sync-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; background: var(--ui-accent-soft); border: 1px solid #cce7ec; color: #084c59; font-size: 12px; }
+.export-sync-note span { min-width: 0; overflow-wrap: anywhere; }
+.export-formats { border: 0; padding: 0; margin: 0 0 12px; display: grid; gap: 7px; }
+.export-formats legend { font-size: 12px; font-weight: 600; color: var(--ui-muted); margin-bottom: 6px; padding: 0; }
+.export-choice { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--ui-line); border-radius: 8px; background: #fff; cursor: pointer; transition: border-color .12s, background .12s; }
+.export-choice:hover { border-color: #b7c4cc; background: #fafcfd; }
+.export-choice:has(input:checked) { border-color: var(--ui-accent); background: #f3fafb; box-shadow: 0 0 0 2px rgba(11,114,133,.12); }
+.export-choice input[type="radio"] { margin-top: 2px; accent-color: var(--ui-accent); }
+.export-choice-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.export-choice-title { font-size: 13px; font-weight: 600; color: var(--ui-ink); }
+.export-choice-desc { font-size: 11.5px; color: var(--ui-muted); line-height: 1.35; }
+#export-dialog .path-field { display: block; font-size: 12.5px; color: var(--ui-muted); }
+.export-path-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+#export-path-input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--ui-line); border-radius: 7px; color: var(--ui-ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+#export-path-input:focus { outline: none; border-color: var(--ui-accent); box-shadow: 0 0 0 3px rgba(11,114,133,.15); }
+#export-dialog .dialog-options { display: grid; gap: 6px; margin-top: 10px; font-size: 12.5px; }
+#export-dialog .dialog-options[hidden] { display: none; }
+#export-dialog .chk { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+#export-dialog .chk[hidden] { display: none; }
+.export-result { margin-top: 12px; padding: 9px 11px; border-radius: 8px; background: #e6f6ea; border: 1px solid #b8e3c4; color: #195e2c; font-size: 12.5px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.export-result.is-error { background: #fdecea; border-color: #f3b8b0; color: var(--ui-danger); }
+.export-result[hidden] { display: none; }
+.export-result-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+
 /* Auto-import banner & Built-in Agent Chat panel */
 #import-banner { background: var(--ui-accent-soft); color: #084c59; border: 1px solid #9fd4de; font-weight: 500; }
 #import-banner .import-left { display: inline-flex; align-items: center; gap: 8px; }
