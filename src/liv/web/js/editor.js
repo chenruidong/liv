@@ -370,8 +370,16 @@ function renderAll() {
   renderBar(); renderFilm(); renderLiteSlides(); renderSlideView(); renderSide(); nav.layers(); anim.render(); nav.refreshFind();
 }
 
+function editorTabTitle(deck) {
+  const first = deck && Array.isArray(deck.slides) ? deck.slides[0] : null;
+  const raw = first && first.title != null ? String(first.title) : "";
+  const title = raw.replace(/\s+/g, " ").trim();
+  return title ? `${title} - Liv` : "Liv";
+}
+
 function renderBar() {
   const p = S.payload, meta = S.deck.meta || {}, isHtml = p.storage === "html";
+  document.title = editorTabTitle(S.deck);
   $("deck-title").textContent = meta.title || p.filename || (p.dir || "").split("/").pop() || "";
   const dirtyBadge = $("dirty-badge");
   if (dirtyBadge) {
