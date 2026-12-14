@@ -238,3 +238,173 @@ def test_export_dialog_ui_pdf_private_and_public_html(chromium, tmp_path: Path, 
                 assert "attachment" in resp.headers.get("Content-Disposition", "")
         finally:
             page.close()
+
+
+def test_sync_skips_write_when_only_machine_remote_defaults_differ(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LIV_DISABLE_DOTENV_FALLBACK", "1")
+    cfg_a = tmp_path / "remote-macmini.json"
+    cfg_b = tmp_path / "remote-imac.json"
+    cfg_a.write_text(
+        json.dumps({
+            "primary_relay": "https://macmini.tail62f972.ts.net:10000",
+            "backup_relay": "https://relay.example.workers.dev",
+            "presenter_key": "shared-key-1234",
+        }),
+        encoding="utf-8",
+    )
+    cfg_b.write_text(
+        json.dumps({
+            "primary_relay": "https://relay.example.workers.dev",
+            "presenter_key": "shared-key-1234",
+        }),
+        encoding="utf-8",
+    )
+
+    deck_dir = _make_folder_deck(tmp_path / "cross-machine")
+    root_html = deck_dir / "cross-machine.html"
+
+    # Machine A writes the initial synced HTML
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(cfg_a))
+    export_mod.sync_folder_html(deck_dir, reload=True)
+    before_bytes = root_html.read_bytes()
+    before_ns = root_html.stat().st_mtime_ns
+    assert "macmini.tail62f972.ts.net" in root_html.read_text(encoding="utf-8")
+
+    # Machine B has different local remote_defaults but identical deck + assets -> must NOT overwrite
+    monkeypatch.setenv("LIV_REMOTE_CONFIG", str(cfg_b))
+    export_mod.sync_folder_html(deck_dir, reload=True)
+    assert root_html.read_bytes() == before_bytes
+    assert root_html.stat().st_mtime_ns == before_ns
+
+    # Switching sync_html to public mode DOES rewrite
+    yaml_path = deck_dir / "deck.yaml"
+    yaml_text = yaml_path.read_text(encoding="utf-8")
+    yaml_path.write_text("sync_html:\n  public: true\n" + yaml_text, encoding="utf-8")
+    export_mod.sync_folder_html(deck_dir, reload=True)
+    pub_defaults = htmldoc.parse_remote_defaults(root_html.read_text(encoding="utf-8"))
+    assert pub_defaults and pub_defaults.get("publicMode") is True
+
+    # Actual content edit in private mode rewrites with current machine's remote defaults
+    yaml_path.write_text(yaml_text.replace("Initial claim", "Edited on Machine B"), encoding="utf-8")
+    export_mod.sync_folder_html(deck_dir, reload=True)
+    doc_after, _, raw_after = htmldoc.load_html(root_html)
+    assert doc_after["slides"][1]["title"] == "Edited on Machine B"
+    defaults_after = htmldoc.parse_remote_defaults(raw_after)
+    assert defaults_after and defaults_after.get("relayBase") == "https://relay.example.workers.dev"
+
+
+def test_is_cloud_synced_path_detection(tmp_path: Path):
+    local_dir = tmp_path / "work" / "talk"
+    local_dir.mkdir(parents=True)
+    assert not export_mod.is_cloud_synced_path(local_dir)
+
+    for rel in (
+        "MIT Dropbox/Ruidong/weekly-2026-12-12",
+        "Dropbox/talk",
+        "Dropbox (Personal)/talk",
+        "Google Drive/talks/deck",
+        "OneDrive - MIT/deck",
+        "Library/CloudStorage/Dropbox/deck",
+        "Library/Mobile Documents/com~apple~CloudDocs/deck",
+    ):
+        p = tmp_path / rel
+        p.mkdir(parents=True, exist_ok=True)
+        assert export_mod.is_cloud_synced_path(p), f"expected cloud detection for {rel}"
+
+    # Marker-based detection (.dropbox or .stfolder in an arbitrarily named root)
+    custom_root = tmp_path / "synced-root"
+    nested = custom_root / "presentations" / "talk"
+    nested.mkdir(parents=True)
+    assert not export_mod.is_cloud_synced_path(nested)
+    (custom_root / ".dropbox").write_text("{}", encoding="utf-8")
+    assert export_mod.is_cloud_synced_path(nested)
+
+    st_root = tmp_path / "syncthing-root"
+    st_nested = st_root / "talk"
+    st_nested.mkdir(parents=True)
+    (st_root / ".stfolder").mkdir()
+    assert export_mod.is_cloud_synced_path(st_nested)
+
+
+def test_cloud_synced_folder_keeps_passive_watcher_and_open_read_only(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("LIV_SYNC_HTML_ON_WATCH", raising=False)
+    dropbox_root = tmp_path / "MIT Dropbox"
+    dropbox_root.mkdir()
+    (dropbox_root / ".dropbox").write_text("{}", encoding="utf-8")
+    deck_dir = _make_folder_deck(dropbox_root / "weekly-sync")
+    root_html = deck_dir / "weekly-sync.html"
+
+    # First open creates a missing root HTML even inside Dropbox
+    with server.Background(deck_dir, port=0):
+        assert root_html.is_file()
+
+    # Simulate another machine having synced an older HTML (or in-flight Dropbox lag) while deck.yaml is ahead
+    before_bytes = root_html.read_bytes()
+    before_ns = root_html.stat().st_mtime_ns
+    yaml_path = deck_dir / "deck.yaml"
+    yaml_path.write_text(
+        yaml_path.read_text(encoding="utf-8").replace("Initial claim", "Synced from Machine A"),
+        encoding="utf-8",
+    )
+
+    # Opening a passive session on Machine B must NOT overwrite the existing HTML on startup, on watcher reloads,
+    # or on close — eliminating Dropbox conflict copies.
+    with server.Background(deck_dir, port=0) as bg:
+        assert bg.session.deck.plain()["slides"][1]["title"] == "Synced from Machine A"
+        assert root_html.read_bytes() == before_bytes
+        assert root_html.stat().st_mtime_ns == before_ns
+
+        # Another remote edit arrives via Dropbox (deck.yaml + figure update)
+        yaml_path.write_text(
+            yaml_path.read_text(encoding="utf-8").replace("Synced from Machine A", "Second remote edit"),
+            encoding="utf-8",
+        )
+        _make_png(deck_dir / "figures" / "plot.png", (180, 30, 30))
+        _poll(
+            lambda: bg.session.deck.plain()["slides"][1]["title"] == "Second remote edit",
+            what="passive watcher reloaded deck.yaml",
+        )
+        time.sleep(0.5)
+        assert root_html.read_bytes() == before_bytes
+        assert root_html.stat().st_mtime_ns == before_ns
+
+    # Closing the passive session must NOT flush a write either
+    assert root_html.read_bytes() == before_bytes
+    assert root_html.stat().st_mtime_ns == before_ns
+
+    # Explicit active edits in this session DO sync the root HTML, and /api/exported-html?synced=1 refreshes on demand
+    with server.Background(deck_dir, port=0) as bg:
+        with urllib.request.urlopen(bg.base + "/api/exported-html?synced=1&download=1", timeout=5) as resp:
+            assert resp.status == 200
+            body = resp.read().decode("utf-8")
+            assert "Second remote edit" in body
+        assert htmldoc.load_html(root_html)[0]["slides"][1]["title"] == "Second remote edit"
+
+        bg.session.apply({"op": "set_text", "at": "fig1/title", "text": "Active Local Edit", "expect": "Second remote edit"})
+        _poll(
+            lambda: htmldoc.load_html(root_html)[0]["slides"][1]["title"] == "Active Local Edit",
+            what="active edit synced to root HTML in cloud folder",
+        )
+
+
+def test_sync_html_watch_override_config(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("LIV_SYNC_HTML_ON_WATCH", raising=False)
+    # Local folder with explicit watch: false behaves like read-only watcher
+    local_dir = _make_folder_deck(tmp_path / "local-no-watch")
+    yaml_path = local_dir / "deck.yaml"
+    yaml_path.write_text("sync_html:\n  watch: false\n" + yaml_path.read_text(encoding="utf-8"), encoding="utf-8")
+    root_html = local_dir / "local-no-watch.html"
+
+    with server.Background(local_dir, port=0) as bg:
+        assert root_html.is_file()
+        before_ns = root_html.stat().st_mtime_ns
+        yaml_path.write_text(
+            yaml_path.read_text(encoding="utf-8").replace("Initial claim", "External edit ignored by watcher"),
+            encoding="utf-8",
+        )
+        _poll(
+            lambda: bg.session.deck.plain()["slides"][1]["title"] == "External edit ignored by watcher",
+            what="reloaded external edit",
+        )
+        time.sleep(0.5)
+        assert root_html.stat().st_mtime_ns == before_ns
