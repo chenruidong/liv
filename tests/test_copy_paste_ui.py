@@ -683,3 +683,103 @@ def test_cross_deck_slide_copy_paste_html_to_html(chromium, tmp_path: Path, monk
             ctx_b.close()
     assert not prob_a, "\n".join(prob_a)
     assert not prob_b, "\n".join(prob_b)
+
+
+def test_copy_paste_agenda_item_adds_editable_agenda_item_and_cross_slide_extra(chromium, tmp_path: Path):
+    deck_yaml = """liv: 1
+meta: {title: Agenda copy}
+agenda:
+  - {id: intro, text: Intro}
+  - {id: acc, text: Accuracy}
+  - {id: end, text: Wrap-up}
+slides:
+  - id: ag1
+    template: agenda
+    title: Agenda
+    focus: acc
+  - id: ag2
+    template: agenda
+    title: Next up
+    focus: end
+  - id: s_free
+    template: free
+    title: Free slide
+"""
+    fx = make_fixture(tmp_path, deck_yaml)
+    ctx, pg, problems = open_page(chromium, fx)
+    try:
+        # Copy and paste an agenda item onto the same agenda slide -> adds a deck-level agenda entry
+        el(pg, "items.acc").click()
+        pg.keyboard.press("ControlOrMeta+c")
+        pg.keyboard.press("ControlOrMeta+v")
+
+        poll(
+            lambda: [a["id"] for a in fx.doc().get("agenda") or []] == ["intro", "acc", "acc-copy", "end"],
+            what="acc-copy inserted into deck agenda after acc",
+        )
+        assert not fx.slide("ag1").get("extras")
+        pg.wait_for_selector('#stage .slide[data-slide="ag1"] .el[data-el="items.acc-copy"]')
+        expect(el(pg, "items.acc-copy")).to_have_class(re.compile(r"\bselected\b"))
+
+        # Edit the copied agenda item inline -> saves cleanly without any error toast
+        el(pg, "items.acc-copy").dblclick()
+        pg.wait_for_selector('#stage .el[data-el="items.acc-copy"].editing')
+        pg.keyboard.press("ControlOrMeta+a")
+        pg.keyboard.type("Ravel status")
+        pg.keyboard.press("Escape")
+
+        poll(
+            lambda: next((a["text"] for a in fx.doc().get("agenda") or [] if a["id"] == "acc-copy"), None) == "Ravel status",
+            what="edited copied agenda item saved as 'Ravel status'",
+        )
+        assert pg.locator("#toasts .toast.error").count() == 0
+
+        # The new agenda item appears on every agenda slide with the updated text
+        goto_slide(pg, "ag2")
+        pg.wait_for_selector('#stage .slide[data-slide="ag2"] .el[data-el="items.acc-copy"]')
+        expect(el(pg, "items.acc-copy")).to_contain_text("Ravel status")
+
+        # Duplicate on ag2 and undo -> single atomic set_agenda op
+        el(pg, "items.acc-copy").click()
+        pg.keyboard.press("ControlOrMeta+d")
+        poll(
+            lambda: [a["id"] for a in fx.doc().get("agenda") or []] == ["intro", "acc", "acc-copy", "acc-copy-copy", "end"],
+            what="acc-copy-copy duplicated in deck agenda",
+        )
+        pg.keyboard.press("ControlOrMeta+z")
+        poll(
+            lambda: [a["id"] for a in fx.doc().get("agenda") or []] == ["intro", "acc", "acc-copy", "end"],
+            what="undo removed duplicated agenda item",
+        )
+
+        # Copy the agenda item and paste onto a non-agenda slide -> standalone editable extra without items. prefix
+        el(pg, "items.acc-copy").click()
+        pg.keyboard.press("ControlOrMeta+c")
+        goto_slide(pg, "s_free")
+        pg.keyboard.press("ControlOrMeta+v")
+
+        pasted = poll(
+            lambda: next((e for e in fx.slide("s_free").get("extras") or [] if e["id"] == "items-acc-copy-copy"), None),
+            what="items-acc-copy-copy pasted as standalone extra on s_free",
+        )
+        assert pasted["text"] == "Ravel status"
+        assert [a["id"] for a in fx.doc().get("agenda") or []] == ["intro", "acc", "acc-copy", "end"]
+
+        pg.wait_for_selector('#stage .slide[data-slide="s_free"] .el[data-el="items-acc-copy-copy"]')
+        el(pg, "items-acc-copy-copy").dblclick()
+        pg.wait_for_selector('#stage .el[data-el="items-acc-copy-copy"].editing')
+        pg.keyboard.press("ControlOrMeta+a")
+        pg.keyboard.type("Standalone note")
+        pg.keyboard.press("Escape")
+
+        poll(
+            lambda: next((e["text"] for e in fx.slide("s_free").get("extras") or [] if e["id"] == "items-acc-copy-copy"), None) == "Standalone note",
+            what="standalone copied extra edited without error",
+        )
+        assert pg.locator("#toasts .toast.error").count() == 0
+        assert next(a["text"] for a in fx.doc()["agenda"] if a["id"] == "acc-copy") == "Ravel status"
+    finally:
+        pg.wait_for_timeout(100)
+        ctx.close()
+        fx.close()
+    assert not problems, "\n".join(problems)

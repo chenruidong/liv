@@ -152,6 +152,8 @@ class Target:
     # text access ----------------------------------------------------------------------------------------------
     def get_text(self) -> str:
         eid, slide = self.eid, self.slide
+        if (hit := self.extra()) is not None:
+            return _text(hit[0][hit[1]].get("text"))
         if (hit := self.deck_text()) is not None:
             return _text(hit[0].get(hit[1]))
         if eid in TEXT_KEYS:
@@ -166,13 +168,16 @@ class Target:
             return _text(_lines_list(slide, "body")[k])
         if (k := self.indexed("asides")) is not None:
             return _text(_lines_list(slide, "asides")[k])
-        if (hit := self.extra()) is not None:
-            return _text(hit[0][hit[1]].get("text"))
         raise OpError(f"{self.sid}/{eid} has no text")
 
     def set_text(self, text: str) -> None:
         eid, slide = self.eid, self.slide
         text = _lined(_clean(text))
+        if (hit := self.extra()) is not None:
+            extra = hit[0][hit[1]]
+            _follow_paragraphs(extra, _text(extra.get("text")), text)
+            extra["text"] = text
+            return
         if (hit := self.deck_text()) is not None:
             hit[0][hit[1]] = text
             return
@@ -202,11 +207,6 @@ class Target:
                 else:
                     lines[k] = text
                 return
-        if (hit := self.extra()) is not None:
-            extra = hit[0][hit[1]]
-            _follow_paragraphs(extra, _text(extra.get("text")), text)
-            extra["text"] = text
-            return
         raise OpError(f"{self.sid}/{eid} has no text")
 
     # geometry / steps / style -----------------------------------------------------------------------------------
@@ -282,6 +282,11 @@ class Target:
 
     def remove(self) -> str:
         eid, slide = self.eid, self.slide
+        if (hit := self.extra()) is not None:
+            del hit[0][hit[1]]
+            if not hit[0]:
+                del slide["extras"]
+            return "extra removed"
         if slide.get("template") == "this-week" and (m := ITEM.fullmatch(eid)):
             return _remove_item(self.deck, m.group(1), m.group(2))
         if (done := _point_subtitle(self.deck, self, "")) is not None:
@@ -289,11 +294,6 @@ class Target:
         if self.deck_text() is not None:
             raise OpError(f"{self.sid}/{eid} is the deck's text (its sections): edit it here, or change the sections "
                           "with set_sections or remove_section")
-        if (hit := self.extra()) is not None:
-            del hit[0][hit[1]]
-            if not hit[0]:
-                del slide["extras"]
-            return "extra removed"
         if (hit := self.figure()) is not None:
             figs, k = hit
             del figs[k]
@@ -576,14 +576,15 @@ def op_set_text(deck, op):
     t = Target(deck, str(op.get("at", "")))
     _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
     text = _clean(op.get("text", ""))
-    if (done := _point_subtitle(deck, t, text)) is not None:
+    is_extra = t.extra() is not None
+    if not is_extra and (done := _point_subtitle(deck, t, text)) is not None:
         return f"{_page(deck, t.sid)}: {done}"
-    if not text and t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.deck_text() is None and t.agenda_item() is None:
+    if not text and (is_extra or (t.eid not in TEXT_KEYS and t.eid != "takeaway" and t.deck_text() is None and t.agenda_item() is None)):
         summary = t.remove()
         return f"{_page(deck, t.sid)}: {t.eid} {summary} (empty text)"
     t.set_text(text)
     merged = ""
-    if t.slide.get("template") == "this-week" and (m := ITEM.fullmatch(t.eid)) and m.group(2):
+    if not is_extra and t.slide.get("template") == "this-week" and (m := ITEM.fullmatch(t.eid)) and m.group(2):
         merged = _merge_same_label(deck, m.group(1), m.group(2))
     return f"{_page(deck, t.sid)}: {t.eid} -> {_short(text)}{merged}"
 
@@ -1970,7 +1971,7 @@ def op_set_level(deck, op):
     if op.get("expect") is not None:
         _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
     m = ITEM.fullmatch(t.eid)
-    if t.slide.get("template") == "this-week" and m:
+    if t.extra() is None and t.slide.get("template") == "this-week" and m:
         sec, pt = m.group(1), m.group(2)
         if (pt is None) == (level == 1):
             return f"{_page(deck, t.sid)}: {t.eid} is at level {level} already => {t.eid}"

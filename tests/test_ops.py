@@ -310,3 +310,36 @@ def test_set_background_and_reorder_element(deck: Deck):
     ops.apply(deck, {"op": "reorder_element", "at": "fig/first", "to": "back"})
     extras2 = [e["id"] for e in reload(deck).doc["slides"][0]["extras"]]
     assert extras2.index("first") < extras2.index("second")
+
+
+def test_extra_with_reserved_prefix_id_can_be_edited_and_removed(deck: Deck, tmp_path: Path):
+    """An extra whose id starts with a template prefix (`items.`, `label.`) resolves as that extra in text and remove
+    ops instead of raising `no agenda item` / `no figure` — including already-saved decks."""
+    ops.apply(deck, {"op": "add_element", "slide": "ag", "element": {"id": "items.a-copy", "type": "text", "text": "First", "box": [100, 100, 200, 40]}})
+    ops.apply(deck, {"op": "set_text", "at": "ag/items.a-copy", "text": "Ravel status", "expect": "First"})
+    r = reload(deck)
+    assert [e["text"] for e in r.doc["slides"][1]["extras"] if e["id"] == "items.a-copy"] == ["Ravel status"]
+    assert [a["text"] for a in r.doc["agenda"]] == ["First question", "Second question"]
+    # Clearing text removes the extra instead of calling agenda_item() and failing
+    ops.apply(deck, {"op": "set_text", "at": "ag/items.a-copy", "text": "", "expect": "Ravel status"})
+    assert "extras" not in reload(deck).doc["slides"][1]
+
+    # Same for a figure-label prefix on a figure slide
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {"id": "label.figure-copy", "type": "text", "text": "Old", "box": [100, 100, 200, 40]}})
+    ops.apply(deck, {"op": "set_text", "at": "fig/label.figure-copy", "text": "New label", "expect": "Old"})
+    assert [e["text"] for e in reload(deck).doc["slides"][0]["extras"] if e["id"] == "label.figure-copy"] == ["New label"]
+
+    # Same for an items.* extra on a weekly this-week slide
+    wdir = tmp_path / "weekly"
+    wdir.mkdir()
+    (wdir / "deck.yaml").write_text(
+        "liv: 1\nkind: weekly\nsections:\n  - id: s1\n    title: One\n    points:\n      - {id: p1, label: Point}\n"
+        "slides:\n  - id: tw\n    template: this-week\n    extras:\n      - {id: items.s1-copy, type: text, text: Side note, box: [600, 100, 200, 40]}\n",
+        encoding="utf-8",
+    )
+    wdeck = Deck.load(wdir)
+    ops.apply(wdeck, {"op": "set_text", "at": "tw/items.s1-copy", "text": "Edited note", "expect": "Side note"})
+    assert [e["text"] for e in reload(wdeck).doc["slides"][0]["extras"]] == ["Edited note"]
+    ops.apply(wdeck, {"op": "remove_element", "at": "tw/items.s1-copy", "expect": "Edited note"})
+    assert "extras" not in reload(wdeck).doc["slides"][0]
+    assert reload(wdeck).doc["sections"][0]["title"] == "One"

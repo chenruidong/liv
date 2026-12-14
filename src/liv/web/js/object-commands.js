@@ -9,8 +9,10 @@ const lookKeys = el => isLine(el) ? lineLook : el.kind === "image" ? pictureLook
 const VALIGN = { takeaway: "middle", agenda: "middle", aside: "middle", number: "middle", cite: "middle", label: "bottom", byline: "middle", subtitle: "middle" };
 const FIGURE_TEMPLATES = new Set(["figure", "free", "last-week", "this-week", "overview", "point", "summary"]);
 const IMAGE_KEYS = ["crop", "radius", "shadow", "opacity", "rotate", "group", "step", "until"];
+const RESERVED_PREFIX = /^(?:items|label|body|asides|points)\./;
+const copyBaseId = rawId => RESERVED_PREFIX.test(rawId) ? rawId.replaceAll(".", "-") : rawId;
 
-export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove, step = () => 1, boxOf = el => el.box, theme = () => ({}), deckKey = () => "", onCopy = null, onCut = null, onPaste = null}) {
+export function objectCommands({current, picks, selectMany, selectAfter, groupable, op, duplicateSlides, remove, step = () => 1, boxOf = el => el.box, theme = () => ({}), deckKey = () => "", agenda = () => [], onCopy = null, onCut = null, onPaste = null}) {
   let clipboard = { items: [], sourceSlideId: null, wasCut: false }, style = null;
   const consumedCuts = new Set();
   const at = el => current().id+"/"+el.id;
@@ -79,6 +81,9 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
   function paste(items, dx=16, dy=16, { crossSlide = false } = {}) {
     const slide = current(), groups = new Map(), ids = [], ops = [];
     const taken = new Set(slide.elements.map(el => el.id));
+    const nextAgenda = (agenda() || []).map(a => ({ id: String(a.id), text: String(a.text ?? "") }));
+    const takenAgenda = new Set(nextAgenda.map(a => a.id));
+    let agendaChanged = false;
     const prepare = (obj, el, id) => {
       obj.id = id;
       if (obj.group) {
@@ -99,11 +104,33 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
     };
     for (const el of items) {
       if (!copyable(el)) continue;
+      if (slide.template === "agenda" && el.role === "agenda" && !el.extra) {
+        const srcAid = String(el.id || "item").replace(/^items\./, "") || "item";
+        let aid = srcAid + "-copy", n = 2;
+        while (takenAgenda.has(aid) || taken.has("items." + aid)) aid = srcAid + "-copy-" + n++;
+        takenAgenda.add(aid);
+        const eid = "items." + aid;
+        taken.add(eid); ids.push(eid);
+        const entry = { id: aid, text: String(el.text ?? "") };
+        const srcIdx = nextAgenda.findIndex(a => a.id === srcAid);
+        if (srcIdx >= 0) {
+          let insertAt = srcIdx + 1;
+          while (insertAt < nextAgenda.length && (nextAgenda[insertAt].id === srcAid + "-copy" || nextAgenda[insertAt].id.startsWith(srcAid + "-copy-"))) {
+            insertAt++;
+          }
+          nextAgenda.splice(insertAt, 0, entry);
+        } else {
+          nextAgenda.push(entry);
+        }
+        agendaChanged = true;
+        continue;
+      }
       const line = isLine(el);
       const box = line ? null : (el.box || boxOf(el));
       if (!line && !box) continue;
-      let id = el.id+"-copy", n = 2;
-      while (taken.has(id)) id = el.id+"-copy-"+n++;
+      const base = copyBaseId(String(el.id || "item"));
+      let id = base+"-copy", n = 2;
+      while (taken.has(id)) id = base+"-copy-"+n++;
       taken.add(id); ids.push(id);
       if (el.role === "figure") {
         const obj = structuredClone(el.original || {src:el.src});
@@ -164,6 +191,7 @@ export function objectCommands({current, picks, selectMany, selectAfter, groupab
         ops.push({op:"add_element", slide:slide.id, element:obj});
       }
     }
+    if (agendaChanged) ops.unshift({ op: "set_agenda", agenda: nextAgenda });
     if (ops.length) return op(ops).then(r => { if (r.ok) selectAfter(slide.id,ids); });
   }
   function run(act) {

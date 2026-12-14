@@ -338,7 +338,7 @@ async function pasteFromClipboard() {
 }
 const commands = objectCommands({current, picks, selectMany, selectAfter, groupable, op,
   duplicateSlides:() => action("duplicate"), remove:() => multi().length ? removeMany() : removeSelected(),
-  step:() => S.step, boxOf:(el) => elBox(el, current()), theme, deckKey,
+  step:() => S.step, boxOf:(el) => elBox(el, current()), theme, deckKey, agenda:() => S.deck?.agenda || [],
   onCopy:() => copyToClipboard({ isCut: false }),
   onCut:() => copyToClipboard({ isCut: true }),
   onPaste:() => pasteFromClipboard()});
