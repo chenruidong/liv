@@ -382,7 +382,6 @@ slides:
     fx = make_fixture(tmp_path, deck_yaml)
     context, pg, problems = open_page(chromium, fx)
     try:
-        pg.keyboard.press(".")
         expect(pg.locator('#stage .slide[data-slide="s1"]')).to_have_attribute("data-step", "2")
         expect(el(pg, "stepped")).not_to_have_class(re.compile(r"\boff\b"))
 

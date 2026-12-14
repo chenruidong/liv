@@ -19,7 +19,7 @@ const PT = 0.75;                                         // px -> pt
 
 let S = {                                                 // editor state
   payload: initial, deck: initial.deck || { slides: [], theme: {} }, rev: initial.rev || 0,
-  slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || 1,
+  slideId: (initial.state && initial.state.slide) || null, step: (initial.state && initial.state.step) || null,
   sel: null, editing: null, interacting: null, scale: 1, measured: {}, lintLocal: [], lintPop: null, seenMessages: initial.rev || 0, thumbCache: {},
   drag: null, pendingNotes: null, multi: null, lintPane: false, lintMark: null,
 };
@@ -136,8 +136,9 @@ function receive(payload) {
   if (!current()) {
     const vis = S.deck.slides || [];
     const idx = !fileChanged && prevSlide ? Math.min(prevSlide.index, vis.length - 1) : 0;
-    S.slideId = vis.length ? vis[idx].id : null;
-    S.step = 1; S.sel = null;
+    const nextSlide = vis.length ? vis[idx] : null;
+    S.slideId = nextSlide ? nextSlide.id : null;
+    S.step = lastStepOf(nextSlide); S.sel = null;
     if (hadSlideSel && S.slideId) nav.selectSlide(S.slideId);
     else nav.clearSelection();
   } else if (fileChanged) {
@@ -159,6 +160,7 @@ function receive(payload) {
 
 // ------------------------------------------------------------------------------------------------- helpers ---
 const current = () => S.deck.slides.find(s => s.id === S.slideId) || null;
+const lastStepOf = (slide) => (slide && slide.steps) || 1;
 const theme = () => S.deck.theme || {};
 const budgets = () => theme().budgets || {};
 const floorFor = (slide, el) => el && el.role === "annotation" ? (theme().annotation_floor || 14)
@@ -953,7 +955,7 @@ function showFinding(f, key, mark = true) {
   const slide = S.deck.slides.find(s => s.id === f.slide); if (!slide) return;
   const el = f.el ? elementMap(slide)[f.el] || null : null;
   const shownAt = (step) => !el || visibleAtStep(slide, el, step);
-  const step = f.step != null ? f.step : (slide.id === S.slideId && shownAt(S.step) ? S.step : el ? (el.step || 1) : 1);
+  const step = f.step != null ? f.step : (slide.id === S.slideId && shownAt(S.step) ? S.step : el ? (el.step || 1) : lastStepOf(slide));
   S.lintPop = null;
   S.lintMark = mark ? { slide: slide.id, el: el ? el.id : null, step: f.step ?? null, rule: f.rule, level: f.level, key, base: lintKey(f) } : null;
   jump(slide.id, step);
@@ -2012,7 +2014,7 @@ $("stage").addEventListener("dblclick", (e) => {
   const node = e.target.closest(".el-text");
   if (node) startEdit(node.dataset.el);
 });
-$("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) { S.step = +d.dataset.step; renderSlideView(); } });
+$("step-dots").addEventListener("click", (e) => { const d = e.target.closest(".sd"); if (d) setStep(+d.dataset.step); });
 $("template").onchange = async (e) => { const slide = current(); if (slide) await op({ op: "set_template", slide: slide.id, template: e.target.value }); };
 document.querySelectorAll("#slide-head [data-act], #steps [data-act]").forEach(b => b.onclick = () => action(b.dataset.act));
 
@@ -2173,14 +2175,14 @@ function onSlideSwitched(prevId, nextId) {
   renderChip();
   if (isPhoneMode() && agentChat) agentChat.handleSlideSwitch(nextId);
 }
-function gotoSlide(dir, lastStep = false, range = false) {
+function gotoSlide(dir, lastStep = true, range = false) {
   const slides = S.deck.slides; const k = slides.findIndex(s => s.id === S.slideId);
   const n = Math.max(0, Math.min(slides.length - 1, k + dir));
   if (n === k) return;
   const prevId = S.slideId;
   const keepSlideSel = nav.hasSelection();
   exitInteract();
-  S.slideId = slides[n].id; S.step = lastStep ? (slides[n].steps || 1) : 1; S.sel = null; S.multi = null;
+  S.slideId = slides[n].id; S.step = lastStep ? lastStepOf(slides[n]) : 1; S.sel = null; S.multi = null;
   if (keepSlideSel) nav.selectSlide(S.slideId, range);
   renderAll();
   const th = $("thumbs").children[n]; if (th) th.scrollIntoView({ block: "nearest" });
@@ -2957,7 +2959,7 @@ document.addEventListener("keydown", async (e) => {
         return setPoints(el, [el.start[0] + dx, el.start[1] + dy], [el.end[0] + dx, el.end[1] + dy]);
       }
       if (multi().length > 1) { e.preventDefault(); if (!mod) nudgeMany(e); return; }   // several: they move together (no resize)
-      if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); gotoSlide(e.key === "ArrowUp" ? -1 : 1, false, e.shiftKey); } return; }
+      if (!el || !el.box || el.parent) { if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); gotoSlide(e.key === "ArrowUp" ? -1 : 1, true, e.shiftKey); } return; }
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1, b = el.box.slice();
       if (mod) { if (e.key === "ArrowRight") b[2] += d; if (e.key === "ArrowLeft") b[2] -= d; if (e.key === "ArrowDown") b[3] += d; if (e.key === "ArrowUp") b[3] -= d; }
@@ -3068,10 +3070,11 @@ function openAnimation() {
   toggleProperties(true);
   anim.open();
 }
-function jump(id, step = 1) {
+function jump(id, step = null) {
   const prevId = S.slideId;
   exitInteract();
-  S.slideId = id; S.step = step; S.sel = null; S.multi = null;
+  const target = S.deck.slides.find(s => s.id === id);
+  S.slideId = id; S.step = step != null ? step : lastStepOf(target); S.sel = null; S.multi = null;
   renderAll();
   onSlideSwitched(prevId, S.slideId);
 }
@@ -3082,7 +3085,12 @@ const nav = navigation({state:S,current,select,selectMany,picks,action,op,comman
   pasteSlides:() => pasteFromClipboard(),
   remove:()=>multi().length ? removeMany() : removeSelected()});
 document.querySelector('[data-act="grid"]').onclick = nav.grid;
-if (!S.slideId && S.deck.slides.length) S.slideId = S.deck.slides[0].id;
+if (!current() && S.deck.slides.length) {
+  S.slideId = S.deck.slides[0].id;
+  S.step = lastStepOf(S.deck.slides[0]);
+} else if (S.step == null) {
+  S.step = lastStepOf(current());
+}
 { // a reload keeps the selection when its element is still on the slide
   const st = initial.state || {}, slide = current();
   if (slide && st.slide === slide.id && st.selection && elementMap(slide)[st.selection]) S.sel = st.selection;

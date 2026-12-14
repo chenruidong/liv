@@ -234,3 +234,170 @@ def test_lite_mode_toggle_slide_pills_and_restore_in_browser(tmp_path: Path, mon
             assert br.eval("document.body.classList.contains('lite') && !document.getElementById('agent-panel').hidden") is True
         finally:
             br.close()
+
+
+def test_animated_slide_navigation_defaults_to_last_step_in_main_and_lite_editor(tmp_path: Path, monkeypatch):
+    try:
+        chrome.find_browser()
+    except chrome.ChromeNotFound:
+        pytest.skip("No Chromium-family browser installed")
+
+    monkeypatch.setenv("LIV_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LIV_TRUST_FILE", str(tmp_path / "trusted.json"))
+
+    deck_dir = tmp_path / "anim_deck"
+    deck_dir.mkdir(parents=True)
+    (deck_dir / "deck.yaml").write_text(
+        """liv: 1
+meta: {title: Animated Nav Deck, author: Test}
+slides:
+  - id: s1
+    template: free
+    title: Slide One
+    extras:
+      - {id: a1, type: text, text: First, box: [80, 140, 260, 50], step: 1, style: {size: 22}}
+      - {id: a2, type: text, text: Second, box: [80, 210, 260, 50], step: 2, style: {size: 22}}
+  - id: s2
+    template: free
+    title: Slide Two
+    extras:
+      - {id: b1, type: text, text: One, box: [80, 140, 260, 50], step: 1, style: {size: 22}}
+      - {id: b2, type: text, text: Two, box: [80, 210, 260, 50], step: 2, style: {size: 22}}
+      - {id: b3, type: text, text: Three, box: [80, 280, 260, 50], step: 3, style: {size: 22}}
+  - id: s3
+    template: free
+    title: Slide Three
+    extras:
+      - {id: c1, type: text, text: Only, box: [80, 140, 260, 50], step: 1, style: {size: 22}}
+""",
+        encoding="utf-8",
+    )
+
+    def snap(br: _PipeChrome) -> dict:
+        return br.eval("""(() => {
+            const slide = document.querySelector('#stage .slide');
+            const vis = {};
+            for (const n of document.querySelectorAll('#stage .el')) {
+                vis[n.dataset.el] = getComputedStyle(n).visibility;
+            }
+            const liteStepEl = document.querySelector('#lite-slides .lite-steps span');
+            return {
+                slide: slide ? slide.dataset.slide : null,
+                step: slide ? Number(slide.dataset.step) : null,
+                stepLabel: document.getElementById('step-label')?.textContent.trim() || '',
+                liteStep: liteStepEl ? liteStepEl.textContent.trim() : '',
+                vis,
+            };
+        })()""")
+
+    with Background(deck_dir, port=0) as bg:
+        br = _PipeChrome(1280, 800)
+        try:
+            # 1. Main editor: fresh open on s1 (2 steps) starts on step 2 of 2 with all elements visible
+            br.goto(bg.base + "/")
+            st = snap(br)
+            assert st["slide"] == "s1"
+            assert st["step"] == 2
+            assert st["stepLabel"] == "step 2 of 2"
+            assert st["vis"]["a1"] == "visible" and st["vis"]["a2"] == "visible"
+
+            # 2. Main editor: filmstrip click to s2 (3 steps) lands on step 3 of 3
+            br.eval("document.querySelector('#thumbs .thumb[data-id=\"s2\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2"
+            assert st["step"] == 3
+            assert st["stepLabel"] == "step 3 of 3"
+            assert st["vis"]["b1"] == "visible" and st["vis"]["b2"] == "visible" and st["vis"]["b3"] == "visible"
+
+            # 3. Main editor: stepping back/forward with ',' and '.' still works
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', bubbles: true }))")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 2 and st["vis"]["b3"] == "hidden" and st["vis"]["b2"] == "visible"
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '.', bubbles: true }))")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3 and st["vis"]["b3"] == "visible"
+
+            # 4. Main editor: ArrowUp / ArrowDown / PageDown navigate to last step of target slide
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s1" and st["step"] == 2
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))")
+            time.sleep(0.1)
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }))")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3
+
+            # 5. Lite editor: enter Lite mode, navigate via slide pills -> lands on last step
+            br.eval("document.getElementById('lite-btn').click()")
+            time.sleep(0.15)
+            br.eval("document.querySelector('#lite-slides .lite-slide-pill[data-lite-slide=\"s3\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s3" and st["step"] == 1
+            br.eval("document.querySelector('#lite-slides .lite-slide-pill[data-lite-slide=\"s2\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3
+            assert st["liteStep"] == "Step 3/3"
+            assert st["vis"]["b1"] == "visible" and st["vis"]["b2"] == "visible" and st["vis"]["b3"] == "visible"
+
+            # 6. Lite editor: step back/forward buttons work
+            br.eval("document.querySelector('#lite-slides .lite-steps [data-lite-step=\"-1\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 2 and st["liteStep"] == "Step 2/3" and st["vis"]["b3"] == "hidden"
+            br.eval("document.querySelector('#lite-slides .lite-steps [data-lite-step=\"1\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3 and st["liteStep"] == "Step 3/3" and st["vis"]["b3"] == "visible"
+
+            # 7. Lite editor: prev/next slide nav buttons land on last step
+            br.eval("document.querySelector('#lite-slides [data-lite-nav=\"-1\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s1" and st["step"] == 2 and st["liteStep"] == "Step 2/2"
+            br.eval("document.querySelector('#lite-slides [data-lite-nav=\"1\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3 and st["liteStep"] == "Step 3/3"
+
+            # 8. Direct ?lite=1 load with saved explicit step=1 preserves step=1, then navigating to s1 lands on step 2/2
+            bg.session.set_state({"slide": "s2", "step": 1, "selection": None, "tab": "saved", "ago": 100})
+            br.goto(bg.base + "/?lite=1")
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 1 and st["liteStep"] == "Step 1/3" and st["vis"]["b2"] == "hidden"
+            br.eval("document.querySelector('#lite-slides .lite-slide-pill[data-lite-slide=\"s1\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s1" and st["step"] == 2 and st["liteStep"] == "Step 2/2"
+            br.eval("document.querySelector('#lite-slides .lite-slide-pill[data-lite-slide=\"s2\"]').click()")
+            time.sleep(0.1)
+            st = snap(br)
+            assert st["slide"] == "s2" and st["step"] == 3 and st["liteStep"] == "Step 3/3"
+
+            # 9. Present mode (/present?follow=0) still starts on step 1 and enters next slide at step 1
+            br._call("Page.navigate", {"url": bg.base + "/present?follow=0"})
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                if br.eval("document.readyState === 'complete' && Boolean(document.querySelector('#stage .slide'))"):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.2)
+            p1 = br.eval("(() => { const s = document.querySelector('#stage .slide'); return [s?.dataset.slide, Number(s?.dataset.step)]; })()")
+            assert p1 == ["s1", 1]
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))")
+            br.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))")
+            time.sleep(0.1)
+            p2 = br.eval("(() => { const s = document.querySelector('#stage .slide'); return [s?.dataset.slide, Number(s?.dataset.step)]; })()")
+            assert p2 == ["s2", 1]
+        finally:
+            br.close()

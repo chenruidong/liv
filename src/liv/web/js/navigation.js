@@ -149,7 +149,7 @@ export function navigation({state,current,select,selectMany,picks,jump,action,op
   function find(dir=0, navigate=true) {
     const hits = matches(); cursor = hits.length ? (cursor+dir+hits.length)%hits.length : 0;
     $("find-count").textContent = hits.length ? (cursor+1)+" of "+hits.length : "0 matches";
-    if (hits.length && navigate) { const {slide,el} = hits[cursor]; jump(slide.id,el.step); select(el.id); }
+    if (hits.length && navigate) { const {slide,el} = hits[cursor]; jump(slide.id, el.step || 1); select(el.id); }
     return hits;
   }
   async function replace(all) {

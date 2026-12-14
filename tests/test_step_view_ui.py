@@ -138,24 +138,24 @@ def _vis(pg, eid: str) -> str:
 
 def test_overlapping_elements_step_visibility_and_click(page, fx):
     open_editor(page, fx)
-    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
+    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
 
-    # Step 1: ONLY v1, img1, and persistent title are visible; no pseudo-element step badge on img2
+    # Step 3 (default last step): ONLY v3, img2, and persistent title are visible; no step badge on img1
     assert _vis(page, "title") == "visible"
-    assert _vis(page, "v1") == "visible"
-    assert _vis(page, "img1") == "visible"
+    assert _vis(page, "v3") == "visible"
+    assert _vis(page, "img2") == "visible"
+    assert _vis(page, "v1") == "hidden"
     assert _vis(page, "v2") == "hidden"
-    assert _vis(page, "v3") == "hidden"
-    assert _vis(page, "img2") == "hidden"
-    assert el(page, "img2").evaluate('n => getComputedStyle(n, "::after").content') == "none"
+    assert _vis(page, "img1") == "hidden"
+    assert el(page, "img1").evaluate('n => getComputedStyle(n, "::after").content') == "none"
 
     cx, cy = _screen(page, 300, 200)
     page.mouse.click(cx, cy)
-    expect(page.locator("#sel-id")).to_have_text("v1")
+    expect(page.locator("#sel-id")).to_have_text("v3")
 
     # Step 2: ONLY v2, img2, and title are visible; clicking the overlapping center selects v2
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.keyboard.press(".")
+    page.keyboard.press(",")
     expect(page.locator("#step-label")).to_have_text("step 2 of 3")
     assert _vis(page, "title") == "visible"
     assert _vis(page, "v2") == "visible"
@@ -166,24 +166,25 @@ def test_overlapping_elements_step_visibility_and_click(page, fx):
     page.mouse.click(cx, cy)
     expect(page.locator("#sel-id")).to_have_text("v2")
 
-    # Step 3: ONLY v3, img2, and title are visible; clicking the overlapping center selects v3
+    # Step 1: ONLY v1, img1, and title are visible; clicking the overlapping center selects v1
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.keyboard.press(".")
-    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
+    page.keyboard.press(",")
+    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
     assert _vis(page, "title") == "visible"
-    assert _vis(page, "v3") == "visible"
-    assert _vis(page, "img2") == "visible"
-    assert _vis(page, "v1") == "hidden"
+    assert _vis(page, "v1") == "visible"
+    assert _vis(page, "img1") == "visible"
     assert _vis(page, "v2") == "hidden"
-    assert _vis(page, "img1") == "hidden"
+    assert _vis(page, "v3") == "hidden"
+    assert _vis(page, "img2") == "hidden"
+    assert el(page, "img2").evaluate('n => getComputedStyle(n, "::after").content') == "none"
     page.mouse.click(cx, cy)
-    expect(page.locator("#sel-id")).to_have_text("v3")
+    expect(page.locator("#sel-id")).to_have_text("v1")
 
 
 def test_marquee_and_select_all_ignore_hidden_steps(page, fx):
     open_editor(page, fx)
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.keyboard.press(".")
+    page.keyboard.press(",")
     expect(page.locator("#step-label")).to_have_text("step 2 of 3")
 
     # Marquee drag across [80, 120, 440, 160] wraps [100, 140, 400, 120] without touching title or images
@@ -218,9 +219,9 @@ def test_off_step_handles_lint_dots_and_layers_jump(page, fx):
         encoding="utf-8",
     )
     open_editor(page, fx)
-    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
+    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
 
-    # On Step 1, v2 is off-step so its lint dot and selection handles do not render
+    # On Step 3, v2 is off-step so its lint dot and selection handles do not render
     expect(page.locator('#overlay .lint-dot[data-el="v2"]')).to_have_count(0)
     expect(page.locator("#overlay .handle")).to_have_count(0)
 
@@ -272,26 +273,26 @@ slides:
     word_badge = page.locator("#slide-badges .badge").first
 
     # Total across all views is 70 words (would be an error as one unit), but only step 2 (36 words) exceeds warn (30)
-    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
-    expect(word_badge).to_have_text("24 words")
+    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
+    expect(word_badge).to_have_text("22 words")
     expect(word_badge).not_to_have_class(re.compile(r"\b(warning|error)\b"))
     expect(page.locator("#lint-sum")).to_have_text("1 warning")
 
     # Step 2: badge updates to 36 words with warning class
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.keyboard.press(".")
+    page.keyboard.press(",")
     expect(page.locator("#step-label")).to_have_text("step 2 of 3")
     expect(word_badge).to_have_text("36 words")
     expect(word_badge).to_have_class(re.compile(r"\bwarning\b"))
 
-    # Step 3: badge updates to 22 words and clears warning class
+    # Step 1: badge updates to 24 words and clears warning class
     page.evaluate("document.activeElement && document.activeElement.blur()")
-    page.keyboard.press(".")
-    expect(page.locator("#step-label")).to_have_text("step 3 of 3")
-    expect(word_badge).to_have_text("22 words")
+    page.keyboard.press(",")
+    expect(page.locator("#step-label")).to_have_text("step 1 of 3")
+    expect(word_badge).to_have_text("24 words")
     expect(word_badge).not_to_have_class(re.compile(r"\b(warning|error)\b"))
 
-    # Open lint pane from step 3: lists only step 2's warning, and clicking it jumps straight to step 2
+    # Open lint pane from step 1: lists only step 2's warning, and clicking it jumps straight to step 2
     page.locator("#lint-sum").click()
     item = page.locator("#lint-pane .lpn-item")
     expect(item).to_have_count(1)

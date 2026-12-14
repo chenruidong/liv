@@ -253,20 +253,22 @@ def test_steps(page, fx):
     goto_slide(page, "fig")
     takeaway = el(page, "takeaway")
     expect(takeaway).to_have_attribute("data-step", "2")
-    expect(takeaway).to_have_class(re.compile(r"\boff\b"))
-    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "hidden"
-    expect(page.locator("#step-label")).to_have_text("step 1 of 2")
+    expect(takeaway).not_to_have_class(re.compile(r"\boff\b"))
+    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "visible"
+    expect(page.locator("#step-label")).to_have_text("step 2 of 2")
+    expect(page.locator("#stage .slide")).to_have_attribute("data-step", "2")
+    expect(page.locator("#step-dots .sd.on")).to_have_attribute("data-step", "2")
     page.evaluate("document.activeElement && document.activeElement.blur()")     # focus on the body
-    page.keyboard.press(".")
+    page.keyboard.press(",")                                                      # step back to 1
+    expect(page.locator("#step-label")).to_have_text("step 1 of 2")
+    expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
+    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "hidden"
+    page.keyboard.press(".")                                                      # and forward again
     expect(page.locator("#step-label")).to_have_text("step 2 of 2")
     expect(el(page, "takeaway")).not_to_have_class(re.compile(r"\boff\b"))
     assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "visible"
     expect(page.locator("#stage .slide")).to_have_attribute("data-step", "2")
     expect(page.locator("#step-dots .sd.on")).to_have_attribute("data-step", "2")
-    page.keyboard.press(",")                                                      # and back
-    expect(page.locator("#step-label")).to_have_text("step 1 of 2")
-    expect(el(page, "takeaway")).to_have_class(re.compile(r"\boff\b"))
-    assert takeaway.evaluate("n => getComputedStyle(n).visibility") == "hidden"
 
 
 def test_drag_moves_extra(page, fx):
@@ -503,9 +505,9 @@ def test_present_follows_editor(page, fx):
     expect(slide).to_have_attribute("data-slide", "title")
     goto_slide(page, "fig")
     expect(slide).to_have_attribute("data-slide", "fig")
-    expect(slide).to_have_attribute("data-step", "1")
-    page.keyboard.press(".")
     expect(slide).to_have_attribute("data-step", "2")
+    page.keyboard.press(",")
+    expect(slide).to_have_attribute("data-step", "1")
 
 
 # --- the selection record: what `liv sel` and the prompt hook give Claude Code for "this figure" ---
@@ -532,7 +534,7 @@ def test_selection_is_recorded_without_top_claude_sees_pill(page, fx):
     before = time.time()
     el(page, "plot").click()
     expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig / plot")
-    rec = _record(fx, slide="fig", step=1, selection="plot")
+    rec = _record(fx, slide="fig", step=2, selection="plot")
     assert rec["tab"] and rec["n"] >= 1
     made = datetime.fromisoformat(rec["at"]).timestamp()
     assert before - 1.5 <= made <= time.time() + 0.5, "the record carries the time of the click"
@@ -541,8 +543,8 @@ def test_selection_is_recorded_without_top_claude_sees_pill(page, fx):
     page.keyboard.press("Escape")                                    # no element: the slide alone
     expect(page.locator("#agent-sel")).to_have_text("Sees: p2 fig")
     _record(fx, slide="fig", selection=None)
-    page.keyboard.press(".")                                         # the step is part of it
-    assert _record(fx, slide="fig", step=2)["selection"] is None
+    page.keyboard.press(",")                                         # the step is part of it
+    assert _record(fx, slide="fig", step=1)["selection"] is None
     for path in ("/present", "/print"):
         other = page.context.new_page()
         other.goto(fx.base + path)
@@ -620,6 +622,7 @@ def test_tab_while_editing_does_not_wedge_the_editor(page, fx):
     so the editor kept "editing" and ignored every click, Escape and slide change until the page was reloaded."""
     open_editor(page, fx)
     goto_slide(page, "fig")
+    page.keyboard.press(",")                                         # step 1 so takeaway is hidden
     start_editing(page, "title")
     page.keyboard.press("Tab")
     page.keyboard.press("Escape")
@@ -1550,7 +1553,6 @@ def test_takeaway_default_transparent_edit_style_and_apply_to_all(page, fx):
     assert status == 200 and body["ok"], body
     open_editor(page, fx)
     goto_slide(page, "fig")
-    page.keyboard.press(".")                                         # step 2 so fig/takeaway is visible
     bar = page.locator('#stage [data-el="takeaway"] .bar')
     txt = page.locator('#stage [data-el="takeaway"] .txt')
     expect(bar).to_be_visible()
@@ -1612,7 +1614,6 @@ def test_takeaway_default_transparent_edit_style_and_apply_to_all(page, fx):
     page.locator("#ins-takeaway-all").click()
     poll(lambda: (fx.doc().get("theme") or {}).get("colors", {}).get("bar") == "transparent", what="all takeaways transparent")
     goto_slide(page, "fig")
-    page.keyboard.press(".")
     assert page.locator('#stage [data-el="takeaway"] .bar').evaluate("n => getComputedStyle(n).backgroundColor") == "rgba(0, 0, 0, 0)"
 
 
