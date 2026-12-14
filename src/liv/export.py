@@ -132,12 +132,56 @@ def export_html(
     }
 
 
+_CLOUD_ANCESTOR_MARKERS = (".dropbox", ".dropbox.attr", ".stfolder")
+
+
+def _parse_bool_env(name: str) -> bool | None:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    low = raw.strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def is_cloud_synced_path(path: Path) -> bool:
+    """Return True when ``path`` lives inside a cloud-synced folder (Dropbox, iCloud Drive, Google Drive,
+    OneDrive, Syncthing, or macOS CloudStorage).  Used to keep passive watchers read-only so two machines running
+    ``liv`` on the same synced folder never race and create conflicted HTML copies."""
+    try:
+        resolved = Path(path).expanduser().resolve()
+    except OSError:
+        resolved = Path(path).expanduser()
+
+    parts_low = [p.lower() for p in resolved.parts]
+    for i, part in enumerate(parts_low):
+        if part == "dropbox" or part.endswith(" dropbox") or part.startswith("dropbox ("):
+            return True
+        if part in ("google drive", "icloud drive", "onedrive") or part.startswith("onedrive - "):
+            return True
+        if part == "library" and i + 1 < len(parts_low) and parts_low[i + 1] in ("cloudstorage", "mobile documents"):
+            return True
+
+    cur = resolved if resolved.is_dir() else resolved.parent
+    for parent in (cur, *cur.parents):
+        for marker in _CLOUD_ANCESTOR_MARKERS:
+            try:
+                if (parent / marker).exists():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def sync_html_config(deck) -> dict | None:
     """Return auto-sync HTML settings for a folder deck, or ``None`` when not a folder deck or explicitly disabled.
 
     Defaults to presenter copy (``public=False``) at the deck root: ``<deck.dir>/<deck.dir.name>.html``.
     Opt out in ``deck.yaml`` with ``sync_html: false`` (or ``{enabled: false}``), or customize the filename/options
-    with ``sync_html: custom.html`` or ``sync_html: {path: custom.html, public: false, compact: false}``.
+    with ``sync_html: custom.html`` or ``sync_html: {path: custom.html, public: false, compact: false, watch: false}``.
     """
     if getattr(deck, "storage", "yaml") != "yaml":
         return None
@@ -151,6 +195,7 @@ def sync_html_config(deck) -> dict | None:
     strip_notes = False
     compact = False
     system_fonts = False
+    watch_opt: bool | None = None
     raw_path: str | None = None
     if isinstance(opt, dict):
         if opt.get("enabled") is False:
@@ -162,6 +207,8 @@ def sync_html_config(deck) -> dict | None:
         strip_notes = bool(opt.get("strip_notes", False))
         compact = bool(opt.get("compact", False))
         system_fonts = bool(opt.get("system_fonts", False))
+        if "watch" in opt and opt["watch"] is not None:
+            watch_opt = bool(opt["watch"])
     elif isinstance(opt, str):
         raw_path = opt.strip()
 
@@ -173,13 +220,22 @@ def sync_html_config(deck) -> dict | None:
     else:
         stem = deck_dir.name or "deck"
         out_path = deck_dir / f"{stem}.html"
+    resolved_out = out_path.resolve()
+    cloud = is_cloud_synced_path(deck_dir) or is_cloud_synced_path(resolved_out)
+    if watch_opt is not None:
+        watch = watch_opt
+    else:
+        env_watch = _parse_bool_env("LIV_SYNC_HTML_ON_WATCH")
+        watch = env_watch if env_watch is not None else (not cloud)
     return {
-        "path": out_path.resolve(),
+        "path": resolved_out,
         "public": public,
         "no_remote": no_remote,
         "strip_notes": strip_notes,
         "compact": compact,
         "system_fonts": system_fonts,
+        "cloud": cloud,
+        "watch": watch,
     }
 
 
@@ -189,11 +245,12 @@ def sync_html_path(deck) -> Path | None:
     return cfg["path"] if cfg else None
 
 
-def sync_folder_html(target: Path | object, *, reload: bool = False) -> Path | None:
+def sync_folder_html(target: Path | object, *, reload: bool = False, only_if_missing: bool = False) -> Path | None:
     """Refresh the auto-synced standalone ``.html`` mirror at the folder root (presenter copy by default).
 
     Runs under ``model.deck_lock(deck_dir)`` so concurrent writers never overwrite newer edits with stale state,
-    skips writing when the file is already byte-identical, and never overwrites an unrelated non-liv ``.html`` file.
+    skips writing when the file already carries the same deck content and assets (ignoring machine-local remote
+    defaults or runtime styling differences), and never overwrites an unrelated non-liv ``.html`` file.
     """
     from . import figs, htmldoc, model, remote_cfg
 
@@ -217,8 +274,11 @@ def sync_folder_html(target: Path | object, *, reload: bool = False) -> Path | N
             return None
         out_path: Path = cfg["path"]
         figs.guard(deck.dir, figs.protected_roots(deck), out_path, follow=True)
-        if out_path.is_file() and not htmldoc.has_liv_marker(out_path):
-            return None
+        if out_path.is_file():
+            if not htmldoc.has_liv_marker(out_path):
+                return None
+            if only_if_missing:
+                return out_path
 
         public = cfg["public"]
         no_remote = cfg["no_remote"]
@@ -242,16 +302,17 @@ def sync_folder_html(target: Path | object, *, reload: bool = False) -> Path | N
             system_fonts=cfg["system_fonts"],
             synced_from=rel_src,
             skip_if_unchanged=True,
+            skip_if_content_unchanged=True,
         )
         return out_path
 
 
-def sync_folder_html_safe(target: Path | object, *, reload: bool = False) -> Path | None:
+def sync_folder_html_safe(target: Path | object, *, reload: bool = False, only_if_missing: bool = False) -> Path | None:
     """Best-effort wrapper around :func:`sync_folder_html` that never aborts normal deck edits on non-fatal errors."""
     from . import figs, model
 
     try:
-        return sync_folder_html(target, reload=reload)
+        return sync_folder_html(target, reload=reload, only_if_missing=only_if_missing)
     except (model.DeckError, figs.FigError, OSError):
         return None
 

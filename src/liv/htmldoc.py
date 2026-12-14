@@ -313,6 +313,52 @@ def _resolve_remote_profile(deck, remote_profile: dict | None, public: bool, no_
     return None
 
 
+def _has_same_synced_content(
+    raw_text: str,
+    expected_doc: dict,
+    expected_assets: dict[str, str],
+    *,
+    public: bool,
+    no_remote: bool,
+) -> bool:
+    """Return True when an existing native liv HTML already carries the exact same ``#liv-doc``, ``#liv-assets``,
+    and public/no-remote mode (ignoring machine-local relay URLs or runtime CSS/JS differences)."""
+    from . import yamlio
+    parser = _LivHTMLParser()
+    try:
+        parser.feed(raw_text)
+        parser.close()
+    except Exception:                                   # noqa: BLE001
+        return False
+    if parser.doc_text is None:
+        return False
+    try:
+        existing_doc = json.loads(parser.doc_text)
+    except ValueError:
+        return False
+    if existing_doc != yamlio.plain(expected_doc):
+        return False
+    existing_assets: dict[str, str] = {}
+    if parser.assets_text is not None and parser.assets_text.strip():
+        try:
+            raw_assets = json.loads(parser.assets_text)
+        except ValueError:
+            return False
+        if not isinstance(raw_assets, dict):
+            return False
+        existing_assets = {str(k): str(v) for k, v in raw_assets.items()}
+    if existing_assets != expected_assets:
+        return False
+    has_remote = parser.remote_js_text is not None
+    if has_remote != (not no_remote):
+        return False
+    if has_remote:
+        existing_remote = _extract_defaults_from_js(parser.remote_js_text)
+        if bool((existing_remote or {}).get("publicMode")) != bool(public):
+            return False
+    return True
+
+
 def save_html(
     deck,
     out_path: Path | None = None,
@@ -325,6 +371,7 @@ def save_html(
     system_fonts: bool = False,
     synced_from: str | None = None,
     skip_if_unchanged: bool = False,
+    skip_if_content_unchanged: bool = False,
 ) -> str:
     """Bundle ``deck`` into native HTML, verify round-trip fidelity, lock, check ``disk_sha256``, and write atomically."""
     from . import bundle, model, yamlio
@@ -357,12 +404,27 @@ def save_html(
                 raise model.DeckChanged(
                     f"{target.name} changed since it was read (another writer): read it again and redo the change"
                 )
-        if skip_if_unchanged and target.is_file():
+        if (skip_if_unchanged or skip_if_content_unchanged) and target.is_file():
             try:
-                if target.read_bytes() == html_bytes:
-                    return html_text
+                existing_bytes = target.read_bytes()
             except OSError:
-                pass
+                existing_bytes = None
+            if existing_bytes is not None:
+                if existing_bytes == html_bytes:
+                    return html_text
+                if skip_if_content_unchanged:
+                    try:
+                        existing_text = existing_bytes.decode("utf-8")
+                    except UnicodeDecodeError:
+                        existing_text = None
+                    if existing_text is not None and _has_same_synced_content(
+                        existing_text,
+                        expected_doc,
+                        expected_assets,
+                        public=public,
+                        no_remote=no_remote,
+                    ):
+                        return existing_text
         target.parent.mkdir(parents=True, exist_ok=True)
         yamlio.write_atomic(target, html_text)
 

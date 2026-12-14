@@ -359,7 +359,14 @@ class Session:
     def _write_json(self, name: str, data) -> None:
         from .yamlio import write_atomic
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        write_atomic(self.state_dir / name, json.dumps(data, ensure_ascii=False, indent=1))
+        target = self.state_dir / name
+        text = json.dumps(data, ensure_ascii=False, indent=1)
+        try:
+            if target.is_file() and target.read_text(encoding="utf-8") == text:
+                return
+        except OSError:
+            pass
+        write_atomic(target, text)
 
     def _journal_path(self) -> Path:
         if self.storage == "html" and self.recovery_dir is not None:
@@ -491,24 +498,47 @@ class Session:
         if timer is not None:
             timer.cancel()
 
-    def _sync_folder_html_now(self) -> Path | None:
+    def _html_sync_cfg(self) -> dict | None:
+        with self.lock:
+            if self.storage != "yaml" or self.deck is None or self.error:
+                return None
+            return export_mod.sync_html_config(self.deck)
+
+    def _should_sync_html_on_watch(self) -> bool:
+        cfg = self._html_sync_cfg()
+        return bool(cfg and cfg.get("watch"))
+
+    def _sync_folder_html_now(self, *, only_if_missing: bool = False) -> Path | None:
         with self.lock:
             if self.storage != "yaml" or self.deck is None or self.error:
                 self.synced_html_path = None
                 return None
             deck_dir = self.dir
         with self._html_sync_lock:
-            self._html_sync_dirty = False
-            synced = export_mod.sync_folder_html_safe(deck_dir, reload=True)
+            if not only_if_missing:
+                self._html_sync_dirty = False
+            synced = export_mod.sync_folder_html_safe(deck_dir, reload=True, only_if_missing=only_if_missing)
         with self.lock:
             if self.storage == "yaml" and self.dir == deck_dir:
                 self.synced_html_path = synced
         return synced
 
-    def _schedule_html_sync(self, delay: float = 0.25) -> None:
+    def _sync_folder_html_on_open(self) -> Path | None:
+        """Create a missing root HTML on open; on cloud-synced folders leave an existing HTML untouched on read-only open."""
+        cfg = self._html_sync_cfg()
+        if cfg is None:
+            with self.lock:
+                self.synced_html_path = None
+            return None
+        return self._sync_folder_html_now(only_if_missing=not cfg.get("watch"))
+
+    def _schedule_html_sync(self, delay: float | None = None) -> None:
         with self.lock:
             if self.storage != "yaml" or self._closed:
                 return
+            cfg = export_mod.sync_html_config(self.deck) if (self.deck is not None and not self.error) else None
+        if delay is None:
+            delay = 1.5 if (cfg and cfg.get("cloud")) else 0.25
         with self._html_sync_lock:
             self._html_sync_dirty = True
             prev = self._html_sync_timer
@@ -582,7 +612,7 @@ class Session:
             except OSError as error:
                 self.error = f"cannot read deck.yaml: {error}"
             if reason == "start" and self.error is None:
-                self._sync_folder_html_now()
+                self._sync_folder_html_on_open()
             self.rev.bump(None if reason == "start" else reason)
 
     def on_files_changed(self, changed: list[str]) -> None:
@@ -634,11 +664,13 @@ class Session:
                         return
                 else:
                     self.reload("deck.yaml changed on disk")
-                    self._schedule_html_sync()
+                    if self._should_sync_html_on_watch():
+                        self._schedule_html_sync()
                     return
             if any(n == "theme.yaml" for n in names) or any(p for p in changed if p != str(self.path)):
                 self.reload(f"updated: {', '.join(names[:4])}{' …' if len(names) > 4 else ''}")
-                self._schedule_html_sync()
+                if self._should_sync_html_on_watch():
+                    self._schedule_html_sync()
 
     # ---------------------------------------------------------------------------------------------- payload ---
     def git_info(self) -> dict | None:
@@ -1558,7 +1590,7 @@ class Session:
             self.clean_assets_sha = None
             self.written_sha = hashlib.sha1(self.deck.text.encode("utf-8")).hexdigest()
             self.untrusted = False
-            self._sync_folder_html_now()
+            self._sync_folder_html_on_open()
         self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
         self.watcher.resync()
         _update_registry(self)
@@ -2294,7 +2326,11 @@ def build_app(session: Session) -> App:
     def exported_html(rest: str, query: dict):
         want_synced = (query.get("synced") or [""])[0] == "1"
         if want_synced:
-            session._flush_html_sync()
+            session._cancel_html_sync_timer()
+            if session.storage == "yaml":
+                session._sync_folder_html_now()
+            else:
+                session._flush_html_sync()
         with session.lock:
             html_file = session.synced_html_path if want_synced else session.exported_html
             if html_file is None and want_synced and session.storage == "yaml" and session.deck is not None:
