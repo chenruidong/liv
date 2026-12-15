@@ -25,6 +25,7 @@ ENV_AGENT_CONFIG = "LIV_AGENT_CONFIG"
 DEFAULT_AGENT = "agy"
 DEFAULT_AGY_MODEL = "claude-sonnet-5-5-low"
 MAX_MESSAGES = 80
+MAX_SLIDE_LINT = 20
 CHOICE_FILE = "agent-choice.json"                   # under model.cache_dir(): the panel's model / effort per agent
 CATALOG_TTL_S = 1800.0
 
@@ -470,6 +471,7 @@ def describe_live_context(session) -> dict[str, Any]:
         port = session.port
         state = copy.deepcopy(session.state or {})
         state_open = session.state_open()
+        measured = copy.deepcopy(getattr(session, "measured", None))
         resolved = deck.resolved() if deck is not None else {"slides": [], "theme": {}, "meta": {}}
         deck_ref = deck
 
@@ -540,6 +542,10 @@ def describe_live_context(session) -> dict[str, Any]:
                 compact["src"] = el.get("src")
             if el.get("box"):
                 compact["box"] = [int(round(float(v))) for v in el["box"]]
+            if el.get("step") and int(el["step"]) > 1:
+                compact["step"] = int(el["step"])
+            if el.get("until") is not None:
+                compact["until"] = int(el["until"])
             slide_elements_compact.append(compact)
 
         for sel_el in sel_info.get("elements") or []:
@@ -569,6 +575,31 @@ def describe_live_context(session) -> dict[str, Any]:
                     pass
             selected_details.append(item)
 
+    slide_lint: list[dict[str, Any]] = []
+    if deck_ref is not None and s_obj is not None:
+        try:
+            from . import lint as lint_mod
+            raw_findings = lint_mod.lint(
+                {"slides": [s_obj], "theme": resolved.get("theme") or {}, "kind": resolved.get("kind")},
+                measured,
+            )
+            for finding in raw_findings[:MAX_SLIDE_LINT]:
+                if not isinstance(finding, dict):
+                    continue
+                slide_lint.append({
+                    "el": finding.get("el"),
+                    "rule": finding.get("rule"),
+                    "level": finding.get("level"),
+                    "message": str(finding.get("message") or "")[:200],
+                    "step": finding.get("step"),
+                })
+        except Exception:  # noqa: BLE001
+            pass
+
+    sel_ids = [item["id"] for item in selected_details if item.get("id")]
+    sel_one = sel_ids[0] if len(sel_ids) == 1 else None
+    sel_many = sel_ids if len(sel_ids) > 1 else None
+
     selection_chip = "nothing selected"
     if slide_info and slide_summary:
         pno = f"p{slide_summary['page']} " if slide_summary.get("page") is not None else ""
@@ -579,7 +610,7 @@ def describe_live_context(session) -> dict[str, Any]:
         else:
             selection_chip = f"{pno}{slide_summary['id']}"
 
-    return {
+    out: dict[str, Any] = {
         "target": str(target_path),
         "dir": str(work_dir),
         "storage": storage,
@@ -589,10 +620,15 @@ def describe_live_context(session) -> dict[str, Any]:
         "outline": outline,
         "slide": slide_summary,
         "selected": selected_details,
+        "selection": sel_one,
+        "selections": sel_many,
         "slide_elements": slide_elements_compact,
         "selection_chip": selection_chip,
         "slides_count": len(all_slides),
     }
+    if slide_lint:
+        out["slide_lint"] = slide_lint
+    return out
 
 
 def build_prompt(
@@ -624,15 +660,27 @@ def build_prompt(
             '- `{"op": "set_theme", "theme": {"page_numbers": true|false, "page_number_format": "{i}/{n}", "page_number_style": "text|progress|dots|html", "page_number_color": "#hex", "page_number_track": "rgba(...)", "page_number_radius": 3, "page_number_deco": {"fill":"#hex","radius":8}, "page_number_html": "...", "page_number_css": "...", "page_number_on_title": true|false, "boxes": {"number": [x,y,w,h]}, "roles": {"number": {"align":"center","size":12,"color":"#hex"}}, "colors": {...}, "fonts": {...}, "floor": 14}}`  (canvas is 960x540 pt; `{i}`=slide #, `{n}`=total, `{pct}`=percent; e.g. bottom center: `boxes.number=[430,516,100,18], roles.number.align="center"`; left-to-right progress bar: `page_number_style="progress", boxes.number=[0,535,960,5]`; use `set_box`/`set_style`/`remove_element` on `<slide>/number` for a single slide, or `set_theme` for all slides!)',
             '- `{"op": "set_text", "at": "<slide>/<el>", "text": "..."}`',
             '- `{"op": "set_style", "at": "<slide>/<el>" | "<slide>/*" | "*/*", "role?": "title|body|...", "style": {"family": "sans|serif|mono", "font": "...", "size": 24, "weight": "bold|normal", "italic": true, "underline": true, "color": "#hex", "align": "left|center|right", "leading": 1.3}}`  (`"<slide>/*"` styles all text on a slide in 1 op; `"*/*"` styles all slides; null deletes a key)',
-            '- `{"op": "set_box", "at": "<slide>/<el>", "box": [x, y, w, h]}`  (slide canvas is 960x540 pt)',
-            '- `{"op": "set_deco", "at": "<slide>/<el>", "deco": {"fill": "#hex", "stroke": "#hex", "width": 2, "radius": 8, "opacity": 0.9, "rotate": 0}}`',
+            '- `{"op": "set_box", "at": "<slide>/<el>", "box": [x, y, w, h]}`  (slide canvas is 960x540 pt), `{"op": "reset_box", "at": "<slide>/<el>"}`',
+            '- `{"op": "set_deco", "at": "<slide>/<el>", "deco": {"fill": "#hex", "stroke": "#hex", "width": 2, "radius": 8, "opacity": 0.9, "rotate": 0}}`, `{"op": "reorder_element", "at": "<slide>/<el>", "to": "front|back|forward|backward"}`',
+            '- `{"op": "set_step", "at": "<slide>/<el>", "step": 2, "until": null}`, `{"op": "split_steps", "at": "<slide>/body"}`',
+            '- `{"op": "set_body", "slide": "<slide>", "lines": [...]}`',
+            '- `{"op": "set_figure", "at": "<slide>/<fig>", "src": "..."}`, `{"op": "add_figure", "slide": "<slide>", "src": "...", "label?": "...", "step?": 2}`',
+            '- `{"op": "set_agenda", "agenda": [{"id": "...", "text": "..."}]}`, `{"op": "set_focus", "slide": "<slide>", "focus": "<id>"|null}`, `{"op": "insert_section_slide", "focus": "<id>", "after?": "<slide>"}`, `{"op": "ensure_section_slides"}`, `{"op": "sync_agenda_layout", "slide": "<slide>", "reset?": false}`',
             '- `{"op": "set_background", "slide": "<slide>", "background": "#hex"}`  (or CSS gradient, or null to clear)',
             '- `{"op": "set_notes", "slide": "<slide>", "text": "..."}`',
-            '- `{"op": "set_takeaway", "slide": "<slide>", "text": "..."}`, `{"op": "set_cite", "slide": "<slide>", "text": "..."}`',
+            '- `{"op": "set_takeaway", "slide": "<slide>", "text": "...", "step?": 3}`, `{"op": "set_cite", "slide": "<slide>", "text": "..."}`',
             '- `{"op": "set_html", "at": "<slide>/<el>", "html": "...", "css": "...", "js": "..."}`',
             '- `{"op": "add_element", "slide": "<slide>", "element": {"id": "...", "type": "text|rect|line|arrow|html", ...}}`, `{"op": "remove_element", "at": "<slide>/<el>"}`',
-            '- `{"op": "add_slide", "after": "<slide>", "slide": {...}}`, `{"op": "remove_slide", "slide": "<slide>"}`, `{"op": "move_slide", "slide": "<slide>", "to": 0}`, `{"op": "set_hidden", "slide": "<slide>", "hidden": true}`',
+            '- `{"op": "add_slide", "after": "<slide>", "slide": {...}}`, `{"op": "duplicate_slide", "slide": "<slide>"}`, `{"op": "remove_slide", "slide": "<slide>"}`, `{"op": "move_slide", "slide": "<slide>", "to": 0}`, `{"op": "set_hidden", "slide": "<slide>", "hidden": true}`',
             '- `{"op": "set_meta", "meta": {"title": "..."}}`',
+            "",
+            "SLIDE & VISUAL DEFAULTS:",
+            "- Split editable text & visuals: Never bake panel titles, callouts, cards, or border boxes into raster PNGs; generate titleless transparent-background images and pair them with editable native Liv text/shape elements (use `rotate: -90` for Y-axis labels if needed). Prefer native Liv shapes/text over static PNG cards.",
+            "- Multi-panel splitting & stepped builds: Split multi-panel visuals (left/right, etc.) into separate images; when there are 2–3 panels or cards, reveal them in build steps (`step: 1, 2, [3]`).",
+            "- Takeaway always last step: On multi-step slides with a takeaway, put `takeaway` on the last step (`max_content_step + 1`).",
+            "- Agenda slides: When creating or editing a deck with an agenda, repeat a focused `agenda` slide (`focus: <id>`) before each section with that item highlighted (`ensure_section_slides` / `insert_section_slide`).",
+            "- Speaker notes default off: Do NOT populate `notes` on new slides or edits unless the user explicitly asks for speaker notes.",
+            "- Declutter: Skip redundant card chrome, status pills, URL badges, and microtext subtitles unless asked.",
             "",
             "TOOL ESCALATION (ONLY when needed — e.g. editing figure `draw.py` / `settings.json`, redrawing via `liv fig`, or inspecting elements on other slides not shown below):",
             f"- Deck: {ctx['target']} (storage: {ctx['storage']}, server: {ctx.get('server_url') or 'local'})",
@@ -654,6 +702,8 @@ def build_prompt(
         lines.append("selected (what 'this'/'these' means): " + json.dumps(ctx["selected"], ensure_ascii=False, separators=(",", ":")))
     if ctx.get("slide_elements"):
         lines.append("current_slide_elements: " + json.dumps(ctx["slide_elements"], ensure_ascii=False, separators=(",", ":")))
+    if ctx.get("slide_lint"):
+        lines.append("current_slide_lint: " + json.dumps(ctx["slide_lint"], ensure_ascii=False, separators=(",", ":")))
 
     lines.extend(["", "USER REQUEST:", user_message])
     return "\n".join(lines)
@@ -1113,10 +1163,17 @@ class _AgentTask:
 class AgentRunner:
     """Manages one or more concurrent agent task tabs, warm ``agy`` workers, and CLI subprocesses for a Liv :class:`Session`."""
 
-    def __init__(self, on_change: Callable[[], None], apply_ops: Callable[[list[dict[str, Any]]], dict] | None = None):
+    def __init__(
+        self,
+        on_change: Callable[[], None],
+        apply_ops: Callable[[list[dict[str, Any]]], dict] | None = None,
+        log_path: Path | str | Callable[[], Path | str | None] | None = None,
+    ):
         self._lock = threading.RLock()
         self._on_change = on_change
         self._apply_ops = apply_ops
+        self._log_path = log_path
+        self._log_lock = threading.Lock()
         self._choices: dict[str, Any] = load_choices()  # the panel's agent, model and effort (cache dir)
         self.active_agent: str | None = self._choices.get("agent")
         self._tasks: dict[str, _AgentTask] = {}
@@ -1236,6 +1293,56 @@ class AgentRunner:
             self._on_change()
         except Exception:  # noqa: BLE001
             pass
+
+    # ------------------------------------------------------------------------------------------- request log ---
+    def _resolve_log_path(self) -> Path | None:
+        raw = self._log_path() if callable(self._log_path) else self._log_path
+        if not raw:
+            return None
+        return Path(raw)
+
+    def _append_log(self, entry: dict[str, Any]) -> None:
+        path = self._resolve_log_path()
+        if path is None:
+            return
+        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+        with self._log_lock:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+                try:
+                    os.write(fd, line)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+
+    def read_log(self, limit: int = 50) -> dict[str, Any]:
+        """Return the most recent ``limit`` entries from the per-deck agent request log."""
+        try:
+            n = int(limit)
+        except (TypeError, ValueError):
+            n = 50
+        n = max(0, min(n, 1000))
+        path = self._resolve_log_path()
+        if path is None or n == 0:
+            return {"ok": True, "path": str(path) if path else None, "entries": []}
+        entries: list[dict[str, Any]] = []
+        with self._log_lock:
+            try:
+                raw_lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                return {"ok": True, "path": str(path), "entries": []}
+        for ln in raw_lines:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                entries.append(obj)
+        return {"ok": True, "path": str(path), "entries": entries[-n:]}
 
     # ------------------------------------------------------------------------------------ model and effort ---
     def catalog(self, profile: dict[str, Any], *, discover: bool = True) -> dict[str, Any]:
@@ -1689,7 +1796,52 @@ class AgentRunner:
         status: str,
         error: str | None,
         elapsed: float,
+        duration_ms: int | None = None,
+        user_text: str = "",
+        agent_name: str | None = None,
+        profile: dict[str, Any] | None = None,
+        ctx: dict[str, Any] | None = None,
+        ops_applied: int = 0,
     ) -> None:
+        resolved_model = (profile or {}).get("model")
+        resolved_effort = (profile or {}).get("effort")
+        with self._lock:
+            for m in reversed(task.messages):
+                if m.get("id") == msg_id:
+                    resolved_model = m.get("cli_model") or m.get("args_model") or m.get("model") or resolved_model
+                    resolved_effort = m.get("args_effort") or m.get("effort") or resolved_effort
+                    break
+            chosen = agent_name or (profile or {}).get("name") or task.agent_name or self.active_agent or ""
+
+        ctx_map = ctx if isinstance(ctx, dict) else {}
+        slide_obj = ctx_map.get("slide") if isinstance(ctx_map.get("slide"), dict) else {}
+        sel_one = ctx_map.get("selection")
+        sel_many = ctx_map.get("selections")
+        if sel_one is None and sel_many is None and isinstance(ctx_map.get("selected"), list):
+            sel_ids = [str(item["id"]) for item in ctx_map["selected"] if isinstance(item, dict) and item.get("id")]
+            if len(sel_ids) == 1:
+                sel_one = sel_ids[0]
+            elif len(sel_ids) > 1:
+                sel_many = sel_ids
+
+        self._append_log({
+            "at": _now(),
+            "task_id": task.id,
+            "agent": chosen,
+            "model": resolved_model,
+            "effort": resolved_effort,
+            "slide": slide_obj.get("id"),
+            "step": slide_obj.get("step"),
+            "selection": sel_one,
+            "selections": sel_many,
+            "prompt": user_text,
+            "reply": text,
+            "ops_applied": int(ops_applied or 0),
+            "status": status,
+            "error": error,
+            "duration_ms": int(duration_ms) if duration_ms is not None else max(0, int(round(elapsed * 1000))),
+        })
+
         with self._lock:
             for m in reversed(task.messages):
                 if m.get("id") == msg_id:
@@ -1741,7 +1893,21 @@ class AgentRunner:
             else:
                 cancelled_early = False
         if cancelled_early:
-            self._finish_task(task, msg_id, text="", status="cancelled", error=None, elapsed=round(time.monotonic() - t0, 1))
+            dt_s = time.monotonic() - t0
+            self._finish_task(
+                task,
+                msg_id,
+                text="",
+                status="cancelled",
+                error=None,
+                elapsed=round(dt_s, 1),
+                duration_ms=max(0, int(round(dt_s * 1000))),
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=0,
+            )
             return
 
         # Fast path: persistent warm `agy` stream-json process (0 ms cold start on turns 2+ or when pre-warmed)
@@ -1754,12 +1920,26 @@ class AgentRunner:
             if task._cancelled:
                 cancelled_early = True
         if cancelled_early:
-            self._finish_task(task, msg_id, text="", status="cancelled", error=None, elapsed=round(time.monotonic() - t0, 1))
+            dt_s = time.monotonic() - t0
+            self._finish_task(
+                task,
+                msg_id,
+                text="",
+                status="cancelled",
+                error=None,
+                elapsed=round(dt_s, 1),
+                duration_ms=max(0, int(round(dt_s * 1000))),
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=0,
+            )
             return
 
         # Standard one-shot CLI path (`agy` fallback, `claude`, `codex`, `custom`)
         full_prompt = build_prompt(ctx, user_text, first_turn=first_turn)
-        self._run_oneshot_turn(task, msg_id, profile, full_prompt, prior_session, ctx, t0)
+        self._run_oneshot_turn(task, msg_id, profile, user_text, full_prompt, prior_session, ctx, t0)
 
     def _run_warm_turn(
         self,
@@ -1820,6 +2000,7 @@ class AgentRunner:
 
         display_text = ""
         stream_error: str | None = None
+        ops_applied = 0
         try:
             display_text, stream_error, used_tools = warm.send_turn(prompt, on_event)
             # If the agent returned a direct liv-ops block, apply it in-process (1 ms, 1 Cmd+Z undo)
@@ -1846,10 +2027,12 @@ class AgentRunner:
                                     res, apply_err = self._apply_direct_ops(ops_list)
                         if apply_err:
                             stream_error = f"Edit rejected: {apply_err}"
-                        elif reply_text:
-                            display_text = reply_text
-                        elif res and res.get("summary"):
-                            display_text = f"Applied: {res['summary']}"
+                        else:
+                            ops_applied = len(ops_list)
+                            if reply_text:
+                                display_text = reply_text
+                            elif res and res.get("summary"):
+                                display_text = f"Applied: {res['summary']}"
                     elif reply_text:
                         display_text = reply_text
         except Exception as exc:  # noqa: BLE001
@@ -1861,19 +2044,61 @@ class AgentRunner:
                 if warm.conversation_id and not was_cancelled:
                     task.sessions[profile["name"]] = warm.conversation_id
 
-        elapsed = round(time.monotonic() - t0, 1)
+        dt_s = time.monotonic() - t0
+        elapsed = round(dt_s, 1)
+        duration_ms = max(0, int(round(dt_s * 1000)))
         if was_cancelled:
-            self._finish_task(task, msg_id, text=display_text, status="cancelled", error=None, elapsed=elapsed)
+            self._finish_task(
+                task,
+                msg_id,
+                text=display_text,
+                status="cancelled",
+                error=None,
+                elapsed=elapsed,
+                duration_ms=duration_ms,
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=ops_applied,
+            )
         elif stream_error:
-            self._finish_task(task, msg_id, text=display_text, status="error", error=stream_error, elapsed=elapsed)
+            self._finish_task(
+                task,
+                msg_id,
+                text=display_text,
+                status="error",
+                error=stream_error,
+                elapsed=elapsed,
+                duration_ms=duration_ms,
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=ops_applied,
+            )
         else:
-            self._finish_task(task, msg_id, text=display_text or "(done)", status="done", error=None, elapsed=elapsed)
+            self._finish_task(
+                task,
+                msg_id,
+                text=display_text or "(done)",
+                status="done",
+                error=None,
+                elapsed=elapsed,
+                duration_ms=duration_ms,
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=ops_applied,
+            )
 
     def _run_oneshot_turn(
         self,
         task: _AgentTask,
         msg_id: str,
         profile: dict[str, Any],
+        user_text: str,
         full_prompt: str,
         prior_session: str | None,
         ctx: dict[str, Any],
@@ -1916,13 +2141,20 @@ class AgentRunner:
         except OSError as exc:
             with self._lock:
                 task._proc = None
+            dt_s = time.monotonic() - t0
             self._finish_task(
                 task,
                 msg_id,
                 text="",
                 status="error",
                 error=f"failed to start {argv[0]}: {exc}",
-                elapsed=round(time.monotonic() - t0, 1),
+                elapsed=round(dt_s, 1),
+                duration_ms=max(0, int(round(dt_s * 1000))),
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=0,
             )
             return
 
@@ -2001,20 +2233,49 @@ class AgentRunner:
                 if captured_sid and not was_cancelled:
                     task.sessions[profile["name"]] = captured_sid
 
-        elapsed = round(time.monotonic() - t0, 1)
+        dt_s = time.monotonic() - t0
+        elapsed = round(dt_s, 1)
+        duration_ms = max(0, int(round(dt_s * 1000)))
         display_text = (final_text if (final_text and len(final_text) >= len(streamed_text)) else streamed_text).strip()
 
         if was_cancelled:
-            self._finish_task(task, msg_id, text=display_text, status="cancelled", error=None, elapsed=elapsed)
+            self._finish_task(
+                task,
+                msg_id,
+                text=display_text,
+                status="cancelled",
+                error=None,
+                elapsed=elapsed,
+                duration_ms=duration_ms,
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=0,
+            )
             return
 
         if stream_error or rc != 0:
             err_tail = "\n".join(ln for ln in stderr_lines[-6:] if ln.strip())
             err_msg = stream_error or err_tail or f"{profile['name']} exited with code {rc}"
-            self._finish_task(task, msg_id, text=display_text, status="error", error=err_msg, elapsed=elapsed)
+            self._finish_task(
+                task,
+                msg_id,
+                text=display_text,
+                status="error",
+                error=err_msg,
+                elapsed=elapsed,
+                duration_ms=duration_ms,
+                user_text=user_text,
+                agent_name=profile.get("name"),
+                profile=profile,
+                ctx=ctx,
+                ops_applied=0,
+            )
             return
 
         # Support fast direct liv-ops from claude / codex / one-shot agy too!
+        ops_applied = 0
         extracted = extract_liv_ops(display_text)
         if extracted is not None:
             ops_list, reply_text = extracted
@@ -2029,8 +2290,15 @@ class AgentRunner:
                         status="error",
                         error=f"Edit rejected: {apply_err}",
                         elapsed=elapsed,
+                        duration_ms=duration_ms,
+                        user_text=user_text,
+                        agent_name=profile.get("name"),
+                        profile=profile,
+                        ctx=ctx,
+                        ops_applied=0,
                     )
                     return
+                ops_applied = len(ops_list)
                 if reply_text:
                     display_text = reply_text
                 elif res and res.get("summary"):
@@ -2038,7 +2306,20 @@ class AgentRunner:
             elif reply_text:
                 display_text = reply_text
 
-        self._finish_task(task, msg_id, text=display_text or "(done)", status="done", error=None, elapsed=elapsed)
+        self._finish_task(
+            task,
+            msg_id,
+            text=display_text or "(done)",
+            status="done",
+            error=None,
+            elapsed=elapsed,
+            duration_ms=duration_ms,
+            user_text=user_text,
+            agent_name=profile.get("name"),
+            profile=profile,
+            ctx=ctx,
+            ops_applied=ops_applied,
+        )
 
     @staticmethod
     def _terminate_proc(proc: subprocess.Popen) -> None:

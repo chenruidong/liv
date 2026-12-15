@@ -138,6 +138,17 @@ you give them. After the word, go on with steps 3 and 4. Without such a folder:
    the .pptx often resized or compressed the picture, so the pixels never match exactly (`liv cache check . ID`
    counts them). What matters is the same data, axes and labels. Tell the user what differs.
 
+## Slide-creation & editing defaults
+
+Apply these defaults whenever creating or editing slides (unless the user explicitly asks otherwise):
+
+- **Split editable text from visual/figure/art:** Whenever creating or replacing any visual artifact (figure, diagram, plot, screenshot, illustration), keep titles, subtitles, callouts, card text, and—for custom plots where feasible—axis labels as native editable Liv text/shape elements (`extras` / `label`) rather than baking text into raster PNGs. Prefer native Liv shapes + editable text over static PNG cards or diagrams. Render images/plots with transparent backgrounds (`transparent=True`), tight margins, and no unnecessary outer box border or status chrome.
+- **Split multi-panel visuals & step 2–3 panels:** Whenever a visual has multiple panels (e.g. left/right image sets), split them into separate panel image files and separate figure/extra elements rather than one composite PNG. When a slide has 2 or 3 panels (or sequential cards), reveal them across build steps (`step: 1`, `step: 2`, `[step: 3]`) by default.
+- **Takeaway is always the last step:** On any multi-step slide that has a `takeaway`, place `takeaway` on the final build step (`max_content_step + 1`).
+- **Repeated highlighted agenda slides:** Whenever a deck includes an `agenda:` / agenda slide, show the agenda slide repeatedly before each agenda section (`template: agenda`, `focus: <item-id>`, or `insert_section_slide` / `ensure_section_slides`) with that section's item highlighted; use `sync_agenda_layout` to keep layout consistent across repeats.
+- **Speaker notes are optional (default off):** Do not populate `notes` when creating new slides or making agentic edits unless the user explicitly asks for speaker notes (or asks to demote text to notes). Leave `notes` empty by default.
+- **Declutter by default & match deck style:** Avoid unnecessary card boxes, status pills, URL badges, and microtext subtitles unless requested; match existing header/divider geometry when adding slides.
+
 ## The slide format
 
 ```yaml
@@ -153,7 +164,7 @@ slides:
     figures:                      # 1-3; `figure: path` is the one-figure shorthand
       - {id: f1, src: figures/x.png, label: Monkey R, source: where it came from, step: 1}
       - {id: f2, src: figures/y.png, recipe: {set: {tick_w_scale: 2}}}    # recipe.set: written by `liv fig`
-    takeaway: {text: So what?, kind: question, step: 2}    # or a plain string (kind claim)
+    takeaway: {text: So what?, kind: question, step: 3}    # or a plain string (kind claim); on multi-step slides, final step (max_content_step + 1)
     cite: Author, 2026
     boxes: {f1: [48, 116, 500, 312]}        # pinned [x, y, w, h] pt on a 960 x 540 page; omit = template layout
     styles: {title: {size: 40}}             # per-element style: size weight italic color align family leading valign nowrap tracking
@@ -165,8 +176,8 @@ slides:
       # a shape: `rect` (fill, stroke, width, dash, radius, shadow, rotate), `path` (d + view), and a `text` extra with a
       # fill/stroke is a shape with text (one element; `inset` [l, t, r, b]); `lines` gives a text's lines bullets,
       # margin/indent, spacing; `z: -1` puts an extra under the figures; `type: html` is a scoped interactive widget
-    notes: |                                # speaker layer, never projected, unbounded
-      Dense reading guide goes here.
+    notes: |                                # optional speaker layer, never projected; leave empty unless requested
+      Dense reading guide goes here when requested.
   - id: section-b
     extends: agenda-slide-id                # copy that slide, then apply these keys (null deletes a key)
     focus: b
@@ -218,7 +229,8 @@ liv save . -m "message"        # git commit of the deck files (folder mode)
 Ops (each with its fields: `liv guide --print ops`): set_text, set_html, set_box, set_points, reset_box, set_style, set_deco,
 set_background, reorder_element, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
-set_meta, set_theme, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide, demote_to_notes,
+set_meta, set_theme, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide,
+ensure_section_slides, sync_agenda_layout, demote_to_notes,
 promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text, box, or widget HTML/CSS/JS you saw) so a stale edit is
 refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types

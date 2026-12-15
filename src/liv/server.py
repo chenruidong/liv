@@ -71,7 +71,7 @@ ROUTES = [("/", "page"), ("/index.html", "page"), ("/present*", "page.present"),
           ("/api/fig-refresh", "api.figure.redraw"),
           ("/api/figure/set", "api.figure.redraw"),
           ("/api/figure/undo", "api.figure.redraw"), ("/api/figure*", "api.figure"),
-          ("/api/agent*", "api.agent"), ("/api/*", "api")]
+          ("/api/agent/log", "api.agent"), ("/api/agent*", "api.agent"), ("/api/*", "api")]
 """Route classes of the access log (exact paths, or prefixes ending in *; first match wins), never the path itself:
 ``events`` is a page's server-sent event stream (one line when it closes), ``api.state`` the editor's posts of the
 selection and ``liv sel`` reading it, ``api.layout`` the editor's own posts after a render, ``health`` other
@@ -293,7 +293,7 @@ class Session:
         self._closed: bool = False
         self.state_seq = 0                              # moves when the record or its page's being open does (wait)
         self.agent_seq = 0                              # moves when the built-in agent chat streams or finishes
-        self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply)
+        self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply, log_path=self._agent_log_path)
         self.measured = None                            # a browser posts the measured layout after its first render
         self.last_lint: str | None = None
         self.port: int | None = None
@@ -1092,7 +1092,7 @@ class Session:
 
         if opened and self.register_server and self.deck is not None and self.importing is None:
             try:
-                self.agent.prewarm(agent_mod.describe_live_context(self))
+                self.agent.prewarm(self.agent_context())
             except Exception:                           # noqa: BLE001
                 pass
 
@@ -1138,6 +1138,24 @@ class Session:
             return self.rev.rev, self.state_seq, self.agent_seq, closing
 
     # ------------------------------------------------------------------------------------------- agent chat ---
+    def _agent_log_path(self) -> Path | None:
+        state_dir = getattr(self, "state_dir", None)
+        return (state_dir / "agent-log.jsonl") if state_dir is not None else None
+
+    def agent_context(self) -> dict:
+        return agent_mod.describe_live_context(self)
+
+    def agent_log(self, query: dict | None = None) -> dict:
+        raw_limit = (query or {}).get("limit")
+        if raw_limit is None or str(raw_limit).strip() == "":
+            limit = 50
+        else:
+            try:
+                limit = int(str(raw_limit).strip())
+            except ValueError:
+                raise HttpError(400, f"invalid limit {raw_limit!r}") from None
+        return self.agent.read_log(limit=limit)
+
     def agent_config(self) -> dict:
         return self.agent.config_info()
 
@@ -1150,7 +1168,7 @@ class Session:
                 raise HttpError(409, "wait for the deck import to finish first")
             if self.deck is None or self.error:
                 raise HttpError(409, f"cannot run agent: {self.error or 'no deck loaded'}")
-        ctx = agent_mod.describe_live_context(self)
+        ctx = self.agent_context()
         prompt = str(body.get("prompt") or "")
         chosen = body.get("agent")
         chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
@@ -1242,7 +1260,7 @@ class Session:
         with self.lock:
             if self.deck is None or self.error or self.importing is not None:
                 return {"warmed": False}
-        ctx = agent_mod.describe_live_context(self)
+        ctx = self.agent_context()
         chosen = body.get("agent")
         chosen_str = str(chosen).strip() if isinstance(chosen, str) and chosen.strip() else None
         return {"warmed": self.agent.prewarm(ctx, agent_name=chosen_str)}
@@ -2395,6 +2413,7 @@ def build_app(session: Session) -> App:
     app.post["/api/agent/task/select"] = _post_wrap(session.agent_task_select)
     app.post["/api/agent/task/close"] = _post_wrap(session.agent_task_close)
     app.get["/api/agent/models"] = session.agent_models
+    app.get["/api/agent/log"] = session.agent_log
 
     def events(handler, query):
         handler.send_response(200)

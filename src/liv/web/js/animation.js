@@ -68,6 +68,42 @@ export function moveElementStepOp(slide, el, targetStep) {
   return patch;
 }
 
+export function takeawayKeepLastOp(slide, movedEls, targetStep, { allowAtCap = false } = {}) {
+  if (!slide || targetStep <= 1) return null;
+  if (!allowAtCap && targetStep >= 9) return null;
+  const tw = (slide.elements || []).find(e => e.id === "takeaway" && canStep(e));
+  if (!tw) return null;
+  const movedIds = new Set(movedEls.map(e => e.id));
+  if (movedIds.has("takeaway")) return null;
+  if ((tw.step || 1) <= targetStep) {
+    return moveElementStepOp(slide, tw, Math.min(9, targetStep + 1));
+  }
+  return null;
+}
+
+function groupEntering(entering) {
+  const byGroup = new Map();
+  for (const el of entering) {
+    if (el.group) {
+      let arr = byGroup.get(el.group);
+      if (!arr) { arr = []; byGroup.set(el.group, arr); }
+      arr.push(el);
+    }
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const el of entering) {
+    if (el.group && byGroup.get(el.group).length >= 2) {
+      if (seen.has(el.group)) continue;
+      seen.add(el.group);
+      entries.push({ kind: "group", group: el.group, members: byGroup.get(el.group) });
+    } else {
+      entries.push({ kind: "item", el });
+    }
+  }
+  return entries;
+}
+
 function makeButton(cls, text, title, onClick) {
   const b = document.createElement("button");
   b.type = "button";
@@ -89,6 +125,7 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
   if (!panel || !count || !list) return { render() {}, open() {} };
 
   let draggingId = null;
+  let draggingGroup = null;
 
   function open() {
     panel.open = true;
@@ -112,6 +149,7 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
 
     item.ondragstart = (e) => {
       draggingId = el.id;
+      draggingGroup = null;
       item.classList.add("is-dragging");
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = "move";
@@ -120,6 +158,7 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
     };
     item.ondragend = () => {
       draggingId = null;
+      draggingGroup = null;
       item.classList.remove("is-dragging");
       list.querySelectorAll(".anim-step.is-drop").forEach(n => n.classList.remove("is-drop"));
     };
@@ -158,13 +197,88 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
     upBtn.disabled = s <= 1;
 
     const dnBtn = makeButton("btn small anim-el-down", "↓", `Move to step ${s + 1}`, () => {
-      const p = moveElementStepOp(slide, el, s + 1);
-      if (p) op(p);
+      const target = s + 1;
+      const p = moveElementStepOp(slide, el, target);
+      if (!p) return;
+      const twOp = takeawayKeepLastOp(slide, [el], target);
+      op(twOp ? [p, twOp] : p);
     });
     dnBtn.disabled = s >= 9;
 
     item.append(upBtn, dnBtn);
     return item;
+  }
+
+  function renderGroup(slide, groupId, members, s, pickedIds) {
+    const allPicked = members.every(m => pickedIds.has(m.id));
+    const row = document.createElement("div");
+    row.className = "anim-group" + (allPicked ? " is-selected" : "");
+    row.dataset.group = groupId;
+    row.dataset.els = members.map(m => m.id).join(",");
+    row.draggable = true;
+
+    row.ondragstart = (e) => {
+      draggingId = null;
+      draggingGroup = { groupId, memberIds: members.map(m => m.id) };
+      row.classList.add("is-dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `group:${groupId}`);
+      }
+    };
+    row.ondragend = () => {
+      draggingId = null;
+      draggingGroup = null;
+      row.classList.remove("is-dragging");
+      list.querySelectorAll(".anim-step.is-drop").forEach(n => n.classList.remove("is-drop"));
+    };
+    row.onmouseenter = () => { for (const m of members) toggleStageHover(m.id, true); };
+    row.onmouseleave = () => { for (const m of members) toggleStageHover(m.id, false); };
+
+    const firstLabel = members[0].text?.split("\n")[0] || members[0].id;
+    const summary = `Group (${members.length}): ${firstLabel}, …`;
+    const nameBtn = makeButton(
+      "anim-name",
+      summary,
+      `Group ${groupId} (${members.length}): ${members.map(m => m.id).join(", ")}`,
+      () => {
+        setStep(s);
+        const ids = members.filter(groupable).map(m => m.id);
+        if (ids.length >= 2) selectMany(ids);
+        else select(ids[0] || members[0].id);
+      },
+    );
+    row.append(nameBtn);
+
+    const untils = [...new Set(members.map(m => m.until ?? null).filter(v => v != null))];
+    if (untils.length === 1) {
+      const u = untils[0];
+      row.append(makeButton(
+        "anim-until",
+        `until ${u} ×`,
+        `Hidden from step ${u} (click to stay visible)`,
+        () => op(members.filter(m => m.until != null).map(m => ({ op: "set_step", at: `${slide.id}/${m.id}`, until: null }))),
+      ));
+    }
+
+    const upBtn = makeButton("btn small anim-el-up", "↑", `Move group to step ${s - 1}`, () => {
+      const ops = members.map(m => moveElementStepOp(slide, m, s - 1)).filter(Boolean);
+      if (ops.length) op(ops);
+    });
+    upBtn.disabled = s <= 1;
+
+    const dnBtn = makeButton("btn small anim-el-down", "↓", `Move group to step ${s + 1}`, () => {
+      const target = s + 1;
+      const ops = members.map(m => moveElementStepOp(slide, m, target)).filter(Boolean);
+      if (!ops.length) return;
+      const twOp = takeawayKeepLastOp(slide, members, target);
+      if (twOp) ops.push(twOp);
+      op(ops);
+    });
+    dnBtn.disabled = s >= 9;
+
+    row.append(upBtn, dnBtn);
+    return row;
   }
 
   function renderExits(hiding, s) {
@@ -244,7 +358,10 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
       empty.textContent = "No elements enter on this step";
       items.append(empty);
     } else {
-      for (const el of entering) items.append(renderItem(slide, el, s, pickedIds));
+      for (const entry of groupEntering(entering)) {
+        if (entry.kind === "group") items.append(renderGroup(slide, entry.group, entry.members, s, pickedIds));
+        else items.append(renderItem(slide, entry.el, s, pickedIds));
+      }
     }
 
     const onDragOver = (e) => {
@@ -258,14 +375,35 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
     const onDrop = (e) => {
       e.preventDefault();
       sec.classList.remove("is-drop");
-      const id = e.dataTransfer?.getData("text/plain") || draggingId;
+      const raw = e.dataTransfer?.getData("text/plain") || "";
+      const grpDrag = draggingGroup;
+      const singleId = draggingId;
       draggingId = null;
+      draggingGroup = null;
+      if (grpDrag || raw.startsWith("group:")) {
+        const gid = grpDrag ? grpDrag.groupId : raw.slice(6);
+        const memberSet = grpDrag ? new Set(grpDrag.memberIds) : null;
+        const members = (slide.elements || []).filter(x => canStep(x) && (memberSet ? memberSet.has(x.id) : x.group === gid));
+        if (!members.length) return;
+        const ops = members.map(m => moveElementStepOp(slide, m, s)).filter(Boolean);
+        if (!ops.length) return;
+        const movedLater = members.some(m => s > (m.step || 1));
+        if (movedLater) {
+          const twOp = takeawayKeepLastOp(slide, members, s);
+          if (twOp) ops.push(twOp);
+        }
+        op(ops);
+        setStep(s);
+        return;
+      }
+      const id = raw || singleId;
       if (!id) return;
       const dragged = (slide.elements || []).find(x => x.id === id && canStep(x));
       if (!dragged) return;
       const patch = moveElementStepOp(slide, dragged, s);
       if (patch) {
-        op(patch);
+        const twOp = s > (dragged.step || 1) ? takeawayKeepLastOp(slide, [dragged], s) : null;
+        op(twOp ? [patch, twOp] : patch);
         setStep(s);
       }
     };
@@ -307,6 +445,8 @@ export function initAnimationPane({ current, step, setStep, picks, select, selec
         () => {
           const target = n + 1;
           const ops = selBuild.map(el => moveElementStepOp(slide, el, target)).filter(Boolean);
+          const twOp = takeawayKeepLastOp(slide, selBuild, target, { allowAtCap: true });
+          if (twOp) ops.push(twOp);
           if (ops.length) op(ops);
           setStep(target);
         },

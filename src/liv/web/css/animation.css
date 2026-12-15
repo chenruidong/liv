@@ -15,13 +15,14 @@
 .anim-items { display: flex; flex-direction: column; gap: 2px; }
 .anim-empty { font-size: 11.5px; padding: 2px 4px; }
 
-.anim-item { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 5px; cursor: grab; }
-.anim-item:hover { background: rgba(16, 24, 40, .05); }
-.anim-item.is-selected { background: rgba(11, 114, 133, .14); }
-.anim-item.is-dragging { opacity: .45; }
+.anim-item, .anim-group { display: flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 5px; cursor: grab; }
+.anim-item:hover, .anim-group:hover { background: rgba(16, 24, 40, .05); }
+.anim-item.is-selected, .anim-group.is-selected { background: rgba(11, 114, 133, .14); }
+.anim-item.is-dragging, .anim-group.is-dragging { opacity: .45; }
+.anim-group { border-left: 2px solid var(--ui-accent); background: rgba(11, 114, 133, .04); }
 
 .anim-name { flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 2px 3px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.anim-item .btn.small { padding: 0 5px; font-size: 11.5px; line-height: 1.4; }
+.anim-item .btn.small, .anim-group .btn.small { padding: 0 5px; font-size: 11.5px; line-height: 1.4; }
 
 .anim-until { border: 1px solid var(--ui-line); background: #fff; color: var(--ui-muted); border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 1.5; cursor: pointer; white-space: nowrap; flex: none; }
 .anim-until:hover { border-color: var(--ui-danger); color: var(--ui-danger); }

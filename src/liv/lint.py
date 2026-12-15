@@ -30,7 +30,7 @@ from .model import words
 
 Finding = dict[str, Any]
 
-RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "figure_text",
+RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "takeaway_step", "figure_text",
          "figure_area", "too_many", "missing_source", "stale_figure",
          "widget_bounds", "widget_empty", "widget_syntax")
 WEEKLY_RULES = ("overflow", "min_pt", "title_lines", "figure_text", "too_many", "missing_source", "stale_figure",
@@ -324,6 +324,29 @@ def _rule_label_not_claim(s: _Slide) -> list[Finding]:
         message = "no title and no takeaway: the slide states no claim; add a takeaway"
     return [s.finding("label_not_claim", "warning", count, message, el="title" if s.by_id("title") else None,
                       fix=s.takeaway_fix())]
+
+
+def _rule_takeaway_step(s: _Slide) -> list[Finding]:
+    """On a multi-step claim slide, the takeaway should appear on the last build step."""
+    if s.template not in CLAIM_TEMPLATES or s.steps <= 1:
+        return []
+    takeaway = s.takeaway()
+    if takeaway is None or not str(takeaway.get("text") or "").strip():
+        return []
+    t_step = int(takeaway.get("step") or 1)
+    if t_step >= s.steps:
+        return []
+    max_other = max(
+        [1] + [
+            max(int(e.get("step") or 1), int(e.get("until") or 1) - 1)
+            for e in s.elements
+            if e.get("id") != "takeaway"
+        ]
+    )
+    target_step = max(max_other + 1, s.steps)
+    message = f"takeaway appears on step {t_step} of {s.steps}; move it to the last step (step {target_step})"
+    fix = {"op": "set_step", "at": s.at("takeaway"), "step": target_step}
+    return [s.finding("takeaway_step", "warning", t_step, message, el="takeaway", fix=fix)]
 
 
 def _rule_figure_text(s: _Slide) -> list[Finding]:
@@ -725,8 +748,8 @@ def _check_js_syntax(source: str) -> str | None:
 
 
 _RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_label_not_claim,
-          _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source, _rule_stale_figure,
-          _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)
+          _rule_takeaway_step, _rule_figure_text, _rule_figure_area, _rule_too_many, _rule_missing_source,
+          _rule_stale_figure, _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)
 _WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _rule_too_many, _rule_missing_source,
            _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_fit,
            _rule_figure_checklist, _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)

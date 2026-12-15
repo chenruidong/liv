@@ -57,14 +57,26 @@ Do these in order, without asking, then report in 3 to 6 lines:
   2. + the figure, and a bullet summarizing the result and interpreting the figure
   3. + the next figure, or a callout (a highlight box and/or a short text) with its bullet.
   What is there stays put: later steps add, they do not change earlier text. At most two figures per slide; a
-  third result is the next point slide. Two panels of one original figure are two cache folders:
-  `./ld add . PATH --id <id>-<panel>` copies the cache under the new id; then set its `panel`.
-- **Bullets are sentences** of about 20 words: beside a figure the column holds three of them (one per build), so
-  the method's details (units, bins, folds, null draws) go in the notes. Write ranges as "0.23 to 0.33" or with a
+  third result is the next point slide. Split multi-panel visuals (e.g. left/right image sets) into separate panel
+  image files and separate figure/extra elements rather than one composite PNG: `./ld add . PATH --id <id>-<panel>`
+  copies the cache under the new id; then set its `panel`. When a slide has 2 or 3 panels (or sequential cards), reveal
+  them across build steps (`step: 1`, `step: 2`, `[step: 3]`) by default. On any multi-step slide that has a
+  `takeaway`, place `takeaway` on the final build step (`max_content_step + 1`). If a deck uses an `agenda:` / agenda
+  slide, repeat it before each section with that section highlighted (`focus: <item-id>`, `insert_section_slide` /
+  `ensure_section_slides`).
+- **Editable text & decluttered visuals:** Whenever creating or replacing any visual (figure, diagram, plot,
+  screenshot, illustration), keep titles, subtitles, callouts, card text, and (for custom plots where feasible) axis
+  labels as native editable Liv text/shape elements (`extras` / `label`) rather than baking text into raster PNGs;
+  prefer native Liv shapes + editable text over static PNG cards/diagrams. Render figures/art with transparent
+  backgrounds (`transparent=True`), tight margins, and no unnecessary outer box border or status chrome. Avoid
+  unnecessary card boxes, status pills, URL badges, and microtext subtitles unless requested, and match existing
+  header/divider geometry when adding slides.
+- **Bullets are sentences** of about 20 words: beside a figure the column holds three of them (one per build); omit
+  secondary method clutter rather than cramming it onto the slide. Write ranges as "0.23 to 0.33" or with a
   hyphen (liv keeps hyphenated numbers on one line). Every number in a bullet comes from `numbers` in figure.yaml
   (computed from the cached data) or is read off the figure; never round off or invent one. The expectation comes
-  from figure.yaml `context.expect` (the thread's plan or the README); when nobody wrote one down, put the question
-  in the notes and ask the user in your report instead of guessing.
+  from figure.yaml `context.expect` (the thread's plan or the README); when nobody wrote one down, ask the user in
+  your report instead of guessing.
 - **Overview:** one sentence per point, the point's `text` in `sections` (a specific result, attempt or question).
 - **This week** is drawn from `sections` (section titles, point labels as sub-bullets): keep labels to a few words.
 - **Last week** starts with last week's This week (carried over by `new --weekly`, its summaries in the notes):
@@ -75,7 +87,9 @@ Do these in order, without asking, then report in 3 to 6 lines:
   Call out what matters: `./ld callout . ID --frac X0 Y0 X1 Y1 --text "…" --step S` (ID: the figure's cache id, or
   `SLIDE/ELEMENT`) draws a highlight over that part of the image (fractions of its width and height) and a 15.5 pt
   annotation beside it.
-- Dense detail (method, reading guide, caveats) goes in the slide's `notes`, never on the slide.
+- **Speaker notes are optional (default off):** Do not populate `notes` when creating new slides or making agentic
+  edits unless the user explicitly asks for speaker notes (or asks to demote text to notes). Leave `notes` empty by
+  default.
 
 ## The slide format
 
@@ -106,8 +120,7 @@ slides:
     extras:                                                    # callouts: highlight + annotation
       - {id: hl, type: rect, box: [760, 360, 70, 60], stroke: callout, width: 2, step: 3}
       - {id: hl-note, type: text, text: the epoch that matters, box: [830, 360, 120, 50], style: annotation, step: 3}
-    notes: |
-      Method and reading guide (speaker only).
+    # optional: omit `notes` unless the user asks for speaker notes
   - {id: neural-summary, template: summary, section: neural, body: [What we found, 'Next: …']}
 ```
 
@@ -186,13 +199,16 @@ code/  data/  analysis/
 >    original was saved (size, dpi, bbox, colours) so that the defaults redraw it exactly. Add the three to six knobs a
 >    slide is likely to need (line widths, colours, limits, the panel; with value, default, and min/max/step or
 >    choices and a label), not every parameter. Keep `fit_slot` and `font_pt`: under `fit_slot`, draw at `figsize(s, box, …)` inside
->    `slide_style(s, box)` (the presentation style) and save at 200 dpi with a transparent background.
+>    `slide_style(s, box)` (the presentation style) and save at 200 dpi with a transparent background (`transparent=True`),
+>    tight margins, and no unnecessary outer box border or status chrome; keep slide-level titles, subtitles, callouts,
+>    and card text (and custom axis labels where feasible) out of the PNG so they stay native editable Liv text.
 > 5. Run `DECK/ld cache check DECK ID` until it reports ok. When it notes that the original was drawn with another
 >    matplotlib (the PNG records it), an exact match is impossible here: stop as soon as its diff image (old | new)
 >    shows only text differing, and say so in `context.caveats`; do not fit layouts pixel by pixel.
-> 6. A slide shows one or two panels, not a grid of six: when the figure has several panels, add a `panel` setting
->    (choices: the panel names, default `all` = the original) that draws one panel alone; under `fit_slot` draw the
->    panel that carries the result. Then `DECK/ld fig DECK ID --set fit_slot=true --dry` (once the figure is on a
+> 6. A slide shows one or two panels, not a grid of six: split multi-panel figures into separate panel PNGs/elements
+>    rather than one composite PNG so 2–3 panels can step onto the slide (`step: 1`, `step: 2`, `[step: 3]`). When the
+>    figure has several panels, add a `panel` setting (choices: the panel names, default `all` = the original) that draws
+>    one panel alone; under `fit_slot` draw the panel that carries the result. Then `DECK/ld fig DECK ID --set fit_slot=true --dry` (once the figure is on a
 >    slide; until then run draw.py yourself with `--set '{"fit_slot": true}' --box 6.17 3.4`) and look at the
 >    drawn file: readable at slide size?
 > 7. Fill `context: {what, expect, found, caveats}` (what was done in one or two sentences; what was expected, from

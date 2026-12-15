@@ -1153,8 +1153,7 @@ def cmd_new(a):
                 rel = f"figures/{p.name}"
                 asset_index[rel] = key
                 sid = p.stem.replace("_", "-").lower()
-                slides.append({"id": sid, "template": "figure", "title": "Claim…", "figure": rel, "takeaway": "So what…",
-                               "notes": f"Figure: {p.name}"})
+                slides.append({"id": sid, "template": "figure", "title": "Claim…", "figure": rel, "takeaway": "So what…"})
         if not slides:
             slides = [{"id": "title", "template": "title", "title": title, "subtitle": "", "byline": ""},
                       {"id": "first", "template": "figure", "title": "Claim…", "takeaway": "So what…"}]
@@ -1180,8 +1179,7 @@ def cmd_new(a):
             if not target.exists() or target.read_bytes() != p.read_bytes():
                 shutil.copy2(p, target)
             sid = p.stem.replace("_", "-").lower()
-            slides.append({"id": sid, "template": "figure", "title": "Claim…", "figure": f"figures/{p.name}", "takeaway": "So what…",
-                           "notes": f"Figure: {p.name}"})
+            slides.append({"id": sid, "template": "figure", "title": "Claim…", "figure": f"figures/{p.name}", "takeaway": "So what…"})
     if not slides:
         slides = [{"id": "title", "template": "title", "title": a.title or out.name, "subtitle": "", "byline": ""},
                   {"id": "first", "template": "figure", "title": "Claim…", "takeaway": "So what…"}]

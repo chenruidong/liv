@@ -36,6 +36,21 @@ conversation routing requests: that is not yours. Run liv as `DECK/ld` where the
 - Start with `show DECK N`. Look at what you changed: `shot DECK N -o $TMPDIR/pN.png --step S` and
   `lint DECK --measure`; fix what your change caused, never by shrinking text. Never use the browser pane: the user
   is watching it.
+- **Slide-creation & editing defaults** (unless the user explicitly asks otherwise):
+  - Keep titles, subtitles, callouts, card text, and (for custom plots where feasible) axis labels as native editable
+    Liv text/shape elements (`extras` / `label`) rather than baking text into raster PNGs; prefer native Liv shapes +
+    editable text over static PNG cards or diagrams. Render images/plots with transparent backgrounds
+    (`transparent=True`), tight margins, and no unnecessary outer box border or status chrome.
+  - Split multi-panel visuals into separate panel image files + separate figure/extra elements rather than one
+    composite PNG, and reveal 2–3 panels (or sequential cards) across build steps (`step: 1`, `step: 2`, `[step: 3]`).
+  - On any multi-step slide with a `takeaway`, place `takeaway` on the final build step (`max_content_step + 1`).
+  - Whenever a deck includes an `agenda:` / agenda slide, show the agenda slide repeatedly before each section with
+    that section's item highlighted (`template: agenda`, `focus: <item-id>`, or `insert_section_slide` /
+    `ensure_section_slides`; keep repeats aligned with `sync_agenda_layout`).
+  - Leave `notes` empty by default: do not populate speaker notes when creating or editing slides unless the user
+    explicitly asks for them (or asks to demote text to notes).
+  - Declutter by default: avoid unnecessary card boxes, status pills, URL badges, and microtext subtitles unless
+    requested, and match existing header/divider geometry when adding slides.
 - Figure paths (plots to put on slides with their code): in a weekly deck do "When the user gives figure paths" in
   DECK/CLAUDE.md; in any other deck do steps A2 to A5 of the making guide (`ld guide --print making`), then their
   slides by ops as the first bullet here says. Either way start the `figure-cache` agents yourself (`subagent_type:

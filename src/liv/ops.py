@@ -801,25 +801,99 @@ def op_set_notes(deck, op):
     return f"{_page(deck, sid)}: notes edited"
 
 
+def _max_content_step(slide) -> int:
+    """Highest build step (max of ``step`` and ``until - 1``) among a slide's content elements, excluding ``takeaway``."""
+    mx = 1
+
+    def _bump(item) -> None:
+        nonlocal mx
+        if not isinstance(item, dict):
+            return
+        step = item.get("step")
+        if step is not None and not isinstance(step, bool):
+            try:
+                mx = max(mx, int(step))
+            except (TypeError, ValueError):
+                pass
+        until = item.get("until")
+        if until is not None and not isinstance(until, bool):
+            try:
+                mx = max(mx, int(until) - 1)
+            except (TypeError, ValueError):
+                pass
+
+    fig = slide.get("figure")
+    if isinstance(fig, dict):
+        _bump(fig)
+    for key in ("figures", "extras", "body", "asides"):
+        items = slide.get(key)
+        if isinstance(items, list):
+            for item in items:
+                _bump(item)
+    return mx
+
+
+def _keep_takeaway_last(slide) -> None:
+    """Ensure a non-empty ``takeaway`` on a multi-step slide appears after the last content step."""
+    take = slide.get("takeaway")
+    if not _text(take).strip():
+        return
+    max_step = _max_content_step(slide)
+    if max_step <= 1:
+        return
+    target_step = max_step + 1
+    if isinstance(take, dict):
+        cur_step = int(take.get("step") or 1)
+        if cur_step < target_step:
+            take["step"] = target_step
+    else:
+        node = _cm({"text": _text(take), "step": target_step})
+        node.fa.set_flow_style()
+        _set_ordered(slide, "takeaway", node)
+
+
 def op_set_takeaway(deck, op):
     sid = str(op.get("slide", ""))
     slide = slide_node(deck, sid)
     _no_takeaway(slide, sid)
     _expect(_text(slide.get("takeaway")), op.get("expect"), "takeaway")
-    text = _clean(op.get("text", ""))
+    text = _lined(_clean(op.get("text", "")))
     if not text:
         slide.pop("takeaway", None)
         return f"{_page(deck, sid)}: takeaway removed"
-    kind, step = op.get("kind"), op.get("step")
-    if kind or step:
-        value = _cm({"text": text, **({"kind": kind} if kind else {}), **({"step": int(step)} if step and int(step) > 1 else {})})
+    kind = op.get("kind")
+    explicit_step = op.get("step")
+    if explicit_step is not None:
+        step_val = int(explicit_step)
+        if step_val < 1:
+            raise OpError("step must be >= 1")
+        if kind or step_val > 1:
+            value = _cm({"text": text, **({"kind": kind} if kind else {}), **({"step": step_val} if step_val > 1 else {})})
+            value.fa.set_flow_style()
+        else:
+            value = text
+        _set_ordered(slide, "takeaway", value)
+        return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
+    current = slide.get("takeaway")
+    max_step = _max_content_step(slide)
+    if kind:
+        cur_step = current.get("step") if isinstance(current, dict) else None
+        step_val = int(cur_step) if cur_step is not None else (max_step + 1 if max_step > 1 else 1)
+        value = _cm({"text": text, "kind": kind, **({"step": step_val} if step_val > 1 else {})})
+        value.fa.set_flow_style()
+        _set_ordered(slide, "takeaway", value)
+        return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
+    if isinstance(current, dict):
+        current["text"] = text
+        if current.get("step") is None and max_step > 1:
+            current["step"] = max_step + 1
+        return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
+    if max_step > 1:
+        value = _cm({"text": text, "step": max_step + 1})
+        value.fa.set_flow_style()
+        _set_ordered(slide, "takeaway", value)
     else:
-        current = slide.get("takeaway")
-        if isinstance(current, dict):
-            current["text"] = text
-            return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
-        value = text
-    _set_ordered(slide, "takeaway", value)
+        _set_ordered(slide, "takeaway", text)
     return f"{_page(deck, sid)}: takeaway -> {_short(text)}"
 
 
@@ -1231,6 +1305,97 @@ def op_insert_section_slide(deck, op):
     return f"p{pos + 1} {node['id']}: section slide added (focus {focus})"
 
 
+def op_sync_agenda_layout(deck, op):
+    """Sync pinned ``items.*`` boxes from one agenda slide to every other agenda slide, or reset them across all."""
+    agenda_slides = [s for s in slides_list(deck) if isinstance(s, dict) and s.get("template") == "agenda"]
+    if not agenda_slides:
+        raise OpError("no agenda slides in deck")
+    if op.get("reset"):
+        cleared = 0
+        for s in agenda_slides:
+            boxes = s.get("boxes")
+            if isinstance(boxes, dict):
+                keys = [k for k in list(boxes.keys()) if str(k).startswith("items.")]
+                for k in keys:
+                    del boxes[k]
+                if keys:
+                    cleared += 1
+                if not boxes:
+                    del s["boxes"]
+        return f"reset agenda layout across {len(agenda_slides)} slide(s)" + (f" ({cleared} changed)" if cleared else "")
+    sid = str(op["slide"]) if op.get("slide") not in (None, "") else str(agenda_slides[0].get("id"))
+    src = slide_node(deck, sid)
+    if src.get("template") != "agenda":
+        raise OpError(f"slide {sid!r} is not an agenda slide")
+    src_boxes = src.get("boxes") if isinstance(src.get("boxes"), dict) else {}
+    item_boxes = {str(k): _plain(v) for k, v in src_boxes.items() if str(k).startswith("items.")}
+    updated = 0
+    for s in agenda_slides:
+        if s is src:
+            continue
+        boxes = s.get("boxes")
+        if isinstance(boxes, dict):
+            for k in [k for k in list(boxes.keys()) if str(k).startswith("items.")]:
+                del boxes[k]
+        if item_boxes:
+            if not isinstance(boxes, dict):
+                boxes = CommentedMap()
+                _set_ordered(s, "boxes", boxes)
+            for k, v in item_boxes.items():
+                boxes[k] = _box(v)
+        elif isinstance(boxes, dict) and not boxes:
+            del s["boxes"]
+        updated += 1
+    return f"synced agenda layout from {sid} to {updated} slide(s)"
+
+
+def op_ensure_section_slides(deck, op):
+    """Ensure every item in ``agenda`` has a focused ``template: agenda`` section slide."""
+    agenda = deck.doc.get("agenda") or []
+    ids = [str(a.get("id")) for a in agenda if isinstance(a, dict) and a.get("id")]
+    if not ids:
+        raise OpError("the deck has no agenda; add one with set_agenda first")
+    existing_agenda = [s for s in slides_list(deck) if isinstance(s, dict) and s.get("template") == "agenda"]
+    first_title = _text(existing_agenda[0].get("title")) if existing_agenda and _text(existing_agenda[0].get("title")).strip() else None
+    focused_slide: dict[str, CommentedMap] = {}
+    unfocused: list[CommentedMap] = []
+    for s in existing_agenda:
+        f = s.get("focus")
+        if f in (None, ""):
+            unfocused.append(s)
+        else:
+            fid = str(f)
+            if fid in ids and fid not in focused_slide:
+                focused_slide[fid] = s
+    missing = [aid for aid in ids if aid not in focused_slide]
+    if not missing:
+        return f"all {len(ids)} agenda items already have section slides"
+    assigned: tuple[str, str] | None = None
+    if unfocused:
+        first_unfocused = unfocused[0]
+        first_missing = missing[0]
+        _set_ordered(first_unfocused, "focus", first_missing)
+        focused_slide[first_missing] = first_unfocused
+        assigned = (str(first_unfocused.get("id")), first_missing)
+    inserted = 0
+    for i, aid in enumerate(ids):
+        if aid in focused_slide:
+            continue
+        after_sid = str(focused_slide[ids[i - 1]].get("id")) if i > 0 and ids[i - 1] in focused_slide else None
+        spec: dict[str, Any] = {"template": "agenda", "focus": aid}
+        if first_title is not None:
+            spec["title"] = first_title
+        node = _new_slide(deck, spec, f"agenda-{aid}")
+        _insert_after(deck, node, after_sid)
+        focused_slide[aid] = node
+        inserted += 1
+    if assigned and inserted:
+        return f"focused {assigned[0]} on {assigned[1]} and inserted {inserted} agenda section slide(s)"
+    if assigned:
+        return f"focused {assigned[0]} on {assigned[1]}"
+    return f"inserted {inserted} agenda section slide(s)"
+
+
 def op_demote_to_notes(deck, op):
     t = Target(deck, str(op.get("at", "")))
     text = t.get_text()
@@ -1303,6 +1468,7 @@ def op_split_steps(deck, op):
             lines[k] = _cm({"text": _text(lines[k])})
             lines[k].fa.set_flow_style()
         lines[k]["step"] = k + 1
+    _keep_takeaway_last(t.slide)
     return f"{_page(deck, t.sid)}: {key} split into {len(lines)} steps"
 
 
@@ -1999,7 +2165,8 @@ OPS = {
     "remove_element": op_remove_element, "set_template": op_set_template, "set_focus": op_set_focus,
     "set_agenda": op_set_agenda, "set_meta": op_set_meta, "set_theme": op_set_theme, "set_hidden": op_set_hidden, "add_slide": op_add_slide,
     "duplicate_slide": op_duplicate_slide, "remove_slide": op_remove_slide, "move_slide": op_move_slide,
-    "insert_section_slide": op_insert_section_slide, "demote_to_notes": op_demote_to_notes,
+    "insert_section_slide": op_insert_section_slide, "sync_agenda_layout": op_sync_agenda_layout,
+    "ensure_section_slides": op_ensure_section_slides, "demote_to_notes": op_demote_to_notes,
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
     "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
     "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level, "move_point": op_move_point, "set_body": op_set_body,

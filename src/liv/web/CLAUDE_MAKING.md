@@ -50,6 +50,19 @@ settings, so that `liv build` makes the deck again with no agent, and the user e
 - A number on a slide comes from the data: computed in `deck.py` (step A6), so that it follows the table. A
   figure's card (`numbers`) is where a first draft reads one; it is not computed again when the data changes.
   Never typed from memory, never rounded off by hand.
+- **Editable text, split panels, clean figures:** Keep titles, subtitles, callouts, card text, and (for custom plots
+  where feasible) axis labels as native editable Liv text/shape elements (`extras` / `label`) rather than baking text
+  into raster PNGs; prefer native Liv shapes + editable text over static PNG cards or diagrams. Render figures/art with
+  transparent backgrounds (`transparent=True`), tight margins, and no unnecessary outer box border or status chrome.
+  Split multi-panel visuals into separate panel image files + separate figure/extra elements rather than one composite
+  PNG, and reveal 2–3 panels (or sequential cards) across build steps (`step: 1`, `step: 2`, `[step: 3]`) by default.
+- **Takeaway last, repeated agenda, notes off, declutter:** On any multi-step slide with a `takeaway`, place `takeaway`
+  on the final build step (`max_content_step + 1`). Whenever a deck includes an `agenda:` / agenda slide, repeat the
+  agenda slide before each section with that section highlighted (`template: agenda`, `focus: <item-id>`, or
+  `insert_section_slide` / `ensure_section_slides`). Leave `notes` empty by default—do not populate speaker notes
+  unless the user explicitly asks for them (or asks to demote text to notes). Avoid unnecessary card boxes, status
+  pills, URL badges, and microtext subtitles unless requested, and match existing header/divider geometry when adding
+  slides.
 
 ## A. A deck from an analysis repository
 
@@ -92,15 +105,18 @@ user's words. Invent no byline, date or occasion: leave what you were not told e
    ```
    DECK/ld op DECK - <<'EOF'
    {"op": "set_text", "at": "title/byline", "text": "Lab meeting, 12 May", "expect": ""}
-   {"op": "add_slide", "after": "title", "slide": {"id": "learning", "template": "figure", "title": "A full-sentence claim", "figures": [{"id": "ID", "src": "figures/ID/figure.png"}], "takeaway": "So what", "notes": "Method and reading guide: never projected."}}
+   {"op": "add_slide", "after": "title", "slide": {"id": "learning", "template": "figure", "title": "A full-sentence claim", "figures": [{"id": "ID", "src": "figures/ID/figure.png"}], "takeaway": "So what"}}
    {"op": "remove_slide", "slide": "first"}
    EOF
    ```
 
    The format of a slide is in `DECK/CLAUDE.md`; every op with its fields is printed by `DECK/ld guide --print ops`
    (an element is named `slide/element`: `learning/title`, `learning/takeaway`, `learning/ID`). A title is the
-   claim, in a full sentence; a figure slide has a takeaway; at most 30 words on the audience layer; the method goes
-   into `notes`. In the slide's `figures` list, give the entry the figure's cache id as its `id`. The slide's own
+   claim, in a full sentence; a figure slide has a takeaway (on multi-step slides, always on the final build step,
+   `max_content_step + 1`); at most 30 words on the audience layer; leave `notes` empty unless the user explicitly asks
+   for speaker notes (or asks to demote overflow detail to `notes`). Split multi-panel visuals into separate panel
+   figures stepped across `step: 1`, `step: 2`, `[step: 3]`, and keep titles/callouts/labels as editable slide text. In
+   the slide's `figures` list, give the entry the figure's cache id as its `id`. The slide's own
    `id` is a short name of your choosing; the same word as a figure's is not refused, but then one name means both.
    A text that step 6 will compute (a title that quotes the data) may be a placeholder here: the build replaces it,
    and `slides.json` keeps the placeholder underneath.
@@ -195,7 +211,10 @@ HOW TO MAKE THE DECK
      label the plot "synthetic data".
    - Size the plot for its place on the slide. No text in it may be smaller than 14 pt at that size. Let
      matplotlib place the margins (layout="constrained"; no fixed axes positions), so that the plot can be
-     redrawn at another size without clipping its labels.
+     redrawn at another size without clipping its labels. Save with a transparent background (`transparent=True`),
+     tight margins, and no unnecessary outer box border or status chrome; split multi-panel figures into separate
+     panel PNGs and leave slide titles, subtitles, callouts, and card text as editable slide text rather than baking
+     them into PNGs.
 4. Composites. A picture made from other pictures (a screenshot with a drawing over it) is made by a script of
    the same form, composites/NAME.py, with the same function draw(data, out, *, option=default, ...). data is the
    first file it reads. Every other file it reads is an option that holds a file name, and the script looks for

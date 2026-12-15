@@ -54,7 +54,7 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
   const closeBtn = $("agent-close");
 
   if (!panel || !btn) {
-    return { update() {}, toggle() {}, setSelection() {}, handleSlideSwitch() {}, newTask() {}, isOpen: () => false };
+    return { update() {}, toggle() {}, setSelection() {}, handleSlideSwitch() {}, newTask() {}, sendPrompt: async () => false, isOpen: () => false };
   }
 
   let state = {
@@ -764,10 +764,10 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
   }
 
   async function send() {
-    if (!input) return;
+    if (!input) return false;
     const task = currentTask();
     const prompt = input.value.trim();
-    if (!prompt || (task && task.running)) return;
+    if (!prompt || (task && task.running)) return false;
     const agent = (select && select.value) || chosenAgent || state.active_agent || state.default_agent || "agy";
     chosenAgent = agent;
     input.value = "";
@@ -781,10 +781,26 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
     if (!r.ok) {
       input.value = prompt;
       if (toast) toast(r.error || "Could not start agent", "error");
-      return;
+      return false;
     }
     if (r.task_id) activeTaskId = r.task_id;
     await fetchState();
+    return true;
+  }
+
+  async function sendPrompt(text, { newTask: startNew = false } = {}) {
+    const promptText = String(text || "").trim();
+    if (!promptText || !input) return false;
+    toggle(true, { jobs: false, focus: false });
+    if (!loaded) await fetchState();
+    const task = currentTask();
+    if (startNew || (task && task.running)) {
+      await newTask({ focus: false });
+    }
+    input.value = promptText;
+    saveDraft();
+    autoSizeInput();
+    return await send();
   }
 
   async function stopTask(taskId) {
@@ -888,6 +904,7 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
     setSelection,
     handleSlideSwitch,
     newTask,
+    sendPrompt,
     syncControls: () => { renderMessages(); renderControls(); autoSizeInput(); },
     isOpen: () => !panel.hidden,
   };

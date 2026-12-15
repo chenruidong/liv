@@ -930,9 +930,11 @@ function renderLintPane() {
         group = f.slide;
       }
       const target = findingTarget(f);
+      const fixBtn = f.fix && !f.local ? `<button class="btn small" type="button" data-fix>${esc(fixLabel(f))}</button>` : "";
+      const agentBtn = `<button class="btn small lpn-agent" type="button" data-agent-fix="1" title="Ask the Agent to fix this finding">Fix with agent</button>`;
       html += `<div class="lpn-item ${esc(f.level)}" role="button" tabindex="0" data-key="${esc(k)}" title="Show it on its slide">`
         + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${target ? `<span class="lp-on">${esc(target)}</span>` : ""}</div>`
-        + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" type="button" data-fix>${esc(fixLabel(f))}</button></div>` : ""}</div>`;
+        + `<div class="lp-msg">${esc(f.message)}</div><div class="lp-fix">${fixBtn}${agentBtn}</div></div>`;
     }
     list.innerHTML = group === undefined ? `<div class="lpn-empty">No errors or warnings in this deck.</div>` : html + "</div>";
   }
@@ -988,8 +990,17 @@ function clearLintMark() {
 }
 $("lint-sum").onclick = () => toggleLintPane();
 $("lint-pane-close").onclick = () => toggleLintPane(false);
-$("lint-pane-list").addEventListener("click", (e) => {
+$("lint-pane-list").addEventListener("click", async (e) => {
   const item = e.target.closest(".lpn-item"), f = item && paneItems.get(item.dataset.key); if (!f) return;
+  const agentFix = e.target.closest("[data-agent-fix]");
+  if (agentFix) {
+    showFinding(f, item.dataset.key, true);
+    await flushState();
+    const target = `${f.slide}${f.el ? "/" + f.el : ""}`;
+    const prompt = `Fix lint ${f.level} (${f.rule}) on ${target}: ${f.message}`;
+    if (agentChat && agentChat.sendPrompt) await agentChat.sendPrompt(prompt);
+    return;
+  }
   const fix = e.target.closest("[data-fix]");
   showFinding(f, item.dataset.key, !fix);                         // a fix: its slide, unmarked (the finding goes)
   if (fix) op(f.fix);
@@ -1024,7 +1035,13 @@ function select(eid) {
 function renderSide() {
   const slide = current();
   renderInspector();
-  if (!slide) { $("notes").value = ""; $("sources").innerHTML = ""; return; }
+  const notesMeta = $("notes-meta");
+  if (!slide) {
+    $("notes").value = "";
+    $("sources").innerHTML = "";
+    if (notesMeta) notesMeta.textContent = "optional";
+    return;
+  }
   const takeaway = document.querySelector('#slide-head [data-act="insert-takeaway"]');      // only figure and free slides have one
   const canTake = !weekly() && (slide.template === "figure" || slide.template === "free"), hasTake = !!elementMap(slide).takeaway;
   takeaway.hidden = weekly();
@@ -1038,6 +1055,7 @@ function renderSide() {
     : "Add a bullet at the current step (Tab / Shift-Tab: sub-bullet or not)";
   if (document.activeElement !== $("notes")) $("notes").value = slide.notes || "";
   $("notes").dataset.expect = slide.notes || "";
+  if (notesMeta) notesMeta.textContent = (slide.notes || "").trim() ? "has notes" : "optional";
   const src = slide.sources || [];
   $("sources").innerHTML = src.length ? `<div class="muted">Sources (speaker layer)</div>` + src.map(s => `<div><b>${esc(s.id)}</b>: ${esc([s.source, s.recipe ? "recipe " + JSON.stringify(s.recipe) : ""].filter(Boolean).join(" · ") || "no source recorded")}</div>`).join("") : "";
   renderSlideBadges(slide);
@@ -1138,6 +1156,131 @@ function ensureTrustBanner() {
   return tb;
 }
 
+function renderAgendaControls(panel, slide) {
+  const wrap = document.createElement("div");
+  wrap.id = "agenda-controls";
+  wrap.className = "agenda-controls";
+  const agenda = (S.deck.agenda || []).map(a => ({ id: a.id, text: a.text }));
+
+  const head = document.createElement("div");
+  head.className = "agenda-head";
+  head.innerHTML = `<span class="agenda-title">Agenda items</span><span class="muted">${agenda.length}</span>`;
+  wrap.append(head);
+
+  const list = document.createElement("div");
+  list.className = "agenda-list";
+  if (!agenda.length) {
+    const empty = document.createElement("div");
+    empty.className = "muted agenda-empty";
+    empty.textContent = "No agenda items yet.";
+    list.append(empty);
+  } else {
+    agenda.forEach((item, idx) => {
+      const row = document.createElement("div");
+      const focused = slide.focus === item.id;
+      row.className = "agenda-row" + (focused ? " is-focus" : "");
+      row.dataset.agendaId = item.id;
+
+      const labelBtn = document.createElement("button");
+      labelBtn.type = "button";
+      labelBtn.className = "agenda-item-btn";
+      labelBtn.title = focused ? `Focused: ${item.text} (click to clear focus)` : `Focus "${item.text}" on this slide`;
+      labelBtn.textContent = item.text || item.id;
+      labelBtn.onclick = () => op({ op: "set_focus", slide: slide.id, focus: focused ? null : item.id });
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn small agenda-up";
+      upBtn.textContent = "↑";
+      upBtn.title = "Move item up";
+      upBtn.disabled = idx === 0;
+      upBtn.onclick = () => {
+        if (idx <= 0) return;
+        const next = agenda.slice();
+        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+        op({ op: "set_agenda", agenda: next });
+      };
+
+      const dnBtn = document.createElement("button");
+      dnBtn.type = "button";
+      dnBtn.className = "btn small agenda-down";
+      dnBtn.textContent = "↓";
+      dnBtn.title = "Move item down";
+      dnBtn.disabled = idx === agenda.length - 1;
+      dnBtn.onclick = () => {
+        if (idx >= agenda.length - 1) return;
+        const next = agenda.slice();
+        [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+        op({ op: "set_agenda", agenda: next });
+      };
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn small danger agenda-rm";
+      rmBtn.textContent = "×";
+      rmBtn.title = `Remove "${item.text || item.id}"`;
+      rmBtn.onclick = () => {
+        const next = agenda.filter((_, j) => j !== idx);
+        if (S.sel === `items.${item.id}`) S.sel = null;
+        op({ op: "set_agenda", agenda: next });
+      };
+
+      row.append(labelBtn, upBtn, dnBtn, rmBtn);
+      list.append(row);
+    });
+  }
+  wrap.append(list);
+
+  const addRow = document.createElement("div");
+  addRow.className = "actions agenda-add-row";
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.id = "agenda-add-item";
+  addBtn.className = "btn small";
+  addBtn.textContent = "+ Add agenda item";
+  addBtn.onclick = () => {
+    const taken = new Set(agenda.map(a => a.id));
+    let n = agenda.length + 1;
+    let id = `section-${n}`;
+    while (taken.has(id)) { n += 1; id = `section-${n}`; }
+    const next = agenda.concat([{ id, text: "New section" }]);
+    op({ op: "set_agenda", agenda: next });
+  };
+  addRow.append(addBtn);
+  wrap.append(addRow);
+
+  const actRow = document.createElement("div");
+  actRow.className = "actions agenda-actions";
+
+  const secBtn = document.createElement("button");
+  secBtn.type = "button";
+  secBtn.id = "agenda-ensure-sections";
+  secBtn.className = "btn small";
+  secBtn.textContent = "Section slides";
+  secBtn.title = "Insert a highlighted agenda slide for each item";
+  secBtn.onclick = () => op({ op: "ensure_section_slides" });
+
+  const syncBtn = document.createElement("button");
+  syncBtn.type = "button";
+  syncBtn.id = "agenda-sync-layout";
+  syncBtn.className = "btn small";
+  syncBtn.textContent = "Sync layout";
+  syncBtn.title = "Copy this slide's item layout to all agenda slides";
+  syncBtn.onclick = () => op({ op: "sync_agenda_layout", slide: slide.id });
+
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.id = "agenda-reset-layout";
+  resetBtn.className = "btn small";
+  resetBtn.textContent = "Reset layout";
+  resetBtn.title = "Reset pinned item positions on all agenda slides";
+  resetBtn.onclick = () => op({ op: "sync_agenda_layout", slide: slide.id, reset: true });
+
+  actRow.append(secBtn, syncBtn, resetBtn);
+  wrap.append(actRow);
+  panel.append(wrap);
+}
+
 function renderInspector(force = false) {
   const slide = current(), el = selected(), panel = $("inspector");
   const curKey = `${slide?.id || ""}:${el?.id || ""}:${multi().map(e => e.id).join(",")}:${isInteracting(slide, el)}:${el?.html || ""}:${el?.css || ""}:${el?.js || ""}:${el?.locked || ""}`;
@@ -1148,6 +1291,7 @@ function renderInspector(force = false) {
   renderBasicInspector();
   if (selected()?.locked) panel.replaceChildren();
   formatPanel({panel,slide,els:picks(),theme:theme(),deck:S.deck,cropping:isCropping(),toggleCrop,commands,op,interacting:isInteracting(slide,el),toggleInteract});
+  if (slide && slide.template === "agenda") renderAgendaControls(panel, slide);
 }
 function renderBasicInspector() {
   if (multi().length > 1) return renderManyInspector();
@@ -1587,6 +1731,15 @@ async function spill() {
 }
 async function removeSelected() {
   const slide = current(), el = selected(); if (!slide || !el || el.locked) return;
+  if (el.role === "agenda" && !el.extra) {
+    const m = el.id.match(/^items\.(.+)$/);
+    if (m) {
+      const remaining = (S.deck.agenda || []).filter(a => a.id !== m[1]).map(a => ({ id: a.id, text: a.text }));
+      S.sel = null;
+      await op({ op: "set_agenda", agenda: remaining });
+      return;
+    }
+  }
   await op({ op: "remove_element", at: `${slide.id}/${el.id}`, expect: el.kind === "text" && !el.hint ? el.text : undefined }); S.sel = null;
 }
 
@@ -1889,8 +2042,20 @@ async function removeMany() {
   const ids = new Set(many.map(el => el.id)), order = slide.elements.map(el => el.id);
   const gone = many.filter(el => !(el.id.startsWith("label.") && ids.has(el.id.slice(6))))
     .sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id));
-  const r = await op(gone.map(el => ({ op: "remove_element", at: `${slide.id}/${el.id}`, optional: true,
-    expect: el.kind === "text" && !el.hint ? el.text : undefined })), { toastText: false });
+  const agendaRm = new Set();
+  const ops = [];
+  for (const el of gone) {
+    const m = el.role === "agenda" && !el.extra && el.id.match(/^items\.(.+)$/);
+    if (m) { agendaRm.add(m[1]); continue; }
+    ops.push({ op: "remove_element", at: `${slide.id}/${el.id}`, optional: true,
+      expect: el.kind === "text" && !el.hint ? el.text : undefined });
+  }
+  if (agendaRm.size) {
+    const remaining = (S.deck.agenda || []).filter(a => !agendaRm.has(a.id)).map(a => ({ id: a.id, text: a.text }));
+    ops.push({ op: "set_agenda", agenda: remaining });
+  }
+  if (!ops.length) return;
+  const r = await op(ops, { toastText: false });
   if (!r.ok) return;
   S.seenMessages = Math.max(S.seenMessages, r.rev || 0);  // no message on success, nor the server's echo of it
   selectMany((r.summary || "").split("; ").map(s => s.match(/^kept [^/]+\/(.+?): /)).filter(Boolean).map(m => m[1]));   // what was kept
@@ -2342,6 +2507,7 @@ window.addEventListener("pageshow", (ev) => {
 });
 window.__livFlush = flushPendingEdits;
 $("notes").addEventListener("input", () => {
+  if ($("notes-meta")) $("notes-meta").textContent = $("notes").value.trim() ? "has notes" : "optional";
   clearTimeout(notesTimer);
   notesTimer = setTimeout(() => { flushNotes(); }, 600);
 });

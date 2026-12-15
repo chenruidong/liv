@@ -132,11 +132,11 @@
     </section>
     <details class="panel" id="object-panel"><summary data-act="layers">Layers</summary><div id="layers-list"></div></details>
     <details class="panel" id="animation-panel"><summary data-act="animation">Animation <span id="animation-count" class="muted"></span></summary><div id="animation-list"></div></details>
-    <section class="panel grow" id="panel-notes">
-      <h3>Speaker notes <span class="muted">never projected</span></h3>
-      <textarea id="notes" placeholder="What you will say. Dense material belongs here (N demotes the selected text)."></textarea>
+    <details class="panel" id="panel-notes">
+      <summary>Speaker notes <span id="notes-meta" class="muted">optional</span></summary>
+      <textarea id="notes" placeholder="Optional speaker notes (never projected; N demotes selected text)."></textarea>
       <div id="sources"></div>
-    </section>
+    </details>
   </aside>
   <aside id="agent-panel" aria-label="Agent chat" hidden>
     <div class="agent-head">

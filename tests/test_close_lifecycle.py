@@ -272,6 +272,8 @@ def test_ui_closing_html_editor_flushes_inline_and_notes_saves_and_shuts_down(ch
         _goto_slide(pg, "main")
 
         # Type notes (within 600ms debounce) AND enter inline text edit without pressing Escape
+        if pg.locator("#panel-notes").get_attribute("open") is None:
+            pg.locator("#panel-notes summary").click()
         notes = pg.locator("#notes")
         notes.click()
         notes.fill("Notes flushed on tab close.")

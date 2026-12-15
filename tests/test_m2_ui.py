@@ -161,6 +161,8 @@ def test_dirty_indicator_undo_and_flush_save(hpage, hfx):
     hpage.keyboard.press("Escape")
     expect(hpage.locator("#dirty-badge")).to_have_text("• Edited")
 
+    if hpage.locator("#panel-notes").get_attribute("open") is None:
+        hpage.locator("#panel-notes summary").click()
     notes = hpage.locator("#notes")
     notes.click()
     notes.fill("Flushed immediately on save.")

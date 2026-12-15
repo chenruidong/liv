@@ -111,8 +111,11 @@ a.btn { color: inherit; text-decoration: none; }
 .panel .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
 .panel .panel-head h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
-#notes { flex: 1; min-height: 120px; resize: none; border: 1px solid var(--ui-line); border-radius: 8px; padding: 8px 10px; outline: none; line-height: 1.45; }
+#notes { display: block; width: 100%; min-height: 120px; margin-top: 8px; resize: vertical; border: 1px solid var(--ui-line); border-radius: 8px; padding: 8px 10px; outline: none; line-height: 1.45; }
 #notes:focus { border-color: var(--ui-accent); box-shadow: 0 0 0 3px rgba(11,114,133,.15); }
+#panel-notes summary { cursor: pointer; font-weight: 600; }
+#panel-notes summary .muted { font-weight: 400; font-size: 12px; margin-left: 6px; }
+#panel-notes:not([open]) > :not(summary) { display: none; }
 #sources { margin-top: 8px; font-size: 12px; color: var(--ui-muted); }
 #sources div { margin: 2px 0; overflow-wrap: anywhere; }
 #inspector .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
@@ -150,7 +153,9 @@ a.btn { color: inherit; text-decoration: none; }
 :is(#lint-pop, #lint-pane) .lp-level.error { background: #fdecea; color: var(--ui-danger); } :is(#lint-pop, #lint-pane) .lp-level.warning { background: var(--ui-warn-soft); color: var(--ui-warn); }
 :is(#lint-pop, #lint-pane) .lp-rule { color: var(--ui-muted); } :is(#lint-pop, #lint-pane) .lp-on { margin-left: auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#lint-pop, #lint-pane) .lp-msg { line-height: 1.45; overflow-wrap: anywhere; }
-:is(#lint-pop, #lint-pane) .lp-fix { margin-top: 7px; }
+:is(#lint-pop, #lint-pane) .lp-fix { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#lint-pane .lpn-agent { border-color: #9fd4de; color: var(--ui-accent); background: #f3fafb; }
+#lint-pane .lpn-agent:hover { background: var(--ui-accent-soft); border-color: var(--ui-accent); }
 #lint-pop .lp-foot { padding: 7px 14px 9px; font-size: 11.5px; color: var(--ui-muted); }
 /* the top-bar count is the pane's button; the pane is a column of its own, between the stage and Properties */
 #lint-sum { border: 0; cursor: pointer; }
@@ -245,7 +250,18 @@ dialog::backdrop { background: #17203055; }
 #palette-list,#layers-list { max-height: 45vh; overflow-y: auto; }
 .layer-item { display: flex; align-items: center; margin: 3px 0; gap: 2px; }
 .layer-name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#object-panel summary,#inspector summary { cursor: pointer; font-weight: 600; }
+#object-panel summary,#inspector summary,#panel-notes summary { cursor: pointer; font-weight: 600; }
+.agenda-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-line); }
+.agenda-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--ui-muted); font-weight: 600; }
+.agenda-list { display: flex; flex-direction: column; gap: 3px; }
+.agenda-row { display: flex; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 6px; border: 1px solid transparent; }
+.agenda-row:hover { background: #f7f8fa; }
+.agenda-row.is-focus { background: var(--ui-accent-soft); border-color: #9fd4de; }
+.agenda-item-btn { flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; padding: 2px 4px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.agenda-row.is-focus .agenda-item-btn { font-weight: 600; color: var(--ui-accent); }
+.agenda-row.is-focus .agenda-item-btn::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ui-accent); flex: none; }
+.agenda-row .btn.small { padding: 0 5px; font-size: 11.5px; line-height: 1.45; }
+.agenda-empty { font-size: 12px; padding: 2px 4px; }
 .thumb.selected { outline: 2px solid var(--ui-accent); }
 
 /* File menu, dirty badge, remote button, recovery/conflict banners & path modal */

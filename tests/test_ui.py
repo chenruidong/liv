@@ -1026,6 +1026,8 @@ def test_a_drag_across_the_stage_selects_several_and_they_move_and_go_together(p
     expect(page.locator("#sel-id")).to_have_text("2 elements")
     expect(page.locator("#overlay .sel.many")).to_have_count(2)
     settle(page, fx)
+    if page.locator("#panel-notes").get_attribute("open") is None:
+        page.locator("#panel-notes summary").click()
     page.locator("#notes").click()
     page.mouse.click(*_screen(page, 480, 260))                             # empty stage: nothing selected
     expect(page.locator("#sel-id")).to_have_text("")
