@@ -637,6 +637,31 @@ function renderSteps(slide) {
   $("step-label").textContent = n > 1 ? `step ${S.step} of ${n}` : "one step (select an element and press 2–9 to make a build)";
 }
 
+function localOverflowExcess(slide, eid, rec) {
+  const h = Number(rec && rec.content_h);
+  if (!Number.isFinite(h)) return null;
+  const el = elementMap(slide)[eid];
+  const box = (rec && rec.box) || (el && el.box);
+  const bh = Array.isArray(box) && box.length === 4 ? Number(box[3]) : NaN;
+  return Number.isFinite(bh) ? Math.round(Math.max(0, h - bh) * 10) / 10 : Math.round(h * 10) / 10;
+}
+function isLocallyDismissed(slide, rule, eid, rec) {
+  const entries = (slide && slide.lint_dismissed) || [];
+  for (const d of entries) {
+    if (!d || d.rule !== rule || (d.el || null) !== (eid || null)) continue;
+    if (d.value == null) return true;
+    if (rule === "overflow") {
+      const ex = localOverflowExcess(slide, eid, rec);
+      const base = Number(d.value);
+      if (ex != null && Number.isFinite(base) && ex > base + 4) continue;
+      return true;
+    }
+    if (rule === "widget_syntax") {
+      if (String(rec?.widget_error || "") === String(d.value)) return true;
+    }
+  }
+  return false;
+}
 function measureCurrent(slide) {
   const section = $("stage").querySelector(".slide");
   if (!section) return;
@@ -645,8 +670,12 @@ function measureCurrent(slide) {
   // local overflow findings so badges are instant; the server lint adds the rest
   S.lintLocal = [];
   for (const [eid, rec] of Object.entries(m)) {
-    if (rec.overflow) S.lintLocal.push({ slide: slide.id, el: eid, rule: "overflow", level: "error", value: rec.content_h, message: `${eid}: the text does not fit its box (${Math.round(rec.content_h)} pt tall)`, fix: { op: "demote_to_notes", at: `${slide.id}/${eid}` }, local: true });
-    if (rec.widget_error) S.lintLocal.push({ slide: slide.id, el: eid, rule: "widget_syntax", level: "error", value: rec.widget_error, message: `widget script error: ${rec.widget_error}`, local: true });
+    if (rec.overflow && !isLocallyDismissed(slide, "overflow", eid, rec)) {
+      S.lintLocal.push({ slide: slide.id, el: eid, rule: "overflow", level: "error", value: rec.content_h, message: `${eid}: the text does not fit its box (${Math.round(rec.content_h)} pt tall)`, fix: { op: "demote_to_notes", at: `${slide.id}/${eid}` }, local: true });
+    }
+    if (rec.widget_error && !isLocallyDismissed(slide, "widget_syntax", eid, rec)) {
+      S.lintLocal.push({ slide: slide.id, el: eid, rule: "widget_syntax", level: "error", value: rec.widget_error, message: `widget script error: ${rec.widget_error}`, local: true });
+    }
   }
   renderLintCount();                                      // the count and the pane hold the overflow measured just now
   scheduleLayoutPost();
@@ -829,6 +858,29 @@ function fixLabel(f) {
   }
 }
 const findingTarget = (f) => f.el || (f.step != null ? `step ${f.step}` : "");
+function dismissOpFor(f) {
+  const payload = { op: "dismiss_lint", slide: f.slide, rule: f.rule };
+  if (f.el) payload.el = f.el;
+  if (f.step != null) payload.step = f.step;
+  if (f.local) {
+    payload.level = f.level;
+    if (f.rule === "overflow") {
+      const slide = (S.deck.slides || []).find(s => s.id === f.slide);
+      const rec = (S.measured[f.slide]?.elements || {})[f.el];
+      const ex = slide ? localOverflowExcess(slide, f.el, rec) : null;
+      if (ex != null) payload.value = ex;
+    } else if (f.value != null) {
+      payload.value = f.value;
+    }
+  }
+  return payload;
+}
+function restoreOpFor(f) {
+  const payload = { op: "restore_lint", slide: f.slide, rule: f.rule };
+  if (f.el) payload.el = f.el;
+  if (f.step != null) payload.step = f.step;
+  return payload;
+}
 function visibleAtStep(slide, el, step) {
   if (!isOn(el, step)) return false;
   if (el.parent) {
@@ -858,12 +910,16 @@ function renderLintPop() {
     pop.innerHTML = `<div class="lp-head"><span>Lint: ${n} finding${n > 1 ? "s" : ""} ${where}</span><button class="lp-x" data-close title="Close (Esc)" aria-label="Close">×</button></div>`
       + `<div class="lp-list">` + items.map((f, i) => {
         const target = !want.el ? findingTarget(f) : "";
+        const fixBtn = f.fix && !f.local ? `<button class="btn small" type="button" data-fix="${i}">${esc(fixLabel(f))}</button>` : "";
+        const dismissBtn = `<button class="btn small ghost lp-dismiss" type="button" data-dismiss="${i}" title="Dismiss this finding (reappears if it worsens or the item changes materially)">Dismiss</button>`;
         return `<div class="lp-item ${esc(f.level)}"><div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${target ? `<span class="lp-on">${esc(target)}</span>` : ""}</div>`
-          + `<div class="lp-msg">${esc(f.message)}</div>${f.fix && !f.local ? `<div class="lp-fix"><button class="btn small" data-fix="${i}">${esc(fixLabel(f))}</button></div>` : ""}</div>`;
+          + `<div class="lp-msg">${esc(f.message)}</div><div class="lp-fix">${fixBtn}${dismissBtn}</div></div>`;
       }).join("") + `</div>`
       + `<div class="lp-foot">Lint is a badge: it never blocks editing, presenting or export.</div>`;
     pop.onclick = (e) => {
       if (e.target.closest("[data-close]")) return closeLintPop();
+      const d = e.target.closest("[data-dismiss]");
+      if (d) { op(dismissOpFor(items[+d.dataset.dismiss])); return; }
       const b = e.target.closest("[data-fix]"); if (!b) return;
       op(items[+b.dataset.fix].fix).then(r => { if (r && r.ok) closeLintPop(); });
     };
@@ -893,6 +949,7 @@ const PANE_LEVELS = new Set(["error", "warning"]);
 const lintKey = (f) => `${f.slide}|${f.el ?? ""}|${f.step ?? ""}|${f.rule}`;
 const countText = (e, w) => e || w ? `${e ? e + " error" + (e > 1 ? "s" : "") : ""}${e && w ? " · " : ""}${w ? w + " warning" + (w > 1 ? "s" : "") : ""}` : "lint clean";
 let paneItems = new Map();                                        // the listed findings by their item's key
+let paneDismissed = new Map();                                    // dismissed findings by their item's key
 function renderLintCount() {
   const lint = lintAll();
   const e = lint.filter(l => l.level === "error").length, w = lint.filter(l => l.level === "warning").length;
@@ -907,6 +964,12 @@ function paneFindings() {
     .sort((a, b) => (order.get(a[0].slide) ?? -1) - (order.get(b[0].slide) ?? -1) || LEVEL_RANK[a[0].level] - LEVEL_RANK[b[0].level] || a[1] - b[1])
     .map(x => x[0]);
 }
+function paneDismissedFindings() {
+  const order = new Map(S.deck.slides.map((s, i) => [s.id, i]));
+  return (S.payload.lint_dismissed || []).map((f, i) => [f, i])
+    .sort((a, b) => (order.get(a[0].slide) ?? -1) - (order.get(b[0].slide) ?? -1) || (LEVEL_RANK[a[0].level] ?? 3) - (LEVEL_RANK[b[0].level] ?? 3) || a[1] - b[1])
+    .map(x => x[0]);
+}
 const slideTitle = (slide) => ((slide && elementMap(slide).title) || {}).text || "";
 function renderLintPane() {
   const pane = $("lint-pane"), list = $("lint-pane-list"); if (!pane || !list) return;
@@ -915,10 +978,18 @@ function renderLintPane() {
   if (!S.lintPane) return;
   const slides = new Map(S.deck.slides.map(s => [s.id, s])), seen = new Map();
   const keyed = paneFindings().map(f => { const k = lintKey(f), n = seen.get(k) || 0; seen.set(k, n + 1); return [n ? `${k}|${n}` : k, f]; });
-  const sig = JSON.stringify(keyed.map(([k, f]) => { const s = slides.get(f.slide); return [k, f.level, f.message, f.fix && !f.local ? fixLabel(f) : null, s ? [s.number, slideTitle(s)] : null]; }));
+  const dSeen = new Map();
+  const dKeyed = paneDismissedFindings().map(f => { const k = lintKey(f), n = dSeen.get(k) || 0; dSeen.set(k, n + 1); return [n ? `${k}|${n}` : k, f]; });
+  const sig = JSON.stringify([
+    keyed.map(([k, f]) => { const s = slides.get(f.slide); return [k, f.level, f.message, f.fix && !f.local ? fixLabel(f) : null, s ? [s.number, slideTitle(s)] : null]; }),
+    dKeyed.map(([k, f]) => { const s = slides.get(f.slide); return [k, f.level, f.message, s ? [s.number, slideTitle(s)] : null]; }),
+  ]);
   if (list.dataset.sig !== sig) {                                 // unchanged: kept, so a click on it is not lost to a rebuild
+    const prevDet = list.querySelector("details.lpn-dismissed");
+    if (prevDet) S.lintDismissedOpen = prevDet.open;
     list.dataset.sig = sig;
     paneItems = new Map(keyed);
+    paneDismissed = new Map(dKeyed);
     const e = keyed.filter(([, f]) => f.level === "error").length;
     $("lint-pane-count").textContent = countText(e, keyed.length - e);
     let html = "", group;
@@ -932,11 +1003,24 @@ function renderLintPane() {
       const target = findingTarget(f);
       const fixBtn = f.fix && !f.local ? `<button class="btn small" type="button" data-fix>${esc(fixLabel(f))}</button>` : "";
       const agentBtn = `<button class="btn small lpn-agent" type="button" data-agent-fix="1" title="Ask the Agent to fix this finding">Fix with agent</button>`;
+      const dismissBtn = `<button class="btn small ghost lp-dismiss" type="button" data-dismiss="1" title="Dismiss this finding (reappears if it worsens or the item changes materially)">Dismiss</button>`;
       html += `<div class="lpn-item ${esc(f.level)}" role="button" tabindex="0" data-key="${esc(k)}" title="Show it on its slide">`
         + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${target ? `<span class="lp-on">${esc(target)}</span>` : ""}</div>`
-        + `<div class="lp-msg">${esc(f.message)}</div><div class="lp-fix">${fixBtn}${agentBtn}</div></div>`;
+        + `<div class="lp-msg">${esc(f.message)}</div><div class="lp-fix">${fixBtn}${agentBtn}${dismissBtn}</div></div>`;
     }
-    list.innerHTML = group === undefined ? `<div class="lpn-empty">No errors or warnings in this deck.</div>` : html + "</div>";
+    let body = group === undefined ? `<div class="lpn-empty">No errors or warnings in this deck.</div>` : html + "</div>";
+    if (dKeyed.length) {
+      body += `<details class="lpn-dismissed"${S.lintDismissedOpen ? " open" : ""}><summary>Dismissed (${dKeyed.length})</summary><div class="lpn-dismissed-list">`
+        + dKeyed.map(([k, f]) => {
+          const s = slides.get(f.slide);
+          const loc = [s && s.number != null ? `p${s.number}` : f.slide, findingTarget(f)].filter(Boolean).join(" · ");
+          return `<div class="lpn-dismissed-item" data-dkey="${esc(k)}">`
+            + `<div class="lp-line"><span class="lp-level ${esc(f.level)}">${esc(f.level)}</span><span class="lp-rule mono">${esc(f.rule)}</span>${loc ? `<span class="lp-on">${esc(loc)}</span>` : ""}</div>`
+            + `<div class="lp-msg">${esc(f.message)}</div>`
+            + `<div class="lp-fix"><button class="btn small" type="button" data-restore="1">Restore</button></div></div>`;
+        }).join("") + `</div></details>`;
+    }
+    list.innerHTML = body;
   }
   markPaneItem();
 }
@@ -991,7 +1075,19 @@ function clearLintMark() {
 $("lint-sum").onclick = () => toggleLintPane();
 $("lint-pane-close").onclick = () => toggleLintPane(false);
 $("lint-pane-list").addEventListener("click", async (e) => {
+  const restoreBtn = e.target.closest("[data-restore]");
+  if (restoreBtn) {
+    const dItem = restoreBtn.closest(".lpn-dismissed-item"), df = dItem && paneDismissed.get(dItem.dataset.dkey);
+    if (df) op(restoreOpFor(df));
+    return;
+  }
   const item = e.target.closest(".lpn-item"), f = item && paneItems.get(item.dataset.key); if (!f) return;
+  const dismissBtn = e.target.closest("[data-dismiss]");
+  if (dismissBtn) {
+    if (S.lintMark && S.lintMark.key === item.dataset.key) clearLintMark();
+    op(dismissOpFor(f));
+    return;
+  }
   const agentFix = e.target.closest("[data-agent-fix]");
   if (agentFix) {
     showFinding(f, item.dataset.key, true);

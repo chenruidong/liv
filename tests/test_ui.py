@@ -889,6 +889,62 @@ def test_the_lint_count_opens_a_pane_whose_findings_show_on_their_slides(page, f
     expect(pane).to_be_hidden()
 
 
+def test_dismiss_and_restore_lint_from_pane_and_popover(page, fx):
+    """Dismissing a lint finding from the lint pane or element popover persists in deck.yaml, survives benign edits to
+    the offending element, can be restored from the Dismissed drawer, and re-surfaces if the finding worsens."""
+    open_editor(page, fx)
+    fx.yaml.write_text(PANE_DECK, encoding="utf-8")
+    count, pane = page.locator("#lint-sum"), page.locator("#lint-pane")
+    expect(count).to_have_text("1 error · 3 warnings", timeout=4000)
+    count.click()
+    expect(pane).to_be_visible()
+    items = pane.locator(".lpn-item")
+    expect(items).to_have_count(4)
+
+    # Dismiss the min_pt error on `bias` from the lint pane
+    items.first.locator("[data-dismiss]").click()
+    poll(lambda: len(fx.slide("fig").get("lint_dismissed") or []) == 1, what="dismissal to reach deck.yaml")
+    expect(items).to_have_count(3)
+    expect(count).to_have_text("3 warnings")
+    expect(pane.locator(".lpn-dismissed > summary")).to_have_text("Dismissed (1)")
+
+    # Editing the offending element's text keeps the dismissal active
+    status, body = http(fx, "/api/op", {"op": "set_text", "at": "fig/bias", "text": "edited bias wording"})
+    assert status == 200 and body["ok"], body
+    expect(count).to_have_text("1 warning")                       # words warning cleared by shorter text; min_pt stays dismissed
+    expect(pane.locator(".lpn-dismissed > summary")).to_have_text("Dismissed (1)")
+
+    # Lowering font size further (14 -> 10) re-surfaces the dismissed min_pt error
+    status, body = http(fx, "/api/op", {"op": "set_style", "at": "fig/bias", "style": {"size": 10}})
+    assert status == 200 and body["ok"], body
+    expect(count).to_have_text("1 error · 1 warning")
+    expect(pane.locator(".lpn-dismissed")).to_have_count(0)
+
+    # Raising font size back to 14 returns it to dismissed, then restore from the Dismissed drawer
+    status, body = http(fx, "/api/op", {"op": "set_style", "at": "fig/bias", "style": {"size": 14}})
+    assert status == 200 and body["ok"], body
+    expect(count).to_have_text("1 warning")
+    expect(pane.locator(".lpn-dismissed > summary")).to_have_text("Dismissed (1)")
+    pane.locator(".lpn-dismissed > summary").click()
+    expect(pane.locator(".lpn-dismissed-item")).to_have_count(1)
+    pane.locator(".lpn-dismissed-item [data-restore]").click()
+    poll(lambda: not fx.slide("fig").get("lint_dismissed"), what="restore to clear lint_dismissed")
+    expect(count).to_have_text("1 error · 1 warning")
+    expect(pane.locator(".lpn-dismissed")).to_have_count(0)
+
+    # Also dismiss directly from the element's lint popover on the slide
+    count.click()
+    goto_slide(page, "fig")
+    page.locator('#overlay .lint-dot[data-el="bias"]').click()
+    pop = page.locator("#lint-pop")
+    expect(pop).to_be_visible()
+    pop.locator("[data-dismiss]").click()
+    poll(lambda: len(fx.slide("fig").get("lint_dismissed") or []) == 1, what="popover dismissal to reach deck.yaml")
+    expect(pop).to_be_hidden()
+    expect(page.locator('#overlay .lint-dot[data-el="bias"]')).to_have_count(0)
+    expect(count).to_have_text("1 warning")
+
+
 def test_add_takeaway_from_the_slide_menu(page, fx):
     open_editor(page, fx)
     order = page.locator("#slide-head [data-act]").evaluate_all("els => els.map(e => e.dataset.act)")

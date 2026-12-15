@@ -231,7 +231,7 @@ set_background, reorder_element, set_step, set_notes,
 set_takeaway, set_cite, set_figure, set_recipe, add_figure, add_element, remove_element, set_template, set_focus, set_agenda,
 set_meta, set_theme, set_hidden, add_slide, duplicate_slide, remove_slide, move_slide, insert_section_slide,
 ensure_section_slides, sync_agenda_layout, demote_to_notes,
-promote_to_takeaway, spill_to_appendix, split_steps, add_line; for weekly decks also set_sections,
+promote_to_takeaway, spill_to_appendix, split_steps, add_line, dismiss_lint, restore_lint; for weekly decks also set_sections,
 add_section, remove_section, add_point, set_level, move_point, move_section; set_body (a slide's bullets at once). Pass `expect` (the text, box, or widget HTML/CSS/JS you saw) so a stale edit is
 refused instead of overwriting someone else's change. A `\n` in a text is a line break on the slide (what Enter types
 in the editor's text boxes); a bullet holding one is still one bullet.

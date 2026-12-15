@@ -747,3 +747,123 @@ def test_summary_and_exit_code():
     assert lint.exit_code(findings[1:]) == 0
     assert lint.summary([]) == {"errors": 0, "warnings": 0, "info": 0}
     assert lint.lint({"slides": []}) == []
+
+
+def test_figure_text_nodpi_raster_with_recipe_min_font_is_silent(tmp_path: Path):
+    """A high-res raster without DPI metadata (e.g. a 3D render or screenshot) stays silent even when recipe.min_font
+    is present, instead of guessing 100 dpi and reporting bogus single-digit pt text."""
+    folder = tmp_path / "nodpi_recipe"
+    png(folder / "figures" / "render3d.png", 2160, 1600)          # no DPI metadata
+    png(folder / "figures" / "plot200.png", 1140, 844, 200)       # 200 DPI metadata
+    deck = resolve(folder, """\
+        liv: 1
+        slides:
+          - id: s
+            template: figure
+            title: Grid Planner designs twist-drill guide grids cleanly
+            figures:
+              - {id: left, src: figures/plot200.png, source: lab, recipe: {min_font: 14.5}}
+              - {id: right, src: figures/render3d.png, source: lab, recipe: {min_font: 14.5}}
+          - id: s2
+            template: figure
+            title: Explicit recipe DPI is still honored for raster checks
+            figures:
+              - {id: explicit_dpi, src: figures/render3d.png, source: lab, recipe: {min_font: 14.5, dpi: 100}}
+        """)
+    assert of(lint.lint(deck), "figure_text", "s") == []          # left prints at 14.8 pt; right has no DPI -> silent
+    assert [f["el"] for f in of(lint.lint(deck), "figure_text", "s2")] == ["explicit_dpi"]
+
+
+def test_dismiss_lint_persists_across_benign_edits_and_resurfaces_on_regression(tmp_path: Path, capsys):
+    import json
+    from liv import cli, ops
+
+    folder = tmp_path / "dismiss"
+    png(folder / "figures" / "wide.png", 1958, 582, 96)
+    png(folder / "figures" / "other.png", 1958, 582, 96)
+    (folder / "deck.yaml").write_text(textwrap.dedent(f"""\
+        liv: 1
+        slides:
+          - id: s1
+            template: figure
+            title: Switching behavior shows biased integration of evidence
+            figure: {{id: fig, src: figures/wide.png, source: lab}}
+            takeaway: The monkey weighs its own evidence twice as heavily
+            extras:
+              - {{id: small, type: text, text: {prose(15, 'w')}, box: [600, 240, 220, 40], style: {{size: 14}}}}
+          - id: s2
+            extends: s1
+        """), encoding="utf-8")
+    deck = Deck.load(folder)
+    # Initial: figure_text error + min_pt error on both s1 and s2
+    assert {f["rule"] for f in lint.lint(deck.resolved()) if f["slide"] == "s1"} >= {"figure_text", "min_pt"}
+
+    # Dismiss both errors on s1
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "s1", "rule": "figure_text", "el": "fig"})
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "s1", "rule": "min_pt", "el": "small"})
+    deck.save()
+
+    active, dismissed = lint.partition(deck.resolved())
+    assert [f for f in active if f["slide"] == "s1" and f["rule"] in ("figure_text", "min_pt")] == []
+    assert {f["rule"] for f in dismissed if f["slide"] == "s1"} == {"figure_text", "min_pt"}
+    # Child slide extending s1 must NOT inherit s1's dismissals
+    assert {f["rule"] for f in active if f["slide"] == "s2"} >= {"figure_text", "min_pt"}
+
+    # Benign edits on offending items: edit text and move box of `small`, move `fig` (same size) -> stay dismissed
+    ops.apply(deck, {"op": "set_text", "at": "s1/small", "text": "edited wording keeps same small font"})
+    ops.apply(deck, {"op": "set_box", "at": "s1/small", "box": [560, 220, 220, 40]})
+    ops.apply(deck, {"op": "set_box", "at": "s1/fig", "box": [48, 120, 864, 312]})
+    active2, dismissed2 = lint.partition(deck.resolved())
+    assert [f for f in active2 if f["slide"] == "s1" and f["rule"] in ("figure_text", "min_pt")] == []
+    assert {f["rule"] for f in dismissed2 if f["slide"] == "s1"} == {"figure_text", "min_pt"}
+
+    # Genuine regressions re-surface:
+    # 1) Lower min_pt font size further (14 -> 11)
+    ops.apply(deck, {"op": "set_style", "at": "s1/small", "style": {"size": 11}})
+    assert [f["el"] for f in of(lint.lint(deck.resolved()), "min_pt", "s1")] == ["small"]
+    # Restore to 14 -> dismissed again
+    ops.apply(deck, {"op": "set_style", "at": "s1/small", "style": {"size": 14}})
+    assert of(lint.lint(deck.resolved()), "min_pt", "s1") == []
+
+    # 2) Shrink figure width noticeably -> printed_pt drops > 0.5 pt -> re-surfaces
+    ops.apply(deck, {"op": "set_box", "at": "s1/fig", "box": [48, 120, 400, 312]})
+    assert [f["el"] for f in of(lint.lint(deck.resolved()), "figure_text", "s1")] == ["fig"]
+    # Put box back, then swap figure src -> re-surfaces because file changed
+    ops.apply(deck, {"op": "set_box", "at": "s1/fig", "box": [48, 120, 864, 312]})
+    assert of(lint.lint(deck.resolved()), "figure_text", "s1") == []
+    ops.apply(deck, {"op": "set_figure", "at": "s1/fig", "src": "figures/other.png"})
+    assert [f["el"] for f in of(lint.lint(deck.resolved()), "figure_text", "s1")] == ["fig"]
+
+    # 3) Overflow excess: dismissed at 6 pt excess -> 8 pt stays dismissed, 25 pt re-surfaces
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "s1", "rule": "overflow", "el": "small",
+                     "_measured": {"slides": {"s1": {"elements": {"small": {"box": [560, 220, 220, 40], "content_h": 46, "overflow": True}}}}}})
+    m_small = {"slides": {"s1": {"elements": {"small": {"box": [560, 220, 220, 40], "content_h": 48, "overflow": True}}}}}
+    m_worse = {"slides": {"s1": {"elements": {"small": {"box": [560, 220, 220, 40], "content_h": 65, "overflow": True}}}}}
+    assert of(lint.lint(deck.resolved(), m_small), "overflow", "s1") == []
+    assert [f["el"] for f in of(lint.lint(deck.resolved(), m_worse), "overflow", "s1")] == ["small"]
+
+    # 4) Words warning dismissed at ~35 words: small tweak stays dismissed, escalation to error re-surfaces
+    ops.apply(deck, {"op": "set_text", "at": "s1/small", "text": prose(20, "t")})
+    assert of(lint.lint(deck.resolved()), "words", "s1")[0]["level"] == "warning"
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "s1", "rule": "words"})
+    assert of(lint.lint(deck.resolved()), "words", "s1") == []
+    ops.apply(deck, {"op": "set_text", "at": "s1/small", "text": prose(23, "t")})
+    assert of(lint.lint(deck.resolved()), "words", "s1") == []            # +3 words, still warning -> stays dismissed
+    ops.apply(deck, {"op": "set_text", "at": "s1/small", "text": prose(45, "t")})
+    assert of(lint.lint(deck.resolved()), "words", "s1")[0]["level"] == "error"   # escalated -> re-surfaces
+
+    # 5) CLI `liv lint` excludes dismissed errors from exit code and exposes them with --all / --json
+    ops.apply(deck, {"op": "set_text", "at": "s1/small", "text": prose(5, "ok")})
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "s1", "rule": "figure_text", "el": "fig"})
+    deck.save()
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lint", str(folder), "--slide", "s1", "--json"])
+    assert exc.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["summary"]["errors"] == 0
+    assert {f["rule"] for f in payload["dismissed"]} == {"figure_text", "min_pt"}
+    with pytest.raises(SystemExit) as exc2:
+        cli.main(["lint", str(folder), "--slide", "s1", "--all"])
+    assert exc2.value.code == 0
+    out = capsys.readouterr().out
+    assert "[dismissed]" in out and "2 dismissed" in out

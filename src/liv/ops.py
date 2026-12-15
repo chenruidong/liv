@@ -1092,7 +1092,108 @@ def op_remove_element(deck, op):
     if op.get("expect") is not None:
         _expect(t.get_text(), op.get("expect"), f"{t.sid}/{t.eid}")
     summary = t.remove()
+    _prune_dismissed_for_element(t.slide, t.eid)
     return f"{_page(deck, t.sid)}: {t.eid} {summary}"
+
+
+def _dismissal_key(item: dict) -> tuple[str, str | None, int | None]:
+    rule = str(item.get("rule") or "")
+    el = str(item["el"]) if item.get("el") is not None and str(item["el"]) != "" else None
+    step = item.get("step")
+    step_n = int(step) if step is not None else None
+    return (rule, el, step_n)
+
+
+def _prune_dismissed_for_element(slide, eid: str) -> None:
+    items = slide.get("lint_dismissed")
+    if not isinstance(items, list):
+        return
+    for idx in range(len(items) - 1, -1, -1):
+        entry = items[idx]
+        if isinstance(entry, dict) and str(entry.get("el") or "") == eid:
+            del items[idx]
+    if not items:
+        slide.pop("lint_dismissed", None)
+
+
+def op_dismiss_lint(deck, op):
+    """Dismiss a lint finding on a slide: ``{slide, rule, el?, step?, level?, value?, src?, built?, count?, measured?}``.
+
+    Records the rule-specific baseline from the resolved deck (and ``_measured`` when supplied by the server) so
+    non-worsening edits keep the dismissal valid while worse or materially different errors re-surface.
+    """
+    from . import lint as lint_mod
+
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    rule = str(op.get("rule") or "").strip()
+    if rule not in lint_mod.ALL_RULES:
+        raise OpError(f"unknown lint rule {rule!r}")
+    raw_el = op.get("el")
+    el = str(raw_el) if raw_el is not None and str(raw_el) != "" else None
+    raw_step = op.get("step")
+    if raw_step is not None:
+        try:
+            step = int(raw_step)
+        except (TypeError, ValueError):
+            raise OpError("step must be an integer >= 1") from None
+        if step < 1:
+            raise OpError("step must be an integer >= 1")
+    else:
+        step = None
+    overrides = {k: op[k] for k in ("level", "value", "src", "built", "count", "measured") if k in op and op[k] is not None}
+    measured = op.get("_measured") if isinstance(op.get("_measured"), dict) else None
+    entry_data = lint_mod.dismissal_entry(deck.resolved(), sid, rule, el, step, measured=measured, overrides=overrides)
+    node = _cm(entry_data)
+    node.fa.set_flow_style()
+    items = slide.get("lint_dismissed")
+    if not isinstance(items, list):
+        items = CommentedSeq()
+        slide["lint_dismissed"] = items
+    want = (rule, el, step)
+    for idx, existing in enumerate(items):
+        if isinstance(existing, dict) and _dismissal_key(existing) == want:
+            items[idx] = node
+            break
+    else:
+        items.append(node)
+    suffix = (f" on {el}" if el else "") + (f" (step {step})" if step is not None else "")
+    return f"{_page(deck, sid)}: dismissed {rule}{suffix}"
+
+
+def op_restore_lint(deck, op):
+    """Restore a previously dismissed lint finding on a slide: ``{slide, rule, el?, step?}``."""
+    sid = str(op.get("slide", ""))
+    slide = slide_node(deck, sid)
+    rule = str(op.get("rule") or "").strip()
+    if not rule:
+        raise OpError("restore_lint needs `rule`")
+    raw_el = op.get("el")
+    el = str(raw_el) if raw_el is not None and str(raw_el) != "" else None
+    raw_step = op.get("step")
+    if raw_step is not None:
+        try:
+            step = int(raw_step)
+        except (TypeError, ValueError):
+            raise OpError("step must be an integer >= 1") from None
+    else:
+        step = None
+    items = slide.get("lint_dismissed")
+    if not isinstance(items, list):
+        raise OpError(f"no dismissed {rule} finding on {sid}")
+    want = (rule, el, step)
+    removed = False
+    for idx in range(len(items) - 1, -1, -1):
+        entry = items[idx]
+        if isinstance(entry, dict) and _dismissal_key(entry) == want:
+            del items[idx]
+            removed = True
+    if not removed:
+        raise OpError(f"no dismissed {rule} finding on {sid}")
+    if not items:
+        slide.pop("lint_dismissed", None)
+    suffix = (f" on {el}" if el else "") + (f" (step {step})" if step is not None else "")
+    return f"{_page(deck, sid)}: restored {rule}{suffix}"
 
 
 def op_set_template(deck, op):
@@ -2170,5 +2271,5 @@ OPS = {
     "promote_to_takeaway": op_promote_to_takeaway, "spill_to_appendix": op_spill_to_appendix, "split_steps": op_split_steps,
     "set_sections": op_set_sections, "add_section": op_add_section, "remove_section": op_remove_section,
     "add_point": op_add_point, "add_line": op_add_line, "set_level": op_set_level, "move_point": op_move_point, "set_body": op_set_body,
-    "move_section": op_move_section,
+    "move_section": op_move_section, "dismiss_lint": op_dismiss_lint, "restore_lint": op_restore_lint,
 }

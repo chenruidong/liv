@@ -11,7 +11,7 @@ Everything that two modules share. Python modules live in `src/liv/`, the web pa
  "dir": "/abs/deck/dir", "sha1": "...",
  "slides": [ {
    "id": "switching", "index": 3, "number": 4, "template": "figure", "hidden": false, "section": "acc", "point": null, "focus": null,
-   "title": "...", "notes": "markdown", "steps": 3, "extends": null,
+   "title": "...", "notes": "markdown", "steps": 3, "extends": null, "lint_dismissed": [],
    "sources": [{"id": "monkey", "source": "...", "recipe": null}],
    "elements": [
      {"id": "title", "role": "title", "kind": "text", "text": "...", "box": [48, 20, 864, 88], "pinned": false,
@@ -138,6 +138,8 @@ last first: what cannot be removed from that slide stays.
 | set_level | at, level, expect? | weekly decks, Tab / Shift-Tab in the editor: a body line to `level` 2 (a sub-bullet) or 1; on This week (`items.*`) a point to level 1 becomes a section after its own (the points below it go with it) and a section to level 2 becomes the last point of the section before it (its points follow); their empty point, overview and summary slides go and come with them, slides with content (or a point's Overview sentence) refuse; the summary ends `=> <new element id>` |
 | move_point | point, section?, after? | weekly decks, Option-Up / Option-Down or a drag on This week and Overview: the point into `section` (default its own) after its point `after` (none: first); its slides move with it, in their order, to where add_point would put them, and take the section; the summary ends `=> items.<section>.<point>` |
 | move_section | section, after? | weekly decks: the section after section `after` (none: first); its slides move as a block after the slides of the sections now before it (else before those after it, else after This week); the summary ends `=> items.<section>` |
+| dismiss_lint | slide, rule, el?, step?, level?, value?, src?, built?, count?, measured? | records or updates a dismissal entry in the slide's `lint_dismissed` list with the current rule baseline so routine edits stay dismissed while severity escalation, figure replacement, or worsening values re-surface |
+| restore_lint | slide, rule, el?, step? | removes the matching dismissal entry from the slide's `lint_dismissed` list (and removes the key when empty) |
 
 On a weekly slide `set_text` on a derived text (`title`, `items.*`, `points.*`) writes the deck's `sections`
 (model.weekly_text_path), so every slide showing it changes; a This week point renamed to the label of the point before
@@ -161,7 +163,7 @@ Every write (`Deck.save()`, used by the server, `op`, `callout`, `fig`, `fmt`) d
 
 - `GET /` editor, `GET /present` projector (loads `/web/remote/remote.js` and `SlideRemote.init`), `GET /print?steps=all|final&appendix=1|0&slides=a,b` print view,
   `GET /snapshot` all pages at scale 1 with `<pre id="layout">` holding the measured model, `GET /handout`.
-- `GET /api/deck` → `{"rev": n, "deck": <resolved>, "lint": [...], "findings": [...], "error": null|"...", "state": {...},
+- `GET /api/deck` → `{"rev": n, "deck": <resolved>, "lint": [...], "lint_dismissed": [...], "findings": [...], "error": null|"...", "state": {...},
   "state_open": bool, "dirty": bool, "git": {"branch": "...", "head": "...", "changed": bool} | null, "messages": [...],
   "storage": "html"|"yaml", "file": str, "filename": str, "external_conflict": bool, "recovery": {"at": str, "ops": int} | null,
   "untrusted": bool, "remote_configured": bool, "sidecar": str | null}`.
@@ -250,9 +252,13 @@ than the box; `drawn` is the image rectangle after `object-fit: contain`.
 
 ## 5. Lint (`lint.py`)
 
-`lint(resolved_deck, measured=None) -> list[dict]`, each `{"slide": id, "el": id|null, "rule": name, "level":
+`lint(resolved_deck, measured=None, *, include_dismissed=False) -> list[dict]`, each `{"slide": id, "el": id|null, "rule": name, "level":
 "error"|"warning"|"info", "value": any, "message": str, "fix": {"op": ..., ...}|null}` (plus `"step": int` when a
-finding scopes to one view of a multi-step slide, such as `words`). Rules and thresholds:
+finding scopes to one view of a multi-step slide, such as `words`). `lint.partition(resolved_deck, measured=None)`
+returns `(active, dismissed)`: findings matching a slide's `lint_dismissed` entry (same `rule`, `el`, `step`, not
+escalated in severity, same figure `src`/`built`, and not worsened beyond the rule's tolerance) move to `dismissed` and
+are excluded from `lint()` and `exit_code()`. Raster figures without DPI metadata (neither in the image nor `recipe.dpi`)
+stay silent on `figure_text` even when `recipe.min_font` is present, since physical width is unknown. Rules and thresholds:
 docs/DESIGN.md. Measured rules (`overflow`, `title_lines`) need `measured`; the rest work from the resolved deck. `words`
 counts visible audience text per view (build step `1..steps`, respecting `step` and `until`) and flags only views that
 exceed the budget. `min_pt` compares audience
@@ -275,7 +281,7 @@ so widget HTML does not inflate prose word counts.
 `export [TARGET] -o OUT.pdf [--final] [--no-appendix] [--handout]`,
 `export [TARGET] --html [-o OUT.html] [--public] [--no-remote] [--strip-notes] [--compact] [--system-fonts]`,
 `shot [TARGET] SLIDE -o OUT.png [--step N] [--scale 2]`, `show [TARGET] SLIDE [--json] [--no-provider]`, `outline [TARGET] [--json]`,
-`lint [TARGET] [--json] [--measure] [--slide SLIDE]` (exit 1 on errors), `check [TARGET] [--json]`, `fmt [TARGET] [--check]`,
+`lint [TARGET] [--json] [--measure] [--slide SLIDE] [--all]` (exit 1 on errors), `check [TARGET] [--json]`, `fmt [TARGET] [--check]`,
 `op [TARGET] JSON|-` (one op or a JSON list; `-` = JSON lines on stdin; `--dry-run` prints the diff),
 `fig [TARGET] SLIDE [--figure NAME] [--set K=V ...] [--unset K ...] [--reset] [--dry] [--no-control] [--edit [FILE]] [--undo [--force]] [--json]`,
 `new TARGET [--from FIGURES_DIR] [--title T] [--port P]` (when `TARGET` ends in `.html`/`.htm`, creates a starter `<html data-liv="2">` file directly with zero `.liv/` folder; otherwise creates a folder deck and writes `ld` and `.claude/launch.json`), `new DIR --weekly [--date D] [--previous DIR|none] [--title T] [--port P]` (P: the port in `.claude/launch.json`, default 8781),

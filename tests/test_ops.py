@@ -343,3 +343,36 @@ def test_extra_with_reserved_prefix_id_can_be_edited_and_removed(deck: Deck, tmp
     ops.apply(wdeck, {"op": "remove_element", "at": "tw/items.s1-copy", "expect": "Edited note"})
     assert "extras" not in reload(wdeck).doc["slides"][0]
     assert reload(wdeck).doc["sections"][0]["title"] == "One"
+
+
+def test_dismiss_and_restore_lint_ops(deck: Deck):
+    """dismiss_lint writes a compact per-slide record, updates in place on re-dismiss, prunes on remove_element, and
+    restore_lint removes it cleanly."""
+    ops.apply(deck, {"op": "add_element", "slide": "fig", "element": {
+        "id": "tiny", "type": "text", "text": "Small text", "box": [100, 100, 200, 40], "style": {"size": 12},
+    }})
+    msg = ops.apply(deck, {"op": "dismiss_lint", "slide": "fig", "rule": "min_pt", "el": "tiny"})
+    assert "dismissed min_pt on tiny" in msg
+    r = reload(deck)
+    assert r.doc["slides"][0]["lint_dismissed"] == [{"rule": "min_pt", "el": "tiny", "level": "error", "value": 12.0}]
+
+    # Re-dismissing after lowering font further updates the existing entry rather than duplicating it
+    ops.apply(deck, {"op": "set_style", "at": "fig/tiny", "style": {"size": 10}})
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "fig", "rule": "min_pt", "el": "tiny"})
+    r2 = reload(deck)
+    assert r2.doc["slides"][0]["lint_dismissed"] == [{"rule": "min_pt", "el": "tiny", "level": "error", "value": 10.0}]
+
+    # restore_lint removes the entry and drops the empty lint_dismissed key
+    msg2 = ops.apply(deck, {"op": "restore_lint", "slide": "fig", "rule": "min_pt", "el": "tiny"})
+    assert "restored min_pt on tiny" in msg2
+    assert "lint_dismissed" not in reload(deck).doc["slides"][0]
+    with pytest.raises(ops.OpError, match="no dismissed"):
+        ops.apply(deck, {"op": "restore_lint", "slide": "fig", "rule": "min_pt", "el": "tiny"})
+    with pytest.raises(ops.OpError, match="unknown lint rule"):
+        ops.apply(deck, {"op": "dismiss_lint", "slide": "fig", "rule": "not_a_rule"})
+
+    # Removing the element automatically prunes its dismissals
+    ops.apply(deck, {"op": "dismiss_lint", "slide": "fig", "rule": "min_pt", "el": "tiny"})
+    assert len(reload(deck).doc["slides"][0]["lint_dismissed"]) == 1
+    ops.apply(deck, {"op": "remove_element", "at": "fig/tiny"})
+    assert "lint_dismissed" not in reload(deck).doc["slides"][0]

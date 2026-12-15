@@ -36,7 +36,9 @@ RULES = ("words", "overflow", "min_pt", "title_lines", "label_not_claim", "takea
 WEEKLY_RULES = ("overflow", "min_pt", "title_lines", "figure_text", "too_many", "missing_source", "stale_figure",
                 "bullet_words", "one_new_thing", "first_build_text", "figure_fit", "figure_checklist",
                 "widget_bounds", "widget_empty", "widget_syntax")
+ALL_RULES = tuple(dict.fromkeys(RULES + WEEKLY_RULES))
 LEVELS = ("error", "warning", "info")
+LEVEL_RANK = {"error": 0, "warning": 1, "info": 2}
 
 #: Text roles that are projected but never count toward the word budget (they are also floor-exempt by default).
 AUDIENCE_EXEMPT_ROLES = ("cite", "number")
@@ -52,12 +54,41 @@ POINTS_PER_INCH = 72.0
 
 
 # ======================================================================================================= public ===
-def lint(resolved_deck: dict, measured: dict | None = None) -> list[Finding]:
-    """Every finding on the deck, in slide order and rule order within a slide.
+def partition(resolved_deck: dict, measured: dict | None = None) -> tuple[list[Finding], list[Finding]]:
+    """Split every finding on the deck into ``(active, dismissed)`` in slide order and rule order within a slide.
 
     ``measured`` is the layout the browser posted (``{"slides": {sid: {"elements": {eid: {...}}}}}``); without it the
-    measured rules are skipped or fall back to a heuristic (see ``title_lines``).
+    measured rules are skipped or fall back to a heuristic (see ``title_lines``).  A finding that matches one of its
+    slide's ``lint_dismissed`` entries (and has not escalated in severity, changed figure file, or worsened beyond the
+    rule's tolerance) moves to ``dismissed`` instead of ``active``.
     """
+    theme = theme_mod.merge(theme_mod.DEFAULTS, resolved_deck.get("theme") or {})
+    measured_slides = (measured or {}).get("slides") or {}
+    rules = _WEEKLY if resolved_deck.get("kind") == "weekly" else _RULES
+    active: list[Finding] = []
+    dismissed: list[Finding] = []
+    for slide in resolved_deck.get("slides") or []:
+        if not isinstance(slide, dict) or slide.get("hidden"):
+            continue
+        measured_elements = (measured_slides.get(str(slide.get("id"))) or {}).get("elements") or {}
+        ctx = _Slide(slide, theme, theme["budgets"], measured_elements)
+        entries = [d for d in (slide.get("lint_dismissed") or []) if isinstance(d, dict)]
+        for rule in rules:
+            for finding in rule(ctx):
+                if entries and any(_matches_dismissal(entry, finding, ctx) for entry in entries):
+                    dismissed.append(finding)
+                else:
+                    active.append(finding)
+    return active, dismissed
+
+
+def lint(resolved_deck: dict, measured: dict | None = None, *, include_dismissed: bool = False) -> list[Finding]:
+    """Every active finding on the deck, in slide order and rule order within a slide.
+
+    When ``include_dismissed`` is true, dismissed findings are returned alongside active ones.
+    """
+    if not include_dismissed:
+        return partition(resolved_deck, measured)[0]
     theme = theme_mod.merge(theme_mod.DEFAULTS, resolved_deck.get("theme") or {})
     measured_slides = (measured or {}).get("slides") or {}
     rules = _WEEKLY if resolved_deck.get("kind") == "weekly" else _RULES
@@ -70,6 +101,70 @@ def lint(resolved_deck: dict, measured: dict | None = None) -> list[Finding]:
         for rule in rules:
             findings.extend(rule(ctx))
     return findings
+
+
+def dismissal_entry(
+    resolved_deck: dict,
+    slide_id: str,
+    rule: str,
+    el: str | None = None,
+    step: int | None = None,
+    measured: dict | None = None,
+    overrides: dict | None = None,
+) -> dict[str, Any]:
+    """Build the compact ``lint_dismissed`` record to store on ``slide_id`` for ``(rule, el, step)``.
+
+    Captures the currently firing finding's severity and rule-specific baseline (printed pt, font pt, overflow excess,
+    word count, figure ``src``, etc.) so routine edits keep the dismissal valid while worse or materially different
+    errors re-surface.  Explicit fields in ``overrides`` fill in when a measured finding has not reached the server yet.
+    """
+    entry: dict[str, Any] = {"rule": str(rule)}
+    if el is not None:
+        entry["el"] = str(el)
+    if step is not None:
+        entry["step"] = int(step)
+    slide = next((s for s in (resolved_deck.get("slides") or []) if isinstance(s, dict) and str(s.get("id")) == str(slide_id)), None)
+    matched: Finding | None = None
+    ctx: _Slide | None = None
+    if slide is not None:
+        theme = theme_mod.merge(theme_mod.DEFAULTS, resolved_deck.get("theme") or {})
+        measured_elements = ((measured or {}).get("slides") or {}).get(str(slide_id), {}).get("elements") or {}
+        ctx = _Slide(slide, theme, theme["budgets"], measured_elements)
+        rules = _WEEKLY if resolved_deck.get("kind") == "weekly" else _RULES
+        for fn in rules:
+            for f in fn(ctx):
+                if (f.get("rule") == rule
+                        and (f.get("el") or None) == (el or None)
+                        and f.get("step") == (int(step) if step is not None else None)):
+                    matched = f
+                    break
+            if matched is not None:
+                break
+    if matched is not None and ctx is not None:
+        entry["level"] = matched["level"]
+        val = _baseline_value(matched, ctx)
+        if val is not None:
+            entry["value"] = val
+        if rule == "title_lines" and _number((ctx.measured.get("title") or {}).get("lines")) is not None:
+            entry["measured"] = True
+        if rule == "one_new_thing" and _number(matched.get("value")) is not None:
+            entry["count"] = _one_new_thing_count(ctx, int(matched["value"]))
+        el_obj = ctx.by_id(str(el)) if el else None
+        if el_obj is not None and el_obj.get("kind") == "image" and el_obj.get("src"):
+            entry["src"] = str(el_obj["src"])
+            if rule == "stale_figure":
+                built = ((el_obj.get("cache") or {}).get("built") if isinstance(el_obj.get("cache"), dict) else None)
+                if built:
+                    entry["built"] = str(built)
+    elif ctx is not None and el:
+        el_obj = ctx.by_id(str(el))
+        if el_obj is not None and el_obj.get("kind") == "image" and el_obj.get("src"):
+            entry["src"] = str(el_obj["src"])
+    if isinstance(overrides, dict):
+        for key in ("level", "value", "src", "built", "count", "measured"):
+            if key in overrides and overrides[key] is not None and key not in entry:
+                entry[key] = overrides[key]
+    return entry
 
 
 def summary(findings: list[Finding]) -> dict[str, int]:
@@ -94,11 +189,12 @@ def exit_code(findings: list[Finding]) -> int:
 def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
     """The size, in printed points, of the text inside an image element once it is scaled into its box.
 
-    ``figure_width_in = w_px / dpi`` (dpi from the file, else 100 for a raster and 72 for an SVG, whose ``natural`` is
-    in user units); a ``crop`` narrows the drawn part of the image accordingly.  The text size inside the file is
-    ``recipe.min_font`` when the figure carries a recipe that states it, else ``default_pt`` (the theme's
+    ``figure_width_in = w_px / dpi`` (dpi from the file or ``recipe.dpi`` for a raster, and 72 for an SVG, whose
+    ``natural`` is in user units); a ``crop`` narrows the drawn part of the image accordingly.  The text size inside
+    the file is ``recipe.min_font`` when the figure carries a recipe that states it, else ``default_pt`` (the theme's
     ``png_default_pt``).  ``printed_pt = text_pt * box_w / (figure_width_in * 72)``.  None when the image's natural
-    size is unknown (missing or unreadable file) or the element has no box.
+    size is unknown (missing or unreadable file), when a raster has no DPI metadata (so physical width is unknown), or
+    when the element has no box.
     """
     natural = element.get("natural")
     box = element.get("box")
@@ -121,13 +217,21 @@ def figure_printed_pt(element: dict, default_pt: float = 10.0) -> float | None:
         min_font = _number(recipe.get("min_font"))
         if min_font and min_font > 0:
             stated = text_pt = min_font
+        if not dpi or dpi <= 0:
+            recipe_dpi = _number(recipe.get("dpi"))
+            if recipe_dpi and recipe_dpi > 0:
+                dpi = recipe_dpi
     # Without a recipe, the file's dpi is the only clue to its text size.  matplotlib writes the dpi it drew at
     # (100 by default); an image pulled out of a PDF, a screenshot or a photo carries 72 dpi or nothing, and its text
     # size is unknown, so the rule stays silent rather than guess (calibrated 2026-10-06 on the talk's figures).
     if stated is None and (svg or not dpi or dpi <= 72.5):
         return None
+    # A raster without DPI metadata has unknown physical width even when recipe.min_font is stated; guessing 100 dpi
+    # turns high-resolution 3D renders / retina screenshots into bogus single-digit pt errors.
+    if not svg and (not dpi or dpi <= 0):
+        return None
     if not dpi or dpi <= 0:
-        dpi = SVG_DPI if svg else RASTER_DEFAULT_DPI
+        dpi = SVG_DPI
     width_px *= _crop_fraction(element.get("crop"))
     width_in = width_px / dpi
     return text_pt * float(box[2]) / (width_in * POINTS_PER_INCH)
@@ -753,6 +857,151 @@ _RULES = (_rule_words, _rule_overflow, _rule_min_pt, _rule_title_lines, _rule_la
 _WEEKLY = (_rule_overflow, _rule_min_pt, _rule_title_lines, _rule_figure_text, _rule_too_many, _rule_missing_source,
            _rule_stale_figure, _rule_bullet_words, _rule_one_new_thing, _rule_first_build_text, _rule_figure_fit,
            _rule_figure_checklist, _rule_widget_bounds, _rule_widget_empty, _rule_widget_syntax)
+
+
+# =================================================================================================== dismissals ===
+def _overflow_excess(s: _Slide, el_id: str | None) -> float | None:
+    if not el_id:
+        return None
+    m = s.measured.get(str(el_id)) or {}
+    content_h = _number(m.get("content_h"))
+    if content_h is None:
+        return None
+    el = s.by_id(str(el_id))
+    box = m.get("box") or (el.get("box") if el else None)
+    box_h = _number(box[3]) if isinstance(box, (list, tuple)) and len(box) == 4 else None
+    if box_h is not None:
+        return round(max(0.0, content_h - box_h), 1)
+    return round(content_h, 1)
+
+
+def _widget_overshoot(s: _Slide, box: Any) -> float | None:
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    nums = [_number(v) for v in box]
+    if any(v is None for v in nums):
+        return None
+    x, y, bw, bh = nums  # type: ignore[misc]
+    assert x is not None and y is not None and bw is not None and bh is not None
+    page_w, page_h = (s.theme.get("page") or theme_mod.PAGE)[:2]
+    return round(max(0.0, -x, -y, x + bw - float(page_w), y + bh - float(page_h)), 1)
+
+
+def _one_new_thing_count(s: _Slide, step: int) -> int:
+    figs = sum(1 for e in s.figures() if int(e.get("step") or 1) == step)
+    lines = sum(1 for e in _bullets(s) if int(e.get("step") or 1) == step)
+    return figs + lines
+
+
+def _baseline_value(finding: Finding, s: _Slide) -> Any:
+    rule = finding.get("rule")
+    if rule == "overflow":
+        excess = _overflow_excess(s, finding.get("el"))
+        return excess if excess is not None else finding.get("value")
+    if rule == "widget_bounds":
+        over = _widget_overshoot(s, finding.get("value"))
+        return over if over is not None else finding.get("value")
+    return finding.get("value")
+
+
+def _matches_dismissal(entry: dict, finding: Finding, s: _Slide) -> bool:
+    """Whether ``entry`` suppresses ``finding`` on ``s``.
+
+    Identity (``rule``, ``el``, ``step``) must match.  A dismissal never suppresses a finding that escalated in
+    severity (e.g. warning -> error), moved to a different figure ``src`` or cache build, or worsened past the rule's
+    tolerance.
+    """
+    if entry.get("rule") != finding.get("rule"):
+        return False
+    if (entry.get("el") or None) != (finding.get("el") or None):
+        return False
+    e_step = entry.get("step")
+    f_step = finding.get("step")
+    try:
+        e_step_n = int(e_step) if e_step is not None else None
+    except (TypeError, ValueError):
+        return False
+    f_step_n = int(f_step) if f_step is not None else None
+    if e_step_n != f_step_n:
+        return False
+
+    e_level = entry.get("level")
+    f_level = finding.get("level")
+    if e_level in LEVEL_RANK and f_level in LEVEL_RANK and LEVEL_RANK[f_level] < LEVEL_RANK[e_level]:
+        return False
+
+    el_obj = s.by_id(str(finding["el"])) if finding.get("el") else None
+    if entry.get("src") is not None:
+        if el_obj is None or str(el_obj.get("src") or "") != str(entry["src"]):
+            return False
+    if entry.get("built") is not None:
+        cur_built = str(((el_obj or {}).get("cache") or {}).get("built") or "") if isinstance((el_obj or {}).get("cache"), dict) else ""
+        if cur_built != str(entry["built"]):
+            return False
+
+    base = entry.get("value")
+    if base is None:
+        return True
+
+    rule = finding["rule"]
+    if rule == "figure_text":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur < b - 0.5)
+    if rule == "min_pt":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur < b)
+    if rule == "overflow":
+        cur = _overflow_excess(s, finding.get("el"))
+        b = _number(base)
+        return not (cur is not None and b is not None and cur > b + 4.0)
+    if rule == "words":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur > b + 5)
+    if rule == "bullet_words":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur > b + 3)
+    if rule == "title_lines":
+        cur_measured = _number((s.measured.get("title") or {}).get("lines")) is not None
+        base_measured = bool(entry.get("measured"))
+        cur, b = _number(finding.get("value")), _number(base)
+        if cur is not None and b is not None:
+            if cur_measured:
+                return cur <= b if base_measured else cur <= 3
+            return True if base_measured else cur <= b + 2
+        return True
+    if rule == "figure_area":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur < b - 0.05)
+    if rule == "too_many":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur > b)
+    if rule == "takeaway_step":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and cur < b)
+    if rule == "figure_fit":
+        cur, b = _number(finding.get("value")), _number(base)
+        return not (cur is not None and b is not None and abs(cur - 1.0) > abs(b - 1.0) + 0.08)
+    if rule == "figure_checklist":
+        if isinstance(finding.get("value"), list) and isinstance(base, list):
+            return set(finding["value"]) <= set(base)
+        return True
+    if rule == "stale_figure":
+        return finding.get("value") == base
+    if rule == "one_new_thing":
+        cur, b = _number(finding.get("value")), _number(base)
+        if cur is not None and b is not None and int(cur) != int(b):
+            return False
+        base_count = _number(entry.get("count"))
+        if base_count is not None and cur is not None and _one_new_thing_count(s, int(cur)) > base_count:
+            return False
+        return True
+    if rule == "widget_bounds":
+        cur = _widget_overshoot(s, finding.get("value"))
+        b = _number(base)
+        return not (cur is not None and b is not None and cur > b + 4.0)
+    if rule == "widget_syntax":
+        return str(finding.get("value") or "") == str(base)
+    return True
 
 
 # ====================================================================================================== helpers ===

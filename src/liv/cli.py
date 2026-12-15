@@ -768,13 +768,14 @@ def cmd_lint(a):
                 _api_post(running, "/api/layout", measured)
             except Exception:                           # noqa: BLE001
                 pass
-        findings = lint.lint(resolved, measured)
+        findings, dismissed = lint.partition(resolved, measured)
         if a.slide:
             try:
                 sid = figs.resolve(resolved, a.slide, deck_dir=Path(payload.get("dir") or target.parent)).slide["id"]
             except figs.FigError as error:
                 raise SystemExit(f"liv: {error}") from None
             findings = [f for f in findings if f["slide"] == sid]
+            dismissed = [f for f in dismissed if f["slide"] == sid]
     else:
         deck = _deck(a.dir)
         resolved = deck.resolved()
@@ -790,18 +791,27 @@ def cmd_lint(a):
             finally:
                 if bg:
                     bg.close()
-        findings = lint.lint(resolved, measured)
+        findings, dismissed = lint.partition(resolved, measured)
         if a.slide:
             sid = _slide(deck, a.slide)["id"]
             findings = [f for f in findings if f["slide"] == sid]
+            dismissed = [f for f in dismissed if f["slide"] == sid]
     if a.json:
-        print(json.dumps({"findings": findings, "summary": lint.summary(findings), "measured": measured is not None}, ensure_ascii=False, indent=1))
+        out = {"findings": findings, "summary": lint.summary(findings), "measured": measured is not None}
+        if dismissed or getattr(a, "all", False):
+            out["dismissed"] = dismissed
+        print(json.dumps(out, ensure_ascii=False, indent=1))
     else:
         for f in findings:
             loc = f["el"] or (f"step {f['step']}" if f.get("step") is not None else "")
             print(f"{f['level']:<7} {f['slide'] or '-':<20} {loc:<16} {f['rule']:<16} {f['message']}")
+        if getattr(a, "all", False):
+            for f in dismissed:
+                loc = f["el"] or (f"step {f['step']}" if f.get("step") is not None else "")
+                print(f"[dismissed] {f['level']:<7} {f['slide'] or '-':<20} {loc:<16} {f['rule']:<16} {f['message']}")
         s = lint.summary(findings)
-        print(f"{s['errors']} error(s), {s['warnings']} warning(s), {s['info']} note(s)" + ("" if measured else "  (not measured: run with --measure for overflow)"))
+        d_note = f", {len(dismissed)} dismissed" if dismissed else ""
+        print(f"{s['errors']} error(s), {s['warnings']} warning(s), {s['info']} note(s){d_note}" + ("" if measured else "  (not measured: run with --measure for overflow)"))
     sys.exit(lint.exit_code(findings))
 
 
@@ -1750,7 +1760,7 @@ def main(argv=None) -> None:
     s.add_argument("--pad", type=float, default=3.0, help="pt around the region (default 3)"); s.add_argument("--id")
     s = add("outline", cmd_outline, "titles, takeaways and lint per slide"); s.add_argument("--json", action="store_true")
     s = add("lint", cmd_lint, "communication lint (exit 1 on errors)")
-    s.add_argument("--json", action="store_true"); s.add_argument("--measure", action="store_true", help="measure text in headless Chrome first"); s.add_argument("--slide")
+    s.add_argument("--json", action="store_true"); s.add_argument("--measure", action="store_true", help="measure text in headless Chrome first"); s.add_argument("--slide"); s.add_argument("--all", action="store_true", help="also list dismissed findings")
     s = add("check", cmd_check, "schema and file checks"); s.add_argument("--json", action="store_true")
     s = add("fmt", cmd_fmt, "rewrite deck.yaml in canonical form"); s.add_argument("--check", action="store_true")
     s = add("op", cmd_op, "apply one op, a JSON list, or JSON lines from stdin (-)")

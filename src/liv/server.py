@@ -231,17 +231,25 @@ def _when(text) -> dt.datetime | None:
     return when if when.tzinfo else when.astimezone()
 
 
-def _lint(resolved: dict, measured: dict | None) -> list[dict]:
+def _lint_partition(resolved: dict, measured: dict | None) -> tuple[list[dict], list[dict]]:
     try:
         from . import lint as lint_mod
     except ImportError:                                 # the lint module is optional while it is being written
-        return []
+        return [], []
     try:
-        return lint_mod.lint(resolved, measured)
+        return lint_mod.partition(resolved, measured)
     except Exception as error:                          # noqa: BLE001 - a lint bug must never take the editor down
         traceback.print_exc()
-        return [{"slide": None, "el": None, "rule": "lint_error", "level": "warning", "value": None,
-                 "message": f"lint failed: {type(error).__name__}: {error}", "fix": None}]
+        return ([{"slide": None, "el": None, "rule": "lint_error", "level": "warning", "value": None,
+                  "message": f"lint failed: {type(error).__name__}: {error}", "fix": None}], [])
+
+
+def _lint(resolved: dict, measured: dict | None) -> list[dict]:
+    return _lint_partition(resolved, measured)[0]
+
+
+def _lint_key(active: list[dict], dismissed: list[dict]) -> str:
+    return json.dumps({"lint": active, "dismissed": dismissed}, sort_keys=True)
 
 
 def _default_close_grace() -> float | None:
@@ -588,7 +596,7 @@ class Session:
                         self.recovery_draft = None
                         self._clear_recovery_draft(clear_assets=True)
                     if self.measured is None:
-                        self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
+                        self.last_lint = _lint_key(*_lint_partition(self.deck.resolved(), None))
                 except DeckError as error:
                     self.error = str(error)
                 except OSError as error:
@@ -606,7 +614,7 @@ class Session:
                 self.recovery_draft = None
                 self.untrusted = False
                 if self.measured is None:                   # the lint before any measurement: the first layout post
-                    self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)   # bumps only if it adds
+                    self.last_lint = _lint_key(*_lint_partition(self.deck.resolved(), None))   # bumps only if it adds
             except DeckError as error:
                 self.error, self.bad_text = str(error), text
             except OSError as error:
@@ -691,8 +699,9 @@ class Session:
         with self.lock:
             resolved = self.deck.resolved() if self.deck is not None else {"slides": [], "theme": {}, "agenda": [], "meta": {}}
             findings = [f.as_dict() for f in (self.deck.findings if self.deck is not None else [])]
+            active_lint, dismissed_lint = _lint_partition(resolved, self.measured) if self.deck else ([], [])
             return {
-                "rev": self.rev.rev, "deck": resolved, "lint": _lint(resolved, self.measured) if self.deck else [],
+                "rev": self.rev.rev, "deck": resolved, "lint": active_lint, "lint_dismissed": dismissed_lint,
                 "findings": findings, "error": self.error, "state": self.state, "state_open": self.state_open(),
                 "can_undo": bool(self.undo), "can_redo": bool(self.redo), "git": self.git_info(),
                 "messages": self.rev.messages[-12:], "dir": str(self.dir), "file": str(self.path),
@@ -753,8 +762,12 @@ class Session:
                     raise HttpError(409, f"{self.path.name} does not load: {self.error}")
                 before_doc = json.dumps(self.deck.plain(), ensure_ascii=False)
                 before_assets = dict(self.deck.assets)
+                exec_ops = [
+                    ({**o, "_measured": self.measured} if isinstance(o, dict) and o.get("op") == "dismiss_lint" and self.measured else o)
+                    for o in ops_list
+                ]
                 try:
-                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                    summaries = ops_mod.apply_all(self.deck, exec_ops)
                 except ops_mod.OpError as error:
                     self.deck.doc = _to_ruamel(json.loads(before_doc))
                     self.deck.assets = dict(before_assets)
@@ -783,8 +796,12 @@ class Session:
                 if self.deck is None or self.error:
                     raise HttpError(409, f"deck.yaml does not load, so nothing is written until it is fixed: {self.error}")
                 before = self.deck.text
+                exec_ops = [
+                    ({**o, "_measured": self.measured} if isinstance(o, dict) and o.get("op") == "dismiss_lint" and self.measured else o)
+                    for o in ops_list
+                ]
                 try:
-                    summaries = ops_mod.apply_all(self.deck, ops_list)
+                    summaries = ops_mod.apply_all(self.deck, exec_ops)
                 except ops_mod.OpError as error:
                     raise HttpError(409, str(error)) from None
                 try:
@@ -1275,13 +1292,13 @@ class Session:
             merged["slides"] = {**((self.measured or {}).get("slides") or {}), **measured["slides"]}
             self.measured = merged
             self._write_json("layout.json", merged)
-            findings = _lint(self.deck.resolved(), self.measured) if self.deck else []
+            findings, dismissed = _lint_partition(self.deck.resolved(), self.measured) if self.deck else ([], [])
             self._write_json("lint.json", findings)
-            key = json.dumps(findings, sort_keys=True)
+            key = _lint_key(findings, dismissed)
             if key != self.last_lint:
                 self.last_lint = key
                 self.rev.bump()
-            return {"lint": findings}
+            return {"lint": findings, "lint_dismissed": dismissed}
 
     def remote_info(self) -> dict:
         with self.lock:
@@ -1609,7 +1626,7 @@ class Session:
             self.written_sha = hashlib.sha1(self.deck.text.encode("utf-8")).hexdigest()
             self.untrusted = False
             self._sync_folder_html_on_open()
-        self.last_lint = json.dumps(_lint(self.deck.resolved(), None), sort_keys=True)
+        self.last_lint = _lint_key(*_lint_partition(self.deck.resolved(), None))
         self.watcher.resync()
         _update_registry(self)
         self.rev.bump(bump_reason or f"opened {self.path.name}", kind=bump_kind)

@@ -154,8 +154,15 @@ a.btn { color: inherit; text-decoration: none; }
 :is(#lint-pop, #lint-pane) .lp-rule { color: var(--ui-muted); } :is(#lint-pop, #lint-pane) .lp-on { margin-left: auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(#lint-pop, #lint-pane) .lp-msg { line-height: 1.45; overflow-wrap: anywhere; }
 :is(#lint-pop, #lint-pane) .lp-fix { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+:is(#lint-pop, #lint-pane) .lp-dismiss { margin-left: auto; color: var(--ui-muted); }
+:is(#lint-pop, #lint-pane) .lp-dismiss:hover { color: var(--ui-ink); }
 #lint-pane .lpn-agent { border-color: #9fd4de; color: var(--ui-accent); background: #f3fafb; }
 #lint-pane .lpn-agent:hover { background: var(--ui-accent-soft); border-color: var(--ui-accent); }
+#lint-pane .lpn-dismissed { border-top: 1px solid var(--ui-line); margin-top: 6px; }
+#lint-pane .lpn-dismissed > summary { padding: 8px 14px; font-size: 12px; font-weight: 600; color: var(--ui-muted); cursor: pointer; user-select: none; background: #fafbfc; }
+#lint-pane .lpn-dismissed > summary:hover { color: var(--ui-ink); }
+#lint-pane .lpn-dismissed-item { padding: 8px 14px; border-top: 1px solid #eef0f3; opacity: .78; }
+#lint-pane .lpn-dismissed-item:hover { opacity: 1; background: #fafbfc; }
 #lint-pop .lp-foot { padding: 7px 14px 9px; font-size: 11.5px; color: var(--ui-muted); }
 /* the top-bar count is the pane's button; the pane is a column of its own, between the stage and Properties */
 #lint-sum { border: 0; cursor: pointer; }

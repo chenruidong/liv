@@ -730,6 +730,7 @@ def _strip_notes_from_doc(doc_payload: dict) -> None:
         slide.pop("notes", None)
         slide.pop("source", None)
         slide.pop("recipe", None)
+        slide.pop("lint_dismissed", None)
         if isinstance(slide.get("figure"), dict):
             slide["figure"].pop("source", None)
             slide["figure"].pop("recipe", None)
@@ -749,6 +750,7 @@ def _strip_notes_from_resolved(resolved_payload: dict) -> None:
             continue
         slide["notes"] = ""
         slide["sources"] = []
+        slide["lint_dismissed"] = []
         for el in slide.get("elements") or []:
             if not isinstance(el, dict):
                 continue

@@ -495,6 +495,14 @@ class Deck:
                 for holder in list(_figures(slide)) + list(slide.get("extras") or []):
                     if isinstance(holder, dict) and key in holder and not (isinstance(holder[key], int) and holder[key] >= 1):
                         out.append(Finding("error", f"{key} must be an integer >= 1", sid, _line(holder)))
+            dismissed = slide.get("lint_dismissed")
+            if dismissed is not None:
+                if not isinstance(dismissed, list):
+                    out.append(Finding("error", "`lint_dismissed` must be a list of mappings with `rule`", sid, _line(slide)))
+                else:
+                    for item in dismissed:
+                        if not isinstance(item, dict) or not str(item.get("rule") or "").strip():
+                            out.append(Finding("error", "each `lint_dismissed` entry needs a `rule`", sid, _line(item) or _line(slide)))
         return out
 
     def _check_files_keys(self) -> list[Finding]:
@@ -789,6 +797,8 @@ class Deck:
             bg_aid = self._asset_id(bg["image"])
             if bg_aid:
                 bg["asset_id"] = bg_aid
+        dismissed_raw = s.get("lint_dismissed")
+        lint_dismissed = [dict(d) for d in dismissed_raw if isinstance(d, dict)] if isinstance(dismissed_raw, list) else []
         return {
             "id": str(s.get("id") or f"slide{index + 1}"), "index": index, "number": number, "template": template,
             "hidden": bool(s.get("hidden")), "section": s.get("section"), "point": s.get("point"), "focus": s.get("focus"),
@@ -798,6 +808,7 @@ class Deck:
             "notes": _text(s.get("notes")), "steps": max(steps_seen),
             "sources": [{"id": str(f.get("id") or "figure"), "source": f.get("source"), "recipe": f.get("recipe")} for f in _figures(s)],
             "elements": elements, "extends": s.get("extends"),
+            "lint_dismissed": lint_dismissed,
         }
 
     def _resolve_weekly(self, s: dict, template: str, add, sections: list[dict]) -> None:
@@ -1196,6 +1207,7 @@ def _extend(raw: dict, by_id: dict, seen: set) -> dict:
     if base_id is None or str(base_id) not in by_id or str(base_id) in seen:
         return {k: v for k, v in raw.items() if v is not None or k == "takeaway"}
     merged = copy.deepcopy(_extend(by_id[str(base_id)], by_id, seen | {str(base_id)}))
+    merged.pop("lint_dismissed", None)
     for key, value in raw.items():
         if key == "extends":
             continue
