@@ -15,6 +15,12 @@ present.
 
 *Built-in Agent Mode (`⌘J`): select an element, type a change directly to the agent, and watch live, undoable edits appear in ~2 seconds.*
 
+<p align="center">
+  <img src="docs/mobile-review.gif" alt="Liv mobile review running parallel multi-agent edits across slides on iOS" width="340">
+</p>
+
+*Mobile review & Lite mode (`⇧⌘L`, automatic on iOS): tap elements (or **Multi** to select several), switch slides to run parallel agent edits in background tabs, and review live undoable updates from your phone.*
+
 ## Install
 
 Needs macOS/Linux with Python 3.11+ and a Chromium-family browser (Google Chrome, Chromium, Edge, or Brave) for PDF export and HTML import. Set `LIV_CHROME` to override browser detection.
@@ -211,7 +217,7 @@ src/liv/
   cli.py         the `liv` command
   web/           index.html (editor), present.html, print.html, handout.html; js/render.js, js/widgets.js, js/editor.js,
                  js/chat.js; remote/; css/; fonts/ (WOFF2 + TTF, OFL); agent guides
-docs/            DESIGN.md (decisions), CONTRACT.md (shapes), agent-mode.png
+docs/            DESIGN.md (decisions), CONTRACT.md (shapes), agent-mode.png, mobile-review.gif
 tests/           pytest suite, including Playwright UI tests
 ```
 
