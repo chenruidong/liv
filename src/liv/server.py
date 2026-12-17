@@ -301,7 +301,8 @@ class Session:
         self._closed: bool = False
         self.state_seq = 0                              # moves when the record or its page's being open does (wait)
         self.agent_seq = 0                              # moves when the built-in agent chat streams or finishes
-        self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply, log_path=self._agent_log_path)
+        self.agent = agent_mod.AgentRunner(self._agent_moved, apply_ops=self.apply, log_path=self._agent_log_path,
+                                           tasks_path=self._agent_tasks_path)
         self.measured = None                            # a browser posts the measured layout after its first render
         self.last_lint: str | None = None
         self.port: int | None = None
@@ -350,6 +351,7 @@ class Session:
             self.recovery_dir = None
 
         self.state = self._read_json("state.json") or {}   # what the editor has selected (set_state, `liv sel`)
+        self.agent.restore()                                # the agent's chat tabs from the last run (agent-tasks.json)
         self.watcher = Watcher(self.roots, self.on_files_changed, interval=0.3)
         if self.storage == "html" and auto_import and not htmldoc.has_liv_marker(self.path):
             self._start_auto_import(self.path)
@@ -1159,6 +1161,10 @@ class Session:
         state_dir = getattr(self, "state_dir", None)
         return (state_dir / "agent-log.jsonl") if state_dir is not None else None
 
+    def _agent_tasks_path(self) -> Path | None:
+        state_dir = getattr(self, "state_dir", None)
+        return (state_dir / "agent-tasks.json") if state_dir is not None else None
+
     def agent_context(self) -> dict:
         return agent_mod.describe_live_context(self)
 
@@ -1592,12 +1598,15 @@ class Session:
         self.deck = new_deck
         self.storage = new_deck.storage
         self.path = new_deck.path.resolve()
-        if prev_path is not None and self.path != prev_path:
-            self.agent.reset()
+        switched_deck = prev_path is not None and self.path != prev_path
+        if switched_deck:
+            self.agent.reset(persist=False)
         self.sidecar = new_deck.sidecar
         self.dir = (self.sidecar if self._has_sidecar() else self.path.parent) if self.storage == "html" else new_deck.dir.resolve()
         self.state_dir = state_dir_for(self.path if self.storage == "html" else self.dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        if switched_deck:
+            self.agent.restore(force=True)
         self.recovery_dir = _recovery_dir_for(self.path) if self.storage == "html" else None
         self.state = self._read_json("state.json") or {}
         self.measured = None
@@ -2482,6 +2491,7 @@ def build_app(session: Session) -> App:
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         finally:
+            handler.close_connection = True                 # an SSE stream ends at EOF; close the socket on return
             if tab:
                 session.page_stream(tab, False)
             else:

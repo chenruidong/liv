@@ -54,7 +54,7 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
   const closeBtn = $("agent-close");
 
   if (!panel || !btn) {
-    return { update() {}, toggle() {}, setSelection() {}, handleSlideSwitch() {}, newTask() {}, sendPrompt: async () => false, isOpen: () => false };
+    return { update() {}, refresh() {}, toggle() {}, setSelection() {}, handleSlideSwitch() {}, newTask() {}, sendPrompt: async () => false, isOpen: () => false };
   }
 
   let state = {
@@ -899,6 +899,7 @@ export function initAgentChat({ post, onToggle, toast, flushState }) {
 
   return {
     update,
+    refresh: fetchState,
     toggle,
     openJobs: () => toggle(true, { jobs: true }),
     setSelection,
