@@ -1168,12 +1168,20 @@ class AgentRunner:
         on_change: Callable[[], None],
         apply_ops: Callable[[list[dict[str, Any]]], dict] | None = None,
         log_path: Path | str | Callable[[], Path | str | None] | None = None,
+        tasks_path: Path | str | Callable[[], Path | str | None] | None = None,
     ):
         self._lock = threading.RLock()
         self._on_change = on_change
         self._apply_ops = apply_ops
         self._log_path = log_path
         self._log_lock = threading.Lock()
+        # The task tabs (each chat, its messages and its CLI session ids) are saved to ``tasks_path`` shortly after
+        # every change and on close, and read back by ``restore()``, so a restarted editor keeps its chats. Nothing is
+        # saved before ``restore()`` has run, so a fresh runner never overwrites the saved tabs with its empty one.
+        self._tasks_path = tasks_path
+        self._save_lock = threading.Lock()
+        self._save_timer: threading.Timer | None = None
+        self._restored = False
         self._choices: dict[str, Any] = load_choices()  # the panel's agent, model and effort (cache dir)
         self.active_agent: str | None = self._choices.get("agent")
         self._tasks: dict[str, _AgentTask] = {}
@@ -1289,10 +1297,117 @@ class AgentRunner:
         return {"ok": True, "closed": tid, "active_task_id": active_id}
 
     def _notify(self) -> None:
+        self._schedule_save()
         try:
             self._on_change()
         except Exception:  # noqa: BLE001
             pass
+
+    # ------------------------------------------------------------------------------------- saved task tabs ---
+    def _resolve_tasks_path(self) -> Path | None:
+        raw = self._tasks_path() if callable(self._tasks_path) else self._tasks_path
+        return Path(raw) if raw else None
+
+    def _schedule_save(self, delay: float = 0.5) -> None:
+        if not self._restored or self._tasks_path is None:
+            return
+        with self._save_lock:
+            if self._save_timer is not None:
+                return
+            timer = threading.Timer(delay, self._save_scheduled)
+            timer.daemon = True
+            self._save_timer = timer
+        timer.start()
+
+    def _save_scheduled(self) -> None:
+        with self._save_lock:
+            self._save_timer = None
+        self.save_tasks()
+
+    def save_tasks(self) -> None:
+        """Write every task tab (title, messages, CLI session ids, status) to the tasks file, atomically."""
+        if not self._restored:
+            return
+        path = self._resolve_tasks_path()
+        if path is None:
+            return
+        with self._lock:
+            tasks = [{
+                "id": t.id, "title": t.title, "custom_title": t.custom_title, "created_at": t.created_at,
+                "updated_at": t.updated_at, "agent": t.agent_name, "selection": t.selection,
+                "messages": copy.deepcopy(t.messages[-MAX_MESSAGES:]), "sessions": dict(t.sessions),
+                "status": t.status, "running": t.running, "error": t.error, "unread": t.unread,
+            } for t in self._tasks.values() if t.messages]           # an empty tab is not worth keeping
+            data = {"version": 1, "seq": self._task_seq, "active": self._active_task_id, "tasks": tasks}
+        raw = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+        try:
+            # write only what changed, and no file for an editor whose agent was never used: opening, building or
+            # exporting a deck leaves its folder as it was
+            if not path.is_file():
+                if not tasks:
+                    return
+            elif path.read_bytes() == raw:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def restore(self) -> int:
+        """Read the saved task tabs back (once, before the first save) and return how many there were.
+
+        A tab that was running when the editor stopped comes back stopped: its reply so far is kept and marked as cut
+        off, and its CLI session stays, so the next message continues the same conversation.
+        """
+        if self._restored:
+            return 0
+        path = self._resolve_tasks_path()
+        loaded: list[_AgentTask] = []
+        data: dict[str, Any] = {}
+        if path is not None and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+        cut = "The editor stopped while this was running; send again to continue."
+        if not isinstance(data, dict):
+            data = {}
+        for raw in data.get("tasks") or []:
+            if not isinstance(raw, dict) or not str(raw.get("id") or "").strip():
+                continue
+            t = _AgentTask(str(raw["id"]), title=str(raw.get("title") or "New task"), agent_name=raw.get("agent"))
+            t.custom_title = bool(raw.get("custom_title"))
+            t.created_at = str(raw.get("created_at") or t.created_at)
+            t.updated_at = str(raw.get("updated_at") or t.updated_at)
+            t.selection = str(raw.get("selection") or "")
+            t.messages = [m for m in (raw.get("messages") or []) if isinstance(m, dict)]
+            t.sessions = {str(a): str(b) for a, b in (raw.get("sessions") or {}).items()}
+            t.status = str(raw.get("status") or "idle")
+            t.error = raw.get("error")
+            t.unread = bool(raw.get("unread"))
+            if raw.get("running") or t.status == "running":
+                t.status, t.error = "error", cut
+            for m in t.messages:
+                if m.get("role") == "assistant" and m.get("status") == "running":
+                    m.update(status="error", activity="", error=cut)
+            loaded.append(t)
+        with self._lock:
+            if loaded:
+                now = time.monotonic()
+                self._tasks = {}
+                for i, t in enumerate(loaded):                 # keep the saved order for pruning (oldest first)
+                    t.updated_mono = now - (len(loaded) - i) * 1e-3
+                    self._tasks[t.id] = t
+                seqs = [int(m.group(1)) for t in loaded if (m := re.match(r"t(\d+)-", t.id))]
+                self._task_seq = max([self._task_seq, int(data.get("seq") or 0), *seqs])
+                active = str(data.get("active") or "")
+                self._active_task_id = active if active in self._tasks else loaded[-1].id
+            self._restored = True
+        if loaded:
+            self._notify()
+        return len(loaded)
 
     # ------------------------------------------------------------------------------------------- request log ---
     def _resolve_log_path(self) -> Path | None:
@@ -2424,3 +2539,8 @@ class AgentRunner:
         for t in tasks:
             self._close_task_warm(t)
         self._close_idle_warm()
+        with self._save_lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+                self._save_timer = None
+        self.save_tasks()
