@@ -3253,11 +3253,20 @@ document.addEventListener("keydown", async (e) => {
 function canHandleClipboard(e, isRead = false) {
   if (document.querySelector("dialog[open]") || S.interacting || S.editing) return false;
   if (e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable]")) return false;
-  if (!isRead && !picks().length && window.getSelection) {
-    const sel = window.getSelection();
-    if (sel && sel.toString() && !sel.anchorNode?.parentElement?.closest?.("#thumbs, #stage-wrap")) return false;
-  }
+  // Text highlighted outside the slide (the agent chat, the properties panel, a lint message) copies as text, even
+  // while an element is selected; a click on the slide or the thumbnails clears such a highlight (below), so ⌘C
+  // after picking an element still copies the element.
+  if (!isRead && window.getSelection && outsideTextSelection()) return false;
   return true;
+}
+function outsideTextSelection() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) return null;
+  const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+  return node?.closest?.("#thumbs, #stage-wrap") ? null : sel;
+}
+for (const id of ["stage-wrap", "thumbs"]) {
+  $(id)?.addEventListener("pointerdown", () => { if (!S.editing) outsideTextSelection()?.removeAllRanges(); }, true);
 }
 document.addEventListener("copy", (e) => {
   if (!canHandleClipboard(e, false)) return;
