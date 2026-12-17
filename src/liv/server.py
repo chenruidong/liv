@@ -1598,12 +1598,15 @@ class Session:
         self.deck = new_deck
         self.storage = new_deck.storage
         self.path = new_deck.path.resolve()
-        if prev_path is not None and self.path != prev_path:
-            self.agent.reset()
+        switched_deck = prev_path is not None and self.path != prev_path
+        if switched_deck:
+            self.agent.reset(persist=False)
         self.sidecar = new_deck.sidecar
         self.dir = (self.sidecar if self._has_sidecar() else self.path.parent) if self.storage == "html" else new_deck.dir.resolve()
         self.state_dir = state_dir_for(self.path if self.storage == "html" else self.dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        if switched_deck:
+            self.agent.restore(force=True)
         self.recovery_dir = _recovery_dir_for(self.path) if self.storage == "html" else None
         self.state = self._read_json("state.json") or {}
         self.measured = None
@@ -2488,6 +2491,7 @@ def build_app(session: Session) -> App:
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         finally:
+            handler.close_connection = True                 # an SSE stream ends at EOF; close the socket on return
             if tab:
                 session.page_stream(tab, False)
             else:

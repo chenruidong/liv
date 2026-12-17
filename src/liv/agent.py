@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from . import yamlio
+
 ENV_AGENT_CONFIG = "LIV_AGENT_CONFIG"
 DEFAULT_AGENT = "agy"
 DEFAULT_AGY_MODEL = "claude-sonnet-5-5-low"
@@ -1180,6 +1182,7 @@ class AgentRunner:
         # saved before ``restore()`` has run, so a fresh runner never overwrites the saved tabs with its empty one.
         self._tasks_path = tasks_path
         self._save_lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._save_timer: threading.Timer | None = None
         self._restored = False
         self._choices: dict[str, Any] = load_choices()  # the panel's agent, model and effort (cache dir)
@@ -1296,8 +1299,9 @@ class AgentRunner:
         self._notify()
         return {"ok": True, "closed": tid, "active_task_id": active_id}
 
-    def _notify(self) -> None:
-        self._schedule_save()
+    def _notify(self, *, schedule_save: bool = True) -> None:
+        if schedule_save:
+            self._schedule_save()
         try:
             self._on_change()
         except Exception:  # noqa: BLE001
@@ -1307,6 +1311,12 @@ class AgentRunner:
     def _resolve_tasks_path(self) -> Path | None:
         raw = self._tasks_path() if callable(self._tasks_path) else self._tasks_path
         return Path(raw) if raw else None
+
+    def _cancel_save_timer(self) -> None:
+        with self._save_lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+                self._save_timer = None
 
     def _schedule_save(self, delay: float = 0.5) -> None:
         if not self._restored or self._tasks_path is None:
@@ -1324,75 +1334,103 @@ class AgentRunner:
             self._save_timer = None
         self.save_tasks()
 
+    def flush_tasks(self) -> None:
+        """Cancel any pending debounced save and write the current task tabs immediately."""
+        self._cancel_save_timer()
+        self.save_tasks()
+
     def save_tasks(self) -> None:
         """Write every task tab (title, messages, CLI session ids, status) to the tasks file, atomically."""
-        if not self._restored:
-            return
-        path = self._resolve_tasks_path()
-        if path is None:
-            return
-        with self._lock:
-            tasks = [{
-                "id": t.id, "title": t.title, "custom_title": t.custom_title, "created_at": t.created_at,
-                "updated_at": t.updated_at, "agent": t.agent_name, "selection": t.selection,
-                "messages": copy.deepcopy(t.messages[-MAX_MESSAGES:]), "sessions": dict(t.sessions),
-                "status": t.status, "running": t.running, "error": t.error, "unread": t.unread,
-            } for t in self._tasks.values() if t.messages]           # an empty tab is not worth keeping
-            data = {"version": 1, "seq": self._task_seq, "active": self._active_task_id, "tasks": tasks}
-        raw = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
-        try:
-            # write only what changed, and no file for an editor whose agent was never used: opening, building or
-            # exporting a deck leaves its folder as it was
-            if not path.is_file():
-                if not tasks:
+        with self._write_lock:
+            with self._lock:
+                if not self._restored:
                     return
-            elif path.read_bytes() == raw:
+                tasks = [{
+                    "id": t.id, "title": t.title, "custom_title": t.custom_title, "created_at": t.created_at,
+                    "updated_at": t.updated_at, "agent": t.agent_name, "selection": t.selection,
+                    "messages": copy.deepcopy(t.messages[-MAX_MESSAGES:]), "sessions": dict(t.sessions),
+                    "status": t.status, "running": t.running, "error": t.error, "unread": t.unread,
+                } for t in self._tasks.values() if t.messages]           # an empty tab is not worth keeping
+                data = {"version": 1, "seq": self._task_seq, "active": self._active_task_id, "tasks": tasks}
+            path = self._resolve_tasks_path()
+            if path is None:
                 return
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            tmp.write_bytes(raw)
-            os.replace(tmp, path)
-        except OSError:
-            pass
+            raw = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
+            try:
+                # write only what changed, and no file for an editor whose agent was never used: opening, building or
+                # exporting a deck leaves its folder as it was
+                if not path.is_file():
+                    if not tasks:
+                        return
+                elif path.read_bytes() == raw:
+                    return
+                path.parent.mkdir(parents=True, exist_ok=True)
+                yamlio.write_atomic(path, raw)
+            except OSError:
+                pass
 
-    def restore(self) -> int:
-        """Read the saved task tabs back (once, before the first save) and return how many there were.
+    def restore(self, *, force: bool = False) -> int:
+        """Read the saved task tabs back (once, before the first save, or again when ``force=True`` after switching
+        decks) and return how many there were.
 
         A tab that was running when the editor stopped comes back stopped: its reply so far is kept and marked as cut
         off, and its CLI session stays, so the next message continues the same conversation.
         """
-        if self._restored:
+        if self._restored and not force:
             return 0
         path = self._resolve_tasks_path()
         loaded: list[_AgentTask] = []
+        any_cut = False
         data: dict[str, Any] = {}
         if path is not None and path.is_file():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    data = parsed
             except (OSError, ValueError):
                 data = {}
         cut = "The editor stopped while this was running; send again to continue."
-        if not isinstance(data, dict):
-            data = {}
-        for raw in data.get("tasks") or []:
-            if not isinstance(raw, dict) or not str(raw.get("id") or "").strip():
+        raw_tasks = data.get("tasks")
+        if not isinstance(raw_tasks, list):
+            raw_tasks = []
+        for raw in raw_tasks:
+            if not isinstance(raw, dict):
                 continue
-            t = _AgentTask(str(raw["id"]), title=str(raw.get("title") or "New task"), agent_name=raw.get("agent"))
+            tid = str(raw.get("id") or "").strip()
+            if not tid:
+                continue
+            raw_agent = raw.get("agent")
+            agent_name = raw_agent.strip() if isinstance(raw_agent, str) and raw_agent.strip() else None
+            t = _AgentTask(tid, title=str(raw.get("title") or "New task"), agent_name=agent_name)
             t.custom_title = bool(raw.get("custom_title"))
             t.created_at = str(raw.get("created_at") or t.created_at)
             t.updated_at = str(raw.get("updated_at") or t.updated_at)
             t.selection = str(raw.get("selection") or "")
-            t.messages = [m for m in (raw.get("messages") or []) if isinstance(m, dict)]
-            t.sessions = {str(a): str(b) for a, b in (raw.get("sessions") or {}).items()}
+            raw_msgs = raw.get("messages")
+            t.messages = [m for m in raw_msgs if isinstance(m, dict)][-MAX_MESSAGES:] if isinstance(raw_msgs, list) else []
+            raw_sessions = raw.get("sessions")
+            t.sessions = (
+                {k: v for k, v in raw_sessions.items() if isinstance(k, str) and isinstance(v, str) and v}
+                if isinstance(raw_sessions, dict) else {}
+            )
             t.status = str(raw.get("status") or "idle")
-            t.error = raw.get("error")
+            raw_err = raw.get("error")
+            t.error = str(raw_err) if raw_err is not None else None
             t.unread = bool(raw.get("unread"))
             if raw.get("running") or t.status == "running":
                 t.status, t.error = "error", cut
+                any_cut = True
             for m in t.messages:
                 if m.get("role") == "assistant" and m.get("status") == "running":
                     m.update(status="error", activity="", error=cut)
+                    any_cut = True
             loaded.append(t)
+        if len(loaded) > MAX_TASKS:
+            loaded = loaded[-MAX_TASKS:]
+        try:
+            saved_seq = int(data.get("seq") or 0)
+        except (TypeError, ValueError):
+            saved_seq = 0
         with self._lock:
             if loaded:
                 now = time.monotonic()
@@ -1401,12 +1439,12 @@ class AgentRunner:
                     t.updated_mono = now - (len(loaded) - i) * 1e-3
                     self._tasks[t.id] = t
                 seqs = [int(m.group(1)) for t in loaded if (m := re.match(r"t(\d+)-", t.id))]
-                self._task_seq = max([self._task_seq, int(data.get("seq") or 0), *seqs])
+                self._task_seq = max([self._task_seq, saved_seq, *seqs])
                 active = str(data.get("active") or "")
                 self._active_task_id = active if active in self._tasks else loaded[-1].id
             self._restored = True
         if loaded:
-            self._notify()
+            self._notify(schedule_save=any_cut)
         return len(loaded)
 
     # ------------------------------------------------------------------------------------------- request log ---
@@ -1972,7 +2010,8 @@ class AgentRunner:
             if self._active_task_id != task.id and status in ("done", "error"):
                 task.unread = True
         self._trim_idle_warm_workers()
-        self._notify()
+        self.flush_tasks()
+        self._notify(schedule_save=False)
 
     def _mark_first_output(self, task: _AgentTask, msg_id: str, t0: float) -> None:
         with self._lock:
@@ -2496,7 +2535,7 @@ class AgentRunner:
             self._notify()
         return {"cancelled": did, "task_id": task.id}
 
-    def reset(self, *, task_id: str | None = None, cancel_running: bool = True) -> dict[str, Any]:
+    def reset(self, *, task_id: str | None = None, cancel_running: bool = True, persist: bool = True) -> dict[str, Any]:
         tid = str(task_id or "").strip() or None
         if tid is not None:
             with self._lock:
@@ -2519,28 +2558,37 @@ class AgentRunner:
             self._notify()
             return {"reset": True, "task_id": tid}
 
+        if not persist:
+            # Switching decks: flush the outgoing deck's tabs first, then pause persistence while state_dir moves so
+            # neither cancel() nor reset() can overwrite the incoming deck's agent-tasks.json before restore().
+            self.flush_tasks()
+            with self._write_lock:
+                self._cancel_save_timer()
+                with self._lock:
+                    self._restored = False
         if cancel_running:
             self.cancel(all_tasks=True)
         with self._lock:
             old_tasks = list(self._tasks.values())
             self._tasks.clear()
+            if not persist:
+                self._task_seq = 0
             fresh = self._new_task_locked()
             self._active_task_id = fresh.id
         for t in old_tasks:
             self._close_task_warm(t)
         self._close_idle_warm()
-        self._notify()
+        self._notify(schedule_save=persist)
         return {"reset": True}
 
     def close(self) -> None:
         self.cancel(all_tasks=True)
         with self._lock:
             tasks = list(self._tasks.values())
+            threads = [t._thread for t in tasks if t._thread is not None and t._thread.is_alive()]
         for t in tasks:
             self._close_task_warm(t)
         self._close_idle_warm()
-        with self._save_lock:
-            if self._save_timer is not None:
-                self._save_timer.cancel()
-                self._save_timer = None
-        self.save_tasks()
+        for th in threads:
+            th.join(timeout=1.0)
+        self.flush_tasks()

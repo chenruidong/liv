@@ -87,17 +87,25 @@ async function redo() {
 let eventSource = null;
 let reconnectTimer = null;
 let pageClosing = false;
+let sseLost = false;
 function connect() {
   if (pageClosing) return;
   clearTimeout(reconnectTimer);
   reconnectTimer = null;
   const es = new EventSource(`/events?tab=${TAB}`);
   eventSource = es;
-  es.addEventListener("deck", (ev) => { $("conn").className = ""; receive(JSON.parse(ev.data)); });
+  es.addEventListener("deck", (ev) => {
+    const reconnected = sseLost;
+    sseLost = false;
+    $("conn").className = "";
+    receive(JSON.parse(ev.data));
+    if (reconnected && agentChat) agentChat.refresh();
+  });
   es.addEventListener("state", (ev) => { const d = JSON.parse(ev.data); seeState(d.state, d.open, true); });
   es.addEventListener("agent", (ev) => { if (agentChat) agentChat.update(JSON.parse(ev.data)); });
   es.onerror = () => {
     if (pageClosing) return;
+    sseLost = true;
     $("conn").className = "off";
     es.close();
     if (eventSource === es) eventSource = null;
